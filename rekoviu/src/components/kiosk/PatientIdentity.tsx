@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useGesture } from '@/contexts/GestureContext';
 
 interface PatientIdentityProps {
@@ -25,8 +25,8 @@ const NUMPAD_ROWS = [
 export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, onChange }) => {
   const { enabled: gestureEnabled } = useGesture();
 
-  // Which field has the keyboard/mic focus
-  const [activeField, setActiveField] = useState<'name' | 'phone' | null>(null);
+  // Active field defaults to 'name' so user can start typing immediately
+  const [activeField, setActiveField] = useState<'name' | 'phone'>('name');
   const [listening, setListening] = useState(false);
   const [liveText, setLiveText] = useState('');
   const recognitionRef = useRef<any>(null);
@@ -58,8 +58,8 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
 
       if (finalText) {
         const textToProcess = finalText.trim();
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-        const apiUrl = process.env.NEXT_PUBLIC_API_URL || `http://${host}:4040/api/v1`;
+        const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+        const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
         
         fetch(`${apiUrl}/ai/parse_identity`, {
           method: 'POST',
@@ -118,282 +118,630 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
     setLiveText('');
   };
 
-  // Stop voice when field changes
+  // Stop voice when activeField changes
   useEffect(() => {
-    if (activeField === null) stopVoice();
+    stopVoice();
   }, [activeField]);
 
-  // ── Keyboard key press ────────────────────────────────────────────────────
-  const pressKey = (key: string) => {
-    if (!activeField) return;
+  // ── Keyboard key press handler ───────────────────────────────────────────
+  const pressKey = useCallback((key: string) => {
     const cur = activeField === 'name' ? name : phone;
-    if (key === '⌫') onChange(activeField, cur.slice(0, -1));
-    else if (key === 'SPACE') onChange(activeField, cur + ' ');
-    else onChange(activeField, cur + key);
-  };
+    let nextVal = cur;
+    if (key === '⌫') {
+      nextVal = cur.slice(0, -1);
+    } else if (key === 'SPACE') {
+      nextVal = cur + ' ';
+    } else {
+      nextVal = cur + key;
+    }
+    onChange(activeField, nextVal);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('kiosk-screen-update', {
+          detail: {
+            page: window.location.pathname,
+            step: 'Step 1: Patient Identity',
+            active_field: activeField,
+            typing_value: nextVal,
+            patient_name: activeField === 'name' ? nextVal : name,
+            patient_phone: activeField === 'phone' ? nextVal : phone,
+          },
+        })
+      );
+    }
+  }, [activeField, name, phone, onChange]);
+
+  // ── Physical Keyboard Support for Seamless Typing ─────────────────────────
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // If user is directly typing in an HTML input/textarea, let native event handle it
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        pressKey('⌫');
+      } else if (e.key === ' ' || e.key === 'Spacebar') {
+        if (activeField === 'name') {
+          e.preventDefault();
+          pressKey('SPACE');
+        }
+      } else if (e.key === 'Tab' || e.key === 'Enter') {
+        e.preventDefault();
+        setActiveField(prev => (prev === 'name' ? 'phone' : 'name'));
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (activeField === 'name') {
+          if (/^[a-zA-Z\s.'-]$/.test(e.key)) {
+            e.preventDefault();
+            pressKey(e.key.toUpperCase());
+          }
+        } else if (activeField === 'phone') {
+          if (/^[0-9+]$/.test(e.key)) {
+            e.preventDefault();
+            pressKey(e.key);
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeField, pressKey]);
 
   // ── Styles ────────────────────────────────────────────────────────────────
   const inputStyle: React.CSSProperties = {
-    width: '100%', background: 'transparent', fontSize: 'clamp(18px, 2vw, 22px)',
-    fontWeight: 700, color: 'var(--text-primary)', outline: 'none', border: 'none',
-    fontFamily: "'Space Grotesk', sans-serif", flex: 1
+    width: '100%',
+    background: 'transparent',
+    fontSize: 'clamp(18px, 1.8vw, 22px)',
+    fontWeight: 700,
+    color: 'var(--text-primary)',
+    outline: 'none',
+    border: 'none',
+    fontFamily: "'Space Grotesk', sans-serif",
+    letterSpacing: '0.04em',
+    flex: 1,
+    minWidth: 0,
   };
+
   const fieldWrap: React.CSSProperties = {
-    background: 'var(--bg-card)', border: '1px solid var(--border-color)',
-    padding: '14px 20px', marginBottom: 10, cursor: 'pointer',
-    transition: 'border-color 0.2s'
+    background: 'rgba(12, 13, 18, 0.94)',
+    border: '1.5px solid rgba(255, 255, 255, 0.18)',
+    borderRadius: 14,
+    padding: '16px 20px',
+    marginBottom: 16,
+    cursor: 'pointer',
+    backdropFilter: 'blur(16px)',
+    WebkitBackdropFilter: 'blur(16px)',
+    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.6)',
+    transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
+    position: 'relative',
   };
+
   const fieldWrapActive: React.CSSProperties = {
-    ...fieldWrap, borderColor: '#D91636', boxShadow: '0 0 0 2px rgba(217,22,54,0.2)'
+    ...fieldWrap,
+    borderColor: '#D91636',
+    background: 'rgba(217, 22, 54, 0.08)',
+    boxShadow: '0 0 24px rgba(217, 22, 54, 0.25), inset 0 0 12px rgba(217, 22, 54, 0.06)',
+    transform: 'translateY(-1px)',
   };
+
   const micBtn = (active: boolean): React.CSSProperties => ({
-    width: 44, height: 44, borderRadius: '50%',
-    background: active ? 'rgba(217,22,54,0.2)' : 'var(--bg-card)',
-    border: `2px solid ${active ? '#D91636' : 'var(--border-color)'}`,
+    width: 44,
+    height: 44,
+    borderRadius: '50%',
+    background: active ? 'rgba(217,22,54,0.25)' : 'rgba(255,255,255,0.06)',
+    border: `2px solid ${active ? '#D91636' : 'rgba(255,255,255,0.15)'}`,
     color: active ? '#D91636' : 'var(--text-secondary)',
-    cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
-    flexShrink: 0, transition: 'all 0.3s',
-    boxShadow: active ? '0 0 16px rgba(255,45,85,0.5)' : 'none',
-    animation: active ? 'micPulse 1.2s ease-in-out infinite' : 'none'
+    cursor: 'pointer',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    transition: 'all 0.25s ease',
+    boxShadow: active ? '0 0 16px rgba(217,22,54,0.6)' : 'none',
+    animation: active ? 'micPulse 1.2s ease-in-out infinite' : 'none',
   });
 
-  const kbKeyStyle = (wide?: boolean): React.CSSProperties => ({
-    minWidth: wide ? 100 : 52, height: 60, borderRadius: 10,
-    background: 'rgba(255,255,255,0.07)', border: '1.5px solid rgba(255,255,255,0.12)',
-    color: '#fff', fontSize: 20, fontWeight: 700,
+  const kbKeyStyle: React.CSSProperties = {
+    height: '100%',
+    borderRadius: 10,
+    background: 'rgba(22, 23, 30, 0.95)',
+    border: '1.5px solid rgba(255, 255, 255, 0.2)',
+    boxShadow: '0 3px 8px rgba(0, 0, 0, 0.5)',
+    color: '#fff',
+    fontSize: 'clamp(20px, 1.8vw, 26px)',
+    fontWeight: 700,
     fontFamily: "'Space Grotesk', sans-serif",
-    cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
-    transition: 'all 0.15s', userSelect: 'none',
-    flexShrink: 0,
-  });
-  const kbSpecialKey = (color: string): React.CSSProperties => ({
-    ...kbKeyStyle(true), background: `rgba(${color},0.18)`,
-    border: `1.5px solid rgba(${color},0.5)`,
-    color: `rgb(${color})`, fontSize: 16, minWidth: 120,
-  });
+    cursor: 'pointer',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    transition: 'all 0.12s cubic-bezier(0.2, 0, 0, 1)',
+    userSelect: 'none',
+    touchAction: 'manipulation',
+  };
 
   const isName = activeField === 'name';
 
   return (
-    <div style={{ display: 'flex', gap: 32, alignItems: 'flex-start', width: '100%' }}>
+    <div style={{
+      display: 'flex',
+      gap: 32,
+      alignItems: 'stretch',
+      width: '100%',
+    }}>
       <style dangerouslySetInnerHTML={{ __html: `
-        @keyframes micPulse { 0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(217,22,54,0.6)} 50%{transform:scale(1.1);box-shadow:0 0 0 8px rgba(217,22,54,0)} }
-        .kb-key:hover { background: rgba(217,22,54,0.25) !important; border-color: #D91636 !important; transform: scale(1.07); }
-        .kb-key:active { transform: scale(0.95); }
+        @keyframes micPulse {
+          0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(217,22,54,0.6); }
+          50% { transform: scale(1.08); box-shadow: 0 0 0 8px rgba(217,22,54,0); }
+        }
+        @keyframes kbViewFade {
+          0% { opacity: 0; transform: translateY(6px) scale(0.99); }
+          100% { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @keyframes cursorBlink {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0; }
+        }
+        .kb-view-animated {
+          animation: kbViewFade 0.22s cubic-bezier(0.2, 0, 0, 1) forwards;
+        }
+        .kb-key {
+          transition: all 0.12s cubic-bezier(0.2, 0, 0, 1) !important;
+          user-select: none;
+          -webkit-user-select: none;
+        }
+        .kb-key:hover {
+          background: rgba(217, 22, 54, 0.22) !important;
+          border-color: rgba(217, 22, 54, 0.7) !important;
+          color: #fff !important;
+          transform: translateY(-2px);
+          box-shadow: 0 6px 16px rgba(217, 22, 54, 0.35);
+        }
+        .kb-key:active {
+          transform: translateY(2px) scale(0.95) !important;
+          background: rgba(217, 22, 54, 0.5) !important;
+          border-color: #D91636 !important;
+          box-shadow: 0 0 22px rgba(217, 22, 54, 0.6) !important;
+        }
+        .smooth-cursor {
+          width: 2px;
+          height: 22px;
+          background-color: #D91636;
+          display: inline-block;
+          margin-left: 4px;
+          animation: cursorBlink 0.9s ease-in-out infinite;
+          box-shadow: 0 0 8px rgba(217, 22, 54, 0.8);
+          vertical-align: middle;
+        }
+        .abha-card-btn {
+          transition: all 0.25s ease;
+        }
+        .abha-card-btn:hover {
+          background: rgba(217, 22, 54, 0.12) !important;
+          border-color: #D91636 !important;
+          transform: translateY(-1px);
+        }
       `}} />
 
-      {/* ── LEFT COLUMN: FORM ── */}
-      <div style={{ flex: '1 1 50%', background: 'var(--bg-card)', border: '1px solid var(--border-color)', padding: '20px 24px', borderRadius: 16 }}>
-
-      {/* ── Header ── */}
-      <div style={{ textAlign: 'center', marginBottom: 16 }}>
-        <div style={{ width: 40, height: 40, borderRadius: '50%', background: 'var(--text-primary)', margin: '0 auto 10px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <span style={{ fontSize: 20, color: 'var(--bg-main)' }}>{'◈'}</span>
-        </div>
-        <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 24, color: 'var(--text-primary)', letterSpacing: '.06em' }}>PATIENT DETAILS</h2>
-        <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(13px,1.4vw,16px)', color: 'var(--text-secondary)', marginTop: 4 }}>
-          Enter your information to begin check-in.
-        </p>
-      </div>
-
-      {/* ── VOICE COMMAND HELP PANEL (left side, only when listening) ── */}
-      {listening && activeField && (
-        <div style={{
-          position: 'fixed', left: 16, top: '50%', transform: 'translateY(-50%)',
-          zIndex: 1000, display: 'flex', flexDirection: 'column', gap: 10,
-          background: 'rgba(10,10,15,0.97)', border: '1px solid rgba(217,22,54,0.4)',
-          borderRadius: 16, padding: '18px 14px', minWidth: 160,
-          boxShadow: '0 8px 40px rgba(0,0,0,0.8)',
-        }}>
-          <p style={{ fontFamily: "'Bebas Neue'", fontSize: 16, color: '#D91636', letterSpacing: '.1em', margin: '0 0 6px' }}>
-            VOICE COMMANDS
-          </p>
-          {[
-            { cmd: 'BACKSPACE', desc: 'Delete last char' },
-            { cmd: 'CLEAR ALL', desc: 'Wipe the field' },
-            ...(activeField === 'name' ? [
-              { cmd: 'A B C...', desc: 'Spell letters' },
-              { cmd: 'SPACE', desc: 'Add a space' },
-            ] : [
-              { cmd: '9 8 7...', desc: 'Say digits' },
-            ]),
-          ].map(({ cmd, desc }) => (
-            <div key={cmd} style={{ borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: 8, marginBottom: 2 }}>
-              <div style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: '#fff', fontWeight: 700 }}>{cmd}</div>
-              <div style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: 'var(--text-secondary)' }}>{desc}</div>
-            </div>
-          ))}
-          <button onClick={stopVoice} style={{
-            marginTop: 6, padding: '8px 0', borderRadius: 8,
-            background: 'rgba(217,22,54,0.2)', border: '1px solid #D91636',
-            color: '#D91636', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 13, cursor: 'pointer'
-          }}>STOP</button>
-        </div>
-      )}
-
-      {/* ── Name Field ── */}
-      <div
-        style={activeField === 'name' ? fieldWrapActive : fieldWrap}
-        onClick={() => { setActiveField('name'); }}
-      >
-        <label style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(13px,1.3vw,17px)', color: '#D91636', display: 'block', marginBottom: 8, letterSpacing: '.1em', textTransform: 'uppercase' }}>Full Name</label>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <input
-            type="text" placeholder="e.g. Jane Doe" value={name}
-            onChange={e => onChange('name', e.target.value)}
-            onFocus={() => setActiveField('name')}
-            style={inputStyle}
-          />
-          <button
-            onClick={e => { e.stopPropagation(); setActiveField('name'); listening && activeField === 'name' ? stopVoice() : startVoice('name'); }}
-            style={micBtn(listening && activeField === 'name')}
-            title="Tap to start continuous voice — say letters, BACKSPACE, CLEAR ALL"
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="9" y="2" width="6" height="11" rx="3"/>
-              <path d="M5 10v2a7 7 0 0 0 14 0v-2"/>
-              <line x1="12" y1="19" x2="12" y2="22"/>
-              <line x1="8" y1="22" x2="16" y2="22"/>
-            </svg>
-          </button>
-        </div>
-        {listening && activeField === 'name' && (
-          <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#D91636', display: 'inline-block', animation: 'micPulse 1.2s infinite' }} />
-            <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: '#D91636', fontWeight: 700 }}>
-              {liveText ? `"${liveText}"` : 'Listening... spell letters or say a name'}
-            </span>
-          </div>
-        )}
-      </div>
-
-      {/* ── Phone Field ── */}
-      <div
-        style={activeField === 'phone' ? fieldWrapActive : fieldWrap}
-        onClick={() => { setActiveField('phone'); }}
-      >
-        <label style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(13px,1.3vw,17px)', color: '#D91636', display: 'block', marginBottom: 8, letterSpacing: '.1em', textTransform: 'uppercase' }}>Phone Number</label>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <input
-            type="tel" placeholder="10-digit mobile number" value={phone}
-            onChange={e => onChange('phone', e.target.value)}
-            onFocus={() => setActiveField('phone')}
-            style={inputStyle}
-          />
-          <button
-            onClick={e => { e.stopPropagation(); setActiveField('phone'); listening && activeField === 'phone' ? stopVoice() : startVoice('phone'); }}
-            style={micBtn(listening && activeField === 'phone')}
-            title="Tap to start voice — say digits, BACKSPACE, CLEAR ALL"
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="9" y="2" width="6" height="11" rx="3"/>
-              <path d="M5 10v2a7 7 0 0 0 14 0v-2"/>
-              <line x1="12" y1="19" x2="12" y2="22"/>
-              <line x1="8" y1="22" x2="16" y2="22"/>
-            </svg>
-          </button>
-        </div>
-        {listening && activeField === 'phone' && (
-          <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#D91636', display: 'inline-block', animation: 'micPulse 1.2s infinite' }} />
-            <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: '#D91636', fontWeight: 700 }}>
-              {liveText ? `"${liveText}"` : 'Listening... say each digit slowly'}
-            </span>
-          </div>
-        )}
-      </div>
-
-      {/* ── ABHA Card ── */}
-      <div style={{ marginTop: 12, padding: 10, border: '1px dashed rgba(255,45,85,.3)', background: 'rgba(255,45,85,.05)', textAlign: 'center', cursor: 'pointer' }}>
-        <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(13px,1.3vw,16px)', color: '#D91636', fontWeight: 700, letterSpacing: '.05em' }}>
-          SCAN ABHA CARD (OPTIONAL)
-        </p>
-      </div>
-
-      </div>
-
-      {/* ── RIGHT COLUMN: ON-SCREEN KEYBOARD ── */}
+      {/* ── LEFT COLUMN: FORM (Stretches Left) ── */}
       <div style={{
-        flex: '1 1 50%', padding: 24,
-        background: 'rgba(0,0,0,0.6)', border: '1px solid rgba(255,255,255,0.1)',
-        borderRadius: 16, backdropFilter: 'blur(12px)',
-        display: 'flex', flexDirection: 'column',
-        boxShadow: '0 12px 40px rgba(0,0,0,0.4)',
-        animation: 'slideInRight 0.4s ease-out'
+        flex: '0 0 460px',
+        maxWidth: 500,
+        minWidth: 320,
+        background: 'rgba(255,255,255,0.04)',
+        border: '1px solid var(--border-color)',
+        padding: '28px 28px',
+        borderRadius: 20,
+        boxShadow: '0 12px 40px rgba(0,0,0,0.5)',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+        backdropFilter: 'blur(12px)',
       }}>
-        <style dangerouslySetInnerHTML={{ __html: `
-          @keyframes slideInRight { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: translateX(0); } }
-        `}} />
-          {/* Active field indicator */}
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12, justifyContent: 'center' }}>
-            {(['name', 'phone'] as const).map(f => (
-              <button key={f} onClick={() => setActiveField(f)} style={{
-                padding: '6px 18px', borderRadius: 20,
-                background: activeField === f ? '#D91636' : 'rgba(255,255,255,0.07)',
-                border: `1.5px solid ${activeField === f ? '#D91636' : 'rgba(255,255,255,0.15)'}`,
-                color: '#fff', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 13,
-                cursor: 'pointer', textTransform: 'uppercase', letterSpacing: '.07em'
-              }}>
+
+        {/* ── Header ── */}
+        <div style={{ textAlign: 'center', marginBottom: 20 }}>
+          <div style={{
+            width: 44,
+            height: 44,
+            borderRadius: '50%',
+            background: 'var(--text-primary)',
+            margin: '0 auto 12px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            boxShadow: '0 0 20px rgba(255,255,255,0.2)'
+          }}>
+            <span style={{ fontSize: 22, color: 'var(--bg-main)' }}>{'◈'}</span>
+          </div>
+          <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 28, color: 'var(--text-primary)', letterSpacing: '.06em', margin: 0 }}>
+            PATIENT DETAILS
+          </h2>
+          <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(14px, 1.3vw, 16px)', color: 'var(--text-secondary)', marginTop: 6 }}>
+            Enter your information to begin check-in.
+          </p>
+        </div>
+
+        {/* ── VOICE COMMAND HELP PANEL (left side, only when listening) ── */}
+        {listening && activeField && (
+          <div style={{
+            position: 'fixed', left: 20, top: '50%', transform: 'translateY(-50%)',
+            zIndex: 1000, display: 'flex', flexDirection: 'column', gap: 10,
+            background: 'rgba(10,10,15,0.97)', border: '1px solid rgba(217,22,54,0.4)',
+            borderRadius: 16, padding: '20px 16px', minWidth: 170,
+            boxShadow: '0 8px 40px rgba(0,0,0,0.85)',
+          }}>
+            <p style={{ fontFamily: "'Bebas Neue'", fontSize: 18, color: '#D91636', letterSpacing: '.1em', margin: '0 0 6px' }}>
+              VOICE COMMANDS
+            </p>
+            {[
+              { cmd: 'BACKSPACE', desc: 'Delete last char' },
+              { cmd: 'CLEAR ALL', desc: 'Wipe the field' },
+              ...(activeField === 'name' ? [
+                { cmd: 'A B C...', desc: 'Spell letters' },
+                { cmd: 'SPACE', desc: 'Add a space' },
+              ] : [
+                { cmd: '9 8 7...', desc: 'Say digits' },
+              ]),
+            ].map(({ cmd, desc }) => (
+              <div key={cmd} style={{ borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: 8, marginBottom: 2 }}>
+                <div style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: '#fff', fontWeight: 700 }}>{cmd}</div>
+                <div style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: 'var(--text-secondary)' }}>{desc}</div>
+              </div>
+            ))}
+            <button onClick={stopVoice} style={{
+              marginTop: 8, padding: '10px 0', borderRadius: 8,
+              background: 'rgba(217,22,54,0.2)', border: '1px solid #D91636',
+              color: '#D91636', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 13, cursor: 'pointer',
+              transition: 'all 0.2s ease',
+            }}>STOP</button>
+          </div>
+        )}
+
+        {/* ── Fields Group ── */}
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+          {/* ── Name Field ── */}
+          <div
+            style={activeField === 'name' ? fieldWrapActive : fieldWrap}
+            onClick={() => setActiveField('name')}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <label style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(12px, 1.2vw, 14px)', color: '#D91636', letterSpacing: '.12em', textTransform: 'uppercase', fontWeight: 700 }}>
+                FULL NAME
+              </label>
+              {activeField === 'name' && (
+                <span style={{ fontSize: 11, color: '#D91636', fontFamily: "'Space Grotesk'", fontWeight: 700, letterSpacing: '.06em' }}>
+                  ACTIVE
+                </span>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <input
+                type="text"
+                placeholder="e.g. Jane Doe"
+                value={name}
+                onChange={e => onChange('name', e.target.value)}
+                onFocus={() => setActiveField('name')}
+                style={inputStyle}
+              />
+              <button
+                onClick={e => {
+                  e.stopPropagation();
+                  setActiveField('name');
+                  listening && activeField === 'name' ? stopVoice() : startVoice('name');
+                }}
+                style={micBtn(listening && activeField === 'name')}
+                title="Tap to start voice recognition"
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="9" y="2" width="6" height="11" rx="3"/>
+                  <path d="M5 10v2a7 7 0 0 0 14 0v-2"/>
+                  <line x1="12" y1="19" x2="12" y2="22"/>
+                  <line x1="8" y1="22" x2="16" y2="22"/>
+                </svg>
+              </button>
+            </div>
+            {listening && activeField === 'name' && (
+              <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#D91636', display: 'inline-block', animation: 'micPulse 1.2s infinite' }} />
+                <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: '#D91636', fontWeight: 700 }}>
+                  {liveText ? `"${liveText}"` : 'Listening... spell letters or say a name'}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* ── Phone Field ── */}
+          <div
+            style={activeField === 'phone' ? fieldWrapActive : fieldWrap}
+            onClick={() => setActiveField('phone')}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <label style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(12px, 1.2vw, 14px)', color: '#D91636', letterSpacing: '.12em', textTransform: 'uppercase', fontWeight: 700 }}>
+                PHONE NUMBER
+              </label>
+              {activeField === 'phone' && (
+                <span style={{ fontSize: 11, color: '#D91636', fontFamily: "'Space Grotesk'", fontWeight: 700, letterSpacing: '.06em' }}>
+                  ACTIVE
+                </span>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <input
+                type="tel"
+                placeholder="10-digit mobile number"
+                value={phone}
+                onChange={e => onChange('phone', e.target.value)}
+                onFocus={() => setActiveField('phone')}
+                style={inputStyle}
+              />
+              <button
+                onClick={e => {
+                  e.stopPropagation();
+                  setActiveField('phone');
+                  listening && activeField === 'phone' ? stopVoice() : startVoice('phone');
+                }}
+                style={micBtn(listening && activeField === 'phone')}
+                title="Tap to start voice recognition"
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="9" y="2" width="6" height="11" rx="3"/>
+                  <path d="M5 10v2a7 7 0 0 0 14 0v-2"/>
+                  <line x1="12" y1="19" x2="12" y2="22"/>
+                  <line x1="8" y1="22" x2="16" y2="22"/>
+                </svg>
+              </button>
+            </div>
+            {listening && activeField === 'phone' && (
+              <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#D91636', display: 'inline-block', animation: 'micPulse 1.2s infinite' }} />
+                <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: '#D91636', fontWeight: 700 }}>
+                  {liveText ? `"${liveText}"` : 'Listening... say each digit slowly'}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* ── ABHA Card ── */}
+        <div className="abha-card-btn" style={{
+          marginTop: 14,
+          padding: '14px 18px',
+          border: '1.5px dashed rgba(217, 22, 54, 0.4)',
+          background: 'rgba(217, 22, 54, 0.05)',
+          borderRadius: 12,
+          textAlign: 'center',
+          cursor: 'pointer',
+        }}>
+          <p style={{
+            fontFamily: "'Space Grotesk'",
+            fontSize: 'clamp(13px, 1.2vw, 15px)',
+            color: '#D91636',
+            fontWeight: 700,
+            letterSpacing: '.06em',
+            margin: 0
+          }}>
+            SCAN ABHA CARD (OPTIONAL)
+          </p>
+        </div>
+      </div>
+
+      {/* ── RIGHT COLUMN: ON-SCREEN KEYBOARD (Stretches Right) ── */}
+      <div style={{
+        flex: 1,
+        minWidth: 340,
+        padding: '24px 28px',
+        background: 'rgba(10, 10, 15, 0.95)',
+        border: '1px solid rgba(255, 255, 255, 0.18)',
+        borderRadius: 20,
+        backdropFilter: 'blur(16px)',
+        display: 'flex',
+        flexDirection: 'column',
+        boxShadow: '0 16px 50px rgba(0, 0, 0, 0.6)',
+        transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+      }}>
+        {/* Active field toggle pills */}
+        <div style={{ display: 'flex', gap: 12, marginBottom: 14, justifyContent: 'center' }}>
+          {(['name', 'phone'] as const).map(f => {
+            const active = activeField === f;
+            return (
+              <button
+                key={f}
+                onClick={() => setActiveField(f)}
+                style={{
+                  padding: '8px 28px',
+                  borderRadius: 24,
+                  background: active ? '#D91636' : 'rgba(255,255,255,0.06)',
+                  border: `1.5px solid ${active ? '#D91636' : 'rgba(255,255,255,0.15)'}`,
+                  color: active ? '#fff' : 'rgba(255,255,255,0.6)',
+                  fontFamily: "'Space Grotesk'",
+                  fontWeight: 700,
+                  fontSize: 14,
+                  cursor: 'pointer',
+                  textTransform: 'uppercase',
+                  letterSpacing: '.08em',
+                  transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
+                  boxShadow: active ? '0 0 18px rgba(217, 22, 54, 0.45)' : 'none',
+                  transform: active ? 'scale(1.03)' : 'scale(1)',
+                }}
+              >
                 {f === 'name' ? 'Name' : 'Phone'}
               </button>
-            ))}
-          </div>
+            );
+          })}
+        </div>
 
-          {/* Preview of current value */}
-          <div style={{
-            background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.12)',
-            borderRadius: 8, padding: '10px 14px', marginBottom: 12,
-            fontFamily: "'Space Grotesk'", fontSize: 18, fontWeight: 700,
-            color: '#fff', minHeight: 44, letterSpacing: '.05em',
-            display: 'flex', alignItems: 'center'
+        {/* Live typing preview with smooth blinking cursor */}
+        <div style={{
+          background: 'rgba(255,255,255,0.04)',
+          border: '1.5px solid rgba(255,255,255,0.12)',
+          borderRadius: 12,
+          padding: '12px 18px',
+          marginBottom: 16,
+          fontFamily: "'Space Grotesk'",
+          fontSize: 'clamp(18px, 1.6vw, 22px)',
+          fontWeight: 700,
+          color: '#fff',
+          minHeight: 52,
+          letterSpacing: '.05em',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          transition: 'border-color 0.25s ease',
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {activeField === 'name' ? (
+              name ? <span>{name}</span> : <span style={{ color: 'rgba(255,255,255,0.3)', fontWeight: 400 }}>Type your full name...</span>
+            ) : (
+              phone ? <span>{phone}</span> : <span style={{ color: 'rgba(255,255,255,0.3)', fontWeight: 400 }}>Enter 10-digit mobile number...</span>
+            )}
+            <span className="smooth-cursor" />
+          </div>
+          <span style={{
+            fontFamily: "'Space Grotesk', monospace",
+            fontSize: 12,
+            color: 'rgba(255,255,255,0.35)',
+            textTransform: 'uppercase',
+            letterSpacing: '.08em',
+            flexShrink: 0,
+            marginLeft: 12
           }}>
-            {activeField === 'name' ? (name || <span style={{ color: 'rgba(255,255,255,0.3)' }}>Full Name</span>)
-              : activeField === 'phone' ? (phone || <span style={{ color: 'rgba(255,255,255,0.3)' }}>Phone Number</span>)
-              : <span style={{ color: 'rgba(255,255,255,0.3)' }}>Select a field above</span>}
-            <span style={{ width: 2, height: 22, background: '#D91636', display: 'inline-block', marginLeft: 2, animation: 'micPulse 1s infinite' }} />
-          </div>
+            {activeField === 'name' ? 'ALPHA' : 'NUMERIC'}
+          </span>
+        </div>
 
-          {/* QWERTY or Numpad */}
+        {/* Animated Keyboard Container */}
+        <div key={activeField} className="kb-view-animated" style={{ width: '100%', height: 420 }}>
           {isName ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'stretch', width: '100%', height: 420 }}>
-              {QWERTY_ROWS.map((row, ri) => (
-                <div key={ri} style={{ display: 'flex', gap: 8, justifyContent: 'center', width: '100%', flex: 1 }}>
-                  {row.map(k => (
-                    <button key={k} className="kb-key" onClick={() => pressKey(k)} style={{ ...kbKeyStyle(), flex: 1, height: '100%', fontSize: 28 }}>
-                      {k}
-                    </button>
-                  ))}
-                </div>
-              ))}
-              {/* Bottom row: SPACE, DELETE, CLEAR */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%', height: '100%' }}>
+              {/* Row 1: 10 keys */}
               <div style={{ display: 'flex', gap: 8, width: '100%', flex: 1 }}>
-                <button className="kb-key" onClick={() => pressKey('SPACE')} style={{ ...kbKeyStyle(true), flex: 2, height: '100%', fontSize: 22 }}>SPACE</button>
-                <button className="kb-key" onClick={() => pressKey('⌫')} style={{ ...kbSpecialKey('255,100,100'), flex: 1, height: '100%', fontSize: 22 }}>DELETE</button>
-                <button className="kb-key" onClick={() => onChange('name', '')} style={{ ...kbSpecialKey('255,50,50'), flex: 1, height: '100%', fontSize: 22 }}>CLEAR</button>
+                {QWERTY_ROWS[0].map(k => (
+                  <button key={k} className="kb-key" onClick={() => pressKey(k)} style={{ ...kbKeyStyle, flex: 1 }}>
+                    {k}
+                  </button>
+                ))}
+              </div>
+
+              {/* Row 2: 9 keys, indented for realistic QWERTY ergonomics */}
+              <div style={{ display: 'flex', gap: 8, width: '100%', flex: 1, padding: '0 2.5%' }}>
+                {QWERTY_ROWS[1].map(k => (
+                  <button key={k} className="kb-key" onClick={() => pressKey(k)} style={{ ...kbKeyStyle, flex: 1 }}>
+                    {k}
+                  </button>
+                ))}
+              </div>
+
+              {/* Row 3: 7 keys, indented */}
+              <div style={{ display: 'flex', gap: 8, width: '100%', flex: 1, padding: '0 7.5%' }}>
+                {QWERTY_ROWS[2].map(k => (
+                  <button key={k} className="kb-key" onClick={() => pressKey(k)} style={{ ...kbKeyStyle, flex: 1 }}>
+                    {k}
+                  </button>
+                ))}
+              </div>
+
+              {/* Row 4: SPACE, DELETE, CLEAR */}
+              <div style={{ display: 'flex', gap: 8, width: '100%', flex: 1 }}>
+                <button
+                  className="kb-key"
+                  onClick={() => pressKey('SPACE')}
+                  style={{
+                    ...kbKeyStyle,
+                    flex: 4,
+                    fontSize: 'clamp(16px, 1.4vw, 20px)',
+                    letterSpacing: '.1em',
+                  }}
+                >
+                  SPACE
+                </button>
+                <button
+                  className="kb-key"
+                  onClick={() => pressKey('⌫')}
+                  style={{
+                    ...kbKeyStyle,
+                    flex: 2,
+                    background: 'rgba(255, 80, 80, 0.15)',
+                    borderColor: 'rgba(255, 80, 80, 0.4)',
+                    color: '#ff6b6b',
+                    fontSize: 'clamp(16px, 1.4vw, 20px)',
+                  }}
+                >
+                  DELETE
+                </button>
+                <button
+                  className="kb-key"
+                  onClick={() => onChange('name', '')}
+                  style={{
+                    ...kbKeyStyle,
+                    flex: 2,
+                    background: 'rgba(217, 22, 54, 0.25)',
+                    borderColor: 'rgba(217, 22, 54, 0.6)',
+                    color: '#ff4d6d',
+                    fontSize: 'clamp(16px, 1.4vw, 20px)',
+                  }}
+                >
+                  CLEAR
+                </button>
               </div>
             </div>
           ) : (
-            // Numpad for phone
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'stretch', width: '100%', height: 420 }}>
+            // Numpad for Phone
+            <div style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              width: '100%',
+              maxWidth: 520,
+              height: '100%',
+              margin: '0 auto',
+            }}>
               {NUMPAD_ROWS.map((row, ri) => (
                 <div key={ri} style={{ display: 'flex', gap: 12, width: '100%', flex: 1 }}>
                   {row.map(k => (
-                    <button key={k} className="kb-key" onClick={() => pressKey(k === '⌫' ? '⌫' : k)}
+                    <button
+                      key={k}
+                      className="kb-key"
+                      onClick={() => pressKey(k)}
                       style={{
-                        ...kbKeyStyle(), flex: 1, height: '100%', fontSize: 40,
-                        ...(k === '⌫' ? { background: 'rgba(255,100,100,0.18)', borderColor: 'rgba(255,100,100,0.5)', color: 'rgb(255,100,100)' } : {})
-                      }}>
+                        ...kbKeyStyle,
+                        flex: 1,
+                        fontSize: 'clamp(28px, 2.5vw, 36px)',
+                        ...(k === '⌫' ? {
+                          background: 'rgba(255, 80, 80, 0.15)',
+                          borderColor: 'rgba(255, 80, 80, 0.4)',
+                          color: '#ff6b6b'
+                        } : {})
+                      }}
+                    >
                       {k}
                     </button>
                   ))}
                 </div>
               ))}
-              <button className="kb-key" onClick={() => onChange('phone', '')} style={{ ...kbSpecialKey('255,50,50'), flex: 1, width: '100%', height: '100%', fontSize: 28 }}>
+              <button
+                className="kb-key"
+                onClick={() => onChange('phone', '')}
+                style={{
+                  ...kbKeyStyle,
+                  width: '100%',
+                  height: 54,
+                  background: 'rgba(217, 22, 54, 0.22)',
+                  borderColor: 'rgba(217, 22, 54, 0.5)',
+                  color: '#ff4d6d',
+                  fontSize: 'clamp(16px, 1.4vw, 20px)',
+                  letterSpacing: '.08em',
+                }}
+              >
                 CLEAR ALL
               </button>
             </div>
           )}
         </div>
+      </div>
     </div>
   );
 };

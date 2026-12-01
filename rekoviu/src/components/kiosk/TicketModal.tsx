@@ -1,9 +1,11 @@
+'use client';
+
 import React, { useRef } from 'react';
-import { useRouter } from 'next/navigation';
 import { QueueTicket } from '@/types';
-import { StatusBadge } from '../common/StatusBadge';
-import { QRCodeSVG } from 'qrcode.react';
 import html2canvas from 'html2canvas';
+import { DigitalTicketCard, buildReceiptUrl, formatTicketReceiptMessage } from './DigitalTicketCard';
+import { useVoiceCall } from '@/contexts/VoiceCallContext';
+import { sendTicketWhatsApp } from '@/services/whatsapp';
 
 interface TicketModalProps {
   ticket: QueueTicket | null;
@@ -11,17 +13,41 @@ interface TicketModalProps {
 }
 
 export const TicketModal: React.FC<TicketModalProps> = ({ ticket, onClose }) => {
-  const router = useRouter();
+  const { isCallActive, startCall, addMessage } = useVoiceCall();
   const receiptRef = useRef<HTMLDivElement>(null);
   const [qrUrl, setQrUrl] = React.useState('');
+  const [waStatus, setWaStatus] = React.useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+  const [waMessage, setWaMessage] = React.useState('');
 
   React.useEffect(() => {
     if (ticket && typeof window !== 'undefined') {
-      setQrUrl(ticket.receipt_pdf_url || `${window.location.protocol}//${window.location.host}/receipt?id=${ticket.ticket_id}`);
+      const url = buildReceiptUrl(ticket);
+      setQrUrl(url);
+      setWaStatus('idle');
+      setWaMessage('');
+      try {
+        localStorage.setItem(`rekov_ticket_${ticket.ticket_id}`, JSON.stringify(ticket));
+      } catch {
+        // ignore storage quota
+      }
     }
   }, [ticket]);
 
   if (!ticket) return null;
+
+  const handleSendWhatsApp = async () => {
+    if (!ticket.patient_phone || waStatus === 'sending') return;
+    setWaStatus('sending');
+    setWaMessage('');
+    try {
+      const res = await sendTicketWhatsApp(ticket.ticket_id, ticket.patient_phone);
+      setWaStatus('sent');
+      setWaMessage(`Sent to ${res.chat_id || ticket.patient_phone}`);
+    } catch (err: any) {
+      setWaStatus('error');
+      setWaMessage(err?.message || 'WhatsApp delivery unavailable');
+    }
+  };
 
   const handleDownload = async () => {
     if (receiptRef.current) {
@@ -36,83 +62,82 @@ export const TicketModal: React.FC<TicketModalProps> = ({ ticket, onClose }) => 
 
   return (
     <div style={{
-      position: 'fixed', inset: 0, zIndex: 50,
+      position: 'fixed', inset: 0, zIndex: 9999,
       display: 'flex', alignItems: 'center', justifyContent: 'center',
-      padding: 16, background: 'rgba(0,0,0,.85)', backdropFilter: 'blur(8px)'
+      padding: 16, background: 'rgba(0,0,0,.88)', backdropFilter: 'blur(12px)',
+      WebkitBackdropFilter: 'blur(12px)',
+      overflowY: 'auto',
     }}>
-      <div style={{
-        background: 'var(--bg-main)', border: '1px solid var(--border-color)',
-        width: '100%', maxWidth: 420, position: 'relative', overflow: 'hidden'
+      <style>{`
+        @keyframes ticketDispense {
+          0% {
+            opacity: 0;
+            transform: translateY(-90px) scale(0.92);
+            filter: blur(4px);
+          }
+          60% {
+            opacity: 1;
+            transform: translateY(12px) scale(1.02);
+            filter: blur(0);
+          }
+          85% {
+            transform: translateY(-4px) scale(0.99);
+          }
+          100% {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+          }
+        }
+        .ticket-modal-card {
+          animation: ticketDispense 0.82s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+          transform-origin: top center;
+        }
+      `}</style>
+
+      <div className="ticket-modal-card" style={{
+        background: 'var(--bg-main)', border: '1.5px solid rgba(255,255,255,0.18)',
+        borderRadius: 16, width: '100%', maxWidth: 430, maxHeight: 'calc(100vh - 24px)',
+        overflowY: 'auto', position: 'relative',
+        boxShadow: '0 24px 60px rgba(0,0,0,0.9), 0 0 30px rgba(217, 22, 54, 0.25)'
       }}>
-        {/* Close */}
+        {/* Kiosk Dispenser Slit Header */}
+        <div style={{
+          background: '#090a0e', padding: '10px 18px', borderBottom: '1px solid rgba(255,255,255,0.12)',
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{
+              width: 8, height: 8, borderRadius: '50%',
+              background: '#34c759',
+              boxShadow: '0 0 8px #34c759',
+              display: 'inline-block'
+            }} />
+            <span style={{ fontFamily: "'Space Grotesk'", fontSize: 11, fontWeight: 700, color: 'rgba(255,255,255,0.7)', letterSpacing: '.1em', textTransform: 'uppercase' }}>
+              DISPENSER SLOT • TICKET ISSUED
+            </span>
+          </div>
+          <span style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: 'rgba(255,255,255,0.4)' }}>
+            REKOV-KIOSK
+          </span>
+        </div>
+
+        {/* Close Button */}
         <button onClick={onClose} style={{
-          position: 'absolute', top: 12, right: 12, width: 32, height: 32,
-          background: 'var(--bg-hover)', border: '1px solid var(--border-color)',
-          color: 'var(--text-secondary)', fontSize: 'clamp(18px, 1.9vw, 22px)', cursor: 'pointer',
+          position: 'absolute', top: 44, right: 12, width: 32, height: 32,
+          background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.2)',
+          borderRadius: '50%', color: '#fff', fontSize: 'clamp(18px, 1.9vw, 22px)', cursor: 'pointer',
           display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10
         }}>&times;</button>
 
-        {/* Success Header */}
-        <div style={{
-          background: '#D91636', padding: '40px 32px', textAlign: 'center', position: 'relative'
-        }}>
-          <div style={{
-            width: 64, height: 64, borderRadius: '50%', background: 'rgba(255,255,255,.2)',
-            margin: '0 auto 12px', display: 'flex', alignItems: 'center', justifyContent: 'center',
-            fontSize: 28, color: '#fff'
-          }}>{'\u2713'}</div>
-          <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 32, color: '#fff', letterSpacing: '.06em' }}>CHECK-IN COMPLETE</h2>
-          <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(14px, 1.4vw, 18px)', color: 'rgba(255,255,255,.7)', marginTop: 4 }}>Please take your ticket</p>
-        </div>
+        {/* Exact Ticket Card */}
+        <DigitalTicketCard
+          ticket={ticket}
+          qrUrl={qrUrl}
+          receiptRef={receiptRef}
+          qrCaption="Scan QR to open this digital receipt"
+        />
 
-        {/* Receipt wrapper to capture */}
-        <div ref={receiptRef}>
-          {/* Receipt */}
-          <div style={{ background: '#fff', color: '#000', padding: '32px 28px', position: 'relative' }}>
-            {/* Zig-zag */}
-            <div style={{
-              position: 'absolute', top: 0, left: 0, width: '100%', height: 6, background: 'var(--bg-main)',
-              clipPath: 'polygon(0 0, 5% 100%, 10% 0, 15% 100%, 20% 0, 25% 100%, 30% 0, 35% 100%, 40% 0, 45% 100%, 50% 0, 55% 100%, 60% 0, 65% 100%, 70% 0, 75% 100%, 80% 0, 85% 100%, 90% 0, 95% 100%, 100% 0)'
-            }} />
-
-            <div style={{ textAlign: 'center', marginBottom: 24 }}>
-              <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(12px, 1.2vw, 16px)', fontWeight: 700, color: '#999', letterSpacing: '.2em', textTransform: 'uppercase', marginBottom: 4 }}>YOUR TOKEN NUMBER</p>
-              <h1 style={{ fontFamily: "'Bebas Neue'", fontSize: 56, color: '#000', letterSpacing: '.04em', lineHeight: 1, marginBottom: 8 }}>{ticket.token_number}</h1>
-              <StatusBadge type={ticket.priority_level} />
-            </div>
-
-            <div>
-              {[
-                ['Reference ID', ticket.ticket_id],
-                ['Patient', ticket.patient_name],
-                ['Department', ticket.department_name],
-                ['Doctor', ticket.doctor_name],
-                ['Room', ticket.room_number],
-                ['Est. Call Time', ticket.estimated_call_time],
-              ].map(([label, value]) => (
-                <div key={label} style={{
-                  display: 'flex', justifyContent: 'space-between',
-                  padding: '10px 0', borderBottom: '1px solid #eee',
-                  fontFamily: "'Space Grotesk'", fontSize: 'clamp(14px, 1.4vw, 18px)'
-                }}>
-                  <span style={{ color: '#888' }}>{label}</span>
-                  <span style={{ fontWeight: 700, color: '#000', textAlign: 'right' }}>{value}</span>
-                </div>
-              ))}
-            </div>
-
-            <div style={{ marginTop: 24, paddingTop: 20, borderTop: '2px dashed #ddd', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-              <QRCodeSVG 
-                value={qrUrl || 'generating...'} 
-                size={100} 
-                style={{ marginBottom: 16 }} 
-              />
-              <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(11px, 1.1vw, 15px)', color: '#999', letterSpacing: '.1em', textTransform: 'uppercase' }}>Scan QR to view/download PDF receipt</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Voice Assistant Prompt: Ask Yes or No to proceed to voice assistant for future help */}
+        {/* Voice Assistant Prompt */}
         <div style={{
           padding: '14px 16px', background: 'rgba(217, 22, 54, 0.08)',
           borderTop: '1px solid var(--border-color)', textAlign: 'center'
@@ -128,13 +153,22 @@ export const TicketModal: React.FC<TicketModalProps> = ({ ticket, onClose }) => 
               onClick={() => {
                 if (typeof window !== 'undefined') {
                   localStorage.setItem('current_ticket', JSON.stringify(ticket));
+                  addMessage({
+                    role: 'assistant',
+                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                    content: formatTicketReceiptMessage(ticket, qrUrl),
+                  });
+                  window.dispatchEvent(new CustomEvent('open-voice-overlay'));
+                  if (!isCallActive) {
+                    startCall();
+                  }
                 }
-                router.push(`/voice-assistant?ticket=${ticket.ticket_id}&pdf=${encodeURIComponent(qrUrl)}`);
+                onClose();
               }}
               style={{
                 flex: 1, padding: '10px 12px', background: '#D91636', color: '#fff', border: 'none',
                 fontFamily: "'Space Grotesk'", fontSize: 'clamp(12px, 1.2vw, 14px)', fontWeight: 700,
-                letterSpacing: '.05em', cursor: 'pointer'
+                letterSpacing: '.05em', cursor: 'pointer', borderRadius: 6
               }}
             >
               YES &#8594; VOICE ASSISTANT
@@ -144,7 +178,8 @@ export const TicketModal: React.FC<TicketModalProps> = ({ ticket, onClose }) => 
               style={{
                 flex: 1, padding: '10px 12px', background: 'transparent', color: 'var(--text-secondary)',
                 border: '1px solid var(--border-color)', fontFamily: "'Space Grotesk'",
-                fontSize: 'clamp(12px, 1.2vw, 14px)', fontWeight: 700, letterSpacing: '.05em', cursor: 'pointer'
+                fontSize: 'clamp(12px, 1.2vw, 14px)', fontWeight: 700, letterSpacing: '.05em', cursor: 'pointer',
+                borderRadius: 6
               }}
             >
               NO, FINISH
@@ -152,17 +187,64 @@ export const TicketModal: React.FC<TicketModalProps> = ({ ticket, onClose }) => 
           </div>
         </div>
 
+        {/* WhatsApp Receipt Delivery */}
+        {ticket.patient_phone && (
+          <div style={{
+            padding: '12px 16px',
+            background: 'rgba(37, 211, 102, 0.08)',
+            borderTop: '1px solid var(--border-color)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}>
+            <button
+              onClick={handleSendWhatsApp}
+              disabled={waStatus === 'sending'}
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                background: waStatus === 'sent' ? 'rgba(37, 211, 102, 0.2)' : '#25D366',
+                border: waStatus === 'sent' ? '1px solid #25D366' : 'none',
+                color: waStatus === 'sent' ? '#25D366' : '#062010',
+                fontFamily: "'Space Grotesk'",
+                fontSize: 'clamp(12px, 1.2vw, 14px)',
+                fontWeight: 800,
+                letterSpacing: '.06em',
+                textTransform: 'uppercase',
+                cursor: waStatus === 'sending' ? 'wait' : 'pointer',
+                borderRadius: 6,
+              }}
+            >
+              {waStatus === 'sending'
+                ? 'SENDING WHATSAPP RECEIPT...'
+                : waStatus === 'sent'
+                ? 'WHATSAPP RECEIPT SENT'
+                : 'SEND RECEIPT TO WHATSAPP'}
+            </button>
+            {waMessage && (
+              <span style={{
+                fontFamily: "'Space Grotesk'",
+                fontSize: 12,
+                color: waStatus === 'error' ? '#ff6b6b' : '#25D366',
+                textAlign: 'center',
+              }}>
+                {waMessage}
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Footer */}
-        <div style={{ padding: 16, borderTop: '1px solid var(--border-color)', display: 'flex', gap: 12 }}>
+        <div style={{ padding: 14, borderTop: '1px solid var(--border-color)', display: 'flex', gap: 12, background: 'var(--bg-main)' }}>
           <button onClick={handleDownload} style={{
-            flex: 1, padding: '16px', background: 'transparent', border: '1px solid var(--border-color)',
-            color: 'var(--text-primary)', fontFamily: "'Space Grotesk'", fontSize: 'clamp(15px, 1.6vw, 19px)', fontWeight: 700,
-            letterSpacing: '.1em', textTransform: 'uppercase', cursor: 'pointer'
+            flex: 1, padding: '12px', background: 'transparent', border: '1px solid var(--border-color)',
+            color: 'var(--text-primary)', fontFamily: "'Space Grotesk'", fontSize: 'clamp(13px, 1.3vw, 16px)', fontWeight: 700,
+            letterSpacing: '.1em', textTransform: 'uppercase', cursor: 'pointer', borderRadius: 8
           }}>DOWNLOAD</button>
           <button onClick={onClose} style={{
-            flex: 1, padding: '16px', background: '#D91636', border: 'none',
-            color: '#fff', fontFamily: "'Space Grotesk'", fontSize: 'clamp(15px, 1.6vw, 19px)', fontWeight: 700,
-            letterSpacing: '.1em', textTransform: 'uppercase', cursor: 'pointer'
+            flex: 1, padding: '12px', background: '#D91636', border: 'none',
+            color: '#fff', fontFamily: "'Space Grotesk'", fontSize: 'clamp(13px, 1.3vw, 16px)', fontWeight: 700,
+            letterSpacing: '.1em', textTransform: 'uppercase', cursor: 'pointer', borderRadius: 8
           }}>FINISH</button>
         </div>
       </div>

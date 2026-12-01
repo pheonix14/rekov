@@ -8,6 +8,13 @@
   "hf_token": "YOUR_HUGGING_FACE_TOKEN_HERE",
   "HF_TOKEN": "YOUR_HUGGING_FACE_TOKEN_HERE",
   "elevenlabs_key": "YOUR_ELEVENLABS_API_KEY_HERE",
-  "default_language": "en"
+  "default_language": "en",
+  "waha": {
+    "enabled": true,
+    "base_url": "http://localhost:3001",
+    "api_key": "your-secret-api-key",
+    "session": "default",
+    "default_country_code": "91"
+  }
 }
 

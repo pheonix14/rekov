@@ -1,0 +1,46 @@
+item_id,item_type,name,category_or_dept,price_tag,priority_or_wait,status
+doc_1,DOCTOR_CONSULTATION,Dr. Amit Sharma,General Medicine,35.0,5 min wait,ACTIVE
+doc_2,DOCTOR_CONSULTATION,Dr. Priya Patel,Cardiology,65.0,10 min wait,ACTIVE
+doc_3,DOCTOR_CONSULTATION,Dr. Rahul Verma,Orthopedics,50.0,15 min wait,ACTIVE
+doc_4,DOCTOR_CONSULTATION,Dr. Neha Singh,Pediatrics,40.0,5 min wait,ACTIVE
+doc_5,DOCTOR_CONSULTATION,Dr. Rajesh Iyer,General Medicine,35.0,8 min wait,ACTIVE
+doc_6,DOCTOR_CONSULTATION,Dr. Sunita Rao,General Medicine,40.0,6 min wait,ACTIVE
+doc_7,DOCTOR_CONSULTATION,Dr. Vikram Malhotra,General Medicine,35.0,10 min wait,ACTIVE
+doc_8,DOCTOR_CONSULTATION,Dr. Ananya Roy,Cardiology,70.0,12 min wait,ACTIVE
+doc_9,DOCTOR_CONSULTATION,Dr. Koushik Das,Cardiology,60.0,15 min wait,ACTIVE
+doc_10,DOCTOR_CONSULTATION,Dr. Meera Nambiar,Pediatrics,45.0,6 min wait,ACTIVE
+doc_11,DOCTOR_CONSULTATION,Dr. Sanjay Gupta,Pediatrics,40.0,10 min wait,ACTIVE
+doc_12,DOCTOR_CONSULTATION,Dr. Aris Thorne,Orthopedics,60.0,18 min wait,ACTIVE
+doc_13,DOCTOR_CONSULTATION,Dr. Kavita Reddy,Orthopedics,55.0,14 min wait,ACTIVE
+doc_14,DOCTOR_CONSULTATION,Dr. Devendra Joshi,Neurology,75.0,15 min wait,ACTIVE
+doc_15,DOCTOR_CONSULTATION,Dr. Shalini Saxena,Neurology,70.0,20 min wait,ACTIVE
+doc_16,DOCTOR_CONSULTATION,Dr. Arvind Pillai,Ophthalmology,45.0,8 min wait,ACTIVE
+doc_17,DOCTOR_CONSULTATION,Dr. Ritu Agarwal,Ophthalmology,50.0,12 min wait,ACTIVE
+doc_18,DOCTOR_CONSULTATION,Dr. Alok Chatterjee,ENT Care,45.0,10 min wait,ACTIVE
+doc_19,DOCTOR_CONSULTATION,Dr. Bhavna Deshmukh,ENT Care,40.0,8 min wait,ACTIVE
+doc_20,DOCTOR_CONSULTATION,Dr. Sameer Khan,Dermatology,50.0,10 min wait,ACTIVE
+doc_21,DOCTOR_CONSULTATION,Dr. Pooja Bhatt,Dermatology,55.0,12 min wait,ACTIVE
+doc_22,DOCTOR_CONSULTATION,Dr. Varun Kapur,Dermatology,45.0,15 min wait,ACTIVE
+doc_23,DOCTOR_CONSULTATION,Dr. Rekha Menon,Gynecology,60.0,12 min wait,ACTIVE
+doc_24,DOCTOR_CONSULTATION,Dr. Tanvi Kulkarni,Gynecology,55.0,15 min wait,ACTIVE
+doc_25,DOCTOR_CONSULTATION,Dr. Vandana Swaminathan,Gynecology,65.0,10 min wait,ACTIVE
+doc_26,DOCTOR_CONSULTATION,Dr. Hemant Bhardwaj,Gastroenterology,65.0,14 min wait,ACTIVE
+doc_27,DOCTOR_CONSULTATION,Dr. Shruti Banerjee,Gastroenterology,60.0,16 min wait,ACTIVE
+doc_28,DOCTOR_CONSULTATION,Dr. Ashok Singhal,Oncology,90.0,22 min wait,ACTIVE
+doc_29,DOCTOR_CONSULTATION,Dr. Nisha Mahajan,Oncology,85.0,20 min wait,ACTIVE
+doc_30,DOCTOR_CONSULTATION,Dr. Tarun Saxena,Pulmonology,55.0,10 min wait,ACTIVE
+doc_31,DOCTOR_CONSULTATION,Dr. Deepa Nair,Pulmonology,50.0,12 min wait,ACTIVE
+doc_32,DOCTOR_CONSULTATION,Dr. Harish Bhasin,Psychiatry,60.0,15 min wait,ACTIVE
+doc_33,DOCTOR_CONSULTATION,Dr. Meenakshi Soni,Psychiatry,55.0,18 min wait,ACTIVE
+doc_34,DOCTOR_CONSULTATION,Dr. Nikhil Choudhury,Urology,65.0,14 min wait,ACTIVE
+doc_35,DOCTOR_CONSULTATION,Dr. Jyoti Tripathi,Urology,60.0,16 min wait,ACTIVE
+doc_36,DOCTOR_CONSULTATION,Dr. Ramesh Kakar,Express Pharmacy,25.0,3 min wait,ACTIVE
+doc_37,DOCTOR_CONSULTATION,Dr. Preeti Bajaj,Express Pharmacy,25.0,4 min wait,ACTIVE
+doc_38,DOCTOR_CONSULTATION,Dr. Gaurav Mittal,Express Pharmacy,25.0,2 min wait,ACTIVE
+doc_39,DOCTOR_CONSULTATION,Dr. Marcus Vance,Emergency Triage,0.0,0 min wait,ACTIVE
+doc_40,DOCTOR_CONSULTATION,Dr. Elena Rostova,Emergency Triage,0.0,0 min wait,ACTIVE
+doc_41,DOCTOR_CONSULTATION,Dr. Sarah Jenkins,Emergency Triage,0.0,0 min wait,ACTIVE
+doc_42,DOCTOR_CONSULTATION,Dr. Kiran Mazumdar,General Medicine,35.0,5 min wait,ACTIVE
+cmb_1,SERVICE_PACKAGE,Basic Health Check,Wellness,25.0,Priority +0,ACTIVE
+cmb_2,SERVICE_PACKAGE,Cardiac Screening,Cardiology,60.0,Priority +1,ACTIVE
+cmb_3,SERVICE_PACKAGE,Fever Panel,Diagnostics,40.0,Priority +2,ACTIVE

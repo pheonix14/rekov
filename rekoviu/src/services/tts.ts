@@ -110,11 +110,18 @@ async function tryBackendNeuralTTS(
         fallbackBrowserTTS(text, lang, onStart, onEnd, onError);
       };
 
-      if (onStart) onStart();
       await audio.play();
+      if (onStart) onStart();
       return;
     }
-  } catch (err) {
+  } catch (err: any) {
+    currentPlayingAudio = null;
+    if (err?.name === 'NotAllowedError') {
+      // Autoplay blocked before user gesture: complete cleanly instead of hanging in speaking state
+      console.warn('Audio autoplay blocked by browser before user tap');
+      if (onEnd) onEnd();
+      return;
+    }
     console.warn('Backend neural TTS failed, falling back to browser SpeechSynthesis', err);
   }
 
@@ -133,6 +140,18 @@ function fallbackBrowserTTS(
     if (onEnd) onEnd();
     return;
   }
+
+  let finished = false;
+  const finishOnce = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(guardTimer);
+    if (onEnd) onEnd();
+  };
+
+  // Safety guard if browser blocks or never emits speechSynthesis.onend
+  const estMs = Math.min(10000, Math.max(2500, text.length * 80));
+  const guardTimer = setTimeout(finishOnce, estMs);
 
   try {
     window.speechSynthesis.cancel();
@@ -159,17 +178,17 @@ function fallbackBrowserTTS(
     };
 
     utterance.onend = () => {
-      if (onEnd) onEnd();
+      finishOnce();
     };
 
     utterance.onerror = (e) => {
       if (onError) onError(e);
-      if (onEnd) onEnd();
+      finishOnce();
     };
 
     window.speechSynthesis.speak(utterance);
   } catch (err) {
     if (onError) onError(err);
-    if (onEnd) onEnd();
+    finishOnce();
   }
 }

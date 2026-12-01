@@ -1,4 +1,4 @@
-from typing import List, Optional, Dict
+from typing import Any, List, Optional, Dict
 from datetime import datetime
 import uuid
 import json
@@ -14,6 +14,11 @@ import os
 import threading
 from app.services.pdf_service import generate_receipts
 from app.services.storage_service import upload_receipt
+from app.services.whatsapp_service import (
+    send_now_calling_dm_async,
+    send_ticket_confirmation_dm,
+    send_upcoming_turn_dm,
+)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "database")
 
@@ -28,16 +33,24 @@ class QueueService:
         self._load_csv_data()
 
     def _load_csv_data(self):
+        self.departments.clear()
+        self.doctors.clear()
+        self.receptionists.clear()
+        self.health_combos.clear()
+
         # Load Departments
         dept_file = os.path.join(DATA_DIR, "departments.csv")
         if os.path.exists(dept_file):
             with open(dept_file, mode="r", encoding="utf-8") as f:
                 reader = csv.DictReader(f)
                 for row in reader:
+                    dep_code = row["code"].strip().upper()
+                    if dep_code not in self.counters:
+                        self.counters[dep_code] = 100
                     self.departments[row["id"]] = Department(
-                        id=row["id"], name=row["name"], code=row["code"], description=row["description"],
-                        active_doctors_count=int(row.get("active_doctors_count", 0)),
-                        wait_time_minutes=int(row.get("wait_time_minutes", 0))
+                        id=row["id"], name=row["name"], code=dep_code, description=row.get("description", ""),
+                        active_doctors_count=int(float(row.get("active_doctors_count", 0) or 0)),
+                        wait_time_minutes=int(float(row.get("wait_time_minutes", 0) or 0))
                     )
         
         # Load Doctors
@@ -46,13 +59,15 @@ class QueueService:
             with open(doc_file, mode="r", encoding="utf-8") as f:
                 reader = csv.DictReader(f)
                 for row in reader:
+                    is_avail_str = str(row.get("is_available", "True")).strip().lower()
                     self.doctors[row["id"]] = Doctor(
                         id=row["id"], name=row["name"], department_id=row["department_id"],
-                        specialty=row["specialty"], room_number=row["room_number"],
-                        is_available=row.get("is_available", "True") == "True",
-                        estimated_wait_minutes=int(row.get("estimated_wait_minutes", 0)),
-                        consultation_fee=float(row.get("consultation_fee", 0.0)),
-                        rating=float(row.get("rating", 0.0)), experience_years=int(row.get("experience_years", 0)),
+                        specialty=row.get("specialty", ""), room_number=row.get("room_number", "TBD"),
+                        is_available=is_avail_str in ("true", "1", "yes"),
+                        estimated_wait_minutes=int(float(row.get("estimated_wait_minutes", 5) or 5)),
+                        consultation_fee=float(row.get("consultation_fee", 0.0) or 0.0),
+                        rating=float(row.get("rating", 4.8) or 4.8),
+                        experience_years=int(float(row.get("experience_years", 1) or 1)),
                         arrival_time=row.get("arrival_time") or None,
                         pin=row.get("pin") or None,
                         shift_schedule=row.get("shift_schedule") or None
@@ -76,25 +91,41 @@ class QueueService:
                 for row in reader:
                     inc_tests = [t.strip() for t in row.get("included_tests", "").split(";") if t.strip()]
                     self.health_combos[row["id"]] = HealthComboPackage(
-                        id=row["id"], title=row["title"], category=row["category"],
-                        description=row["description"], included_tests=inc_tests,
-                        price=float(row.get("price", 0.0)), priority_bump=int(row.get("priority_bump", 0))
+                        id=row["id"], title=row["title"], category=row.get("category", "General"),
+                        description=row.get("description", ""), included_tests=inc_tests,
+                        price=float(row.get("price", 0.0) or 0.0),
+                        priority_bump=int(float(row.get("priority_bump", 0) or 0))
                     )
 
     def _save_csv_data(self):
+        # Recalculate active doctors per department
+        for d in self.departments.values():
+            d.active_doctors_count = sum(1 for doc in self.doctors.values() if doc.department_id == d.id and doc.is_available)
+
+        rdb_dir = os.path.abspath(os.path.join(os.path.dirname(DATA_DIR), "..", "..", "data", "receptionist", "rdbmanager"))
+        os.makedirs(rdb_dir, exist_ok=True)
+
+        def write_csv_pair(filename, headers, rows_iter):
+            for base_dir in (DATA_DIR, rdb_dir):
+                with open(os.path.join(base_dir, filename), mode="w", encoding="utf-8", newline="") as f:
+                    writer = csv.writer(f)
+                    writer.writerow(headers)
+                    for r in rows_iter():
+                        writer.writerow(r)
+
         # Save Departments
-        with open(os.path.join(DATA_DIR, "departments.csv"), mode="w", encoding="utf-8", newline="") as f:
-            writer = csv.writer(f)
-            writer.writerow(["id", "name", "code", "description", "active_doctors_count", "wait_time_minutes"])
-            for d in self.departments.values():
-                writer.writerow([d.id, d.name, d.code, d.description, d.active_doctors_count, d.wait_time_minutes])
+        write_csv_pair(
+            "departments.csv",
+            ["id", "name", "code", "description", "active_doctors_count", "wait_time_minutes"],
+            lambda: ([d.id, d.name, d.code, d.description, d.active_doctors_count, d.wait_time_minutes] for d in self.departments.values())
+        )
         
         # Save Doctors
-        with open(os.path.join(DATA_DIR, "doctors.csv"), mode="w", encoding="utf-8", newline="") as f:
-            writer = csv.writer(f)
-            writer.writerow(["id", "name", "department_id", "specialty", "room_number", "is_available", "estimated_wait_minutes", "consultation_fee", "rating", "experience_years", "arrival_time", "pin", "shift_schedule"])
-            for d in self.doctors.values():
-                writer.writerow([d.id, d.name, d.department_id, d.specialty, d.room_number, str(d.is_available), d.estimated_wait_minutes, d.consultation_fee, d.rating, d.experience_years, d.arrival_time or "", d.pin or "", d.shift_schedule or ""])
+        write_csv_pair(
+            "doctors.csv",
+            ["id", "name", "department_id", "specialty", "room_number", "is_available", "estimated_wait_minutes", "consultation_fee", "rating", "experience_years", "arrival_time", "pin", "shift_schedule"],
+            lambda: ([d.id, d.name, d.department_id, d.specialty, d.room_number, str(d.is_available), d.estimated_wait_minutes, d.consultation_fee, d.rating, d.experience_years, d.arrival_time or "", d.pin or "", d.shift_schedule or ""] for d in self.doctors.values())
+        )
                 
         # Save Receptionists
         with open(os.path.join(DATA_DIR, "receptionists.csv"), mode="w", encoding="utf-8", newline="") as f:
@@ -104,11 +135,22 @@ class QueueService:
                 writer.writerow([r.id, r.name, r.pin])
                 
         # Save Combos
-        with open(os.path.join(DATA_DIR, "combos.csv"), mode="w", encoding="utf-8", newline="") as f:
+        write_csv_pair(
+            "combos.csv",
+            ["id", "title", "category", "description", "included_tests", "price", "priority_bump"],
+            lambda: ([c.id, c.title, c.category, c.description, ";".join(c.included_tests), c.price, c.priority_bump] for c in self.health_combos.values())
+        )
+
+        # Also maintain unified pricing_tags.csv inside rdbmanager/
+        with open(os.path.join(rdb_dir, "pricing_tags.csv"), mode="w", encoding="utf-8", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["id", "title", "category", "description", "included_tests", "price", "priority_bump"])
+            writer.writerow(["item_id", "item_type", "name", "category_or_dept", "price_tag", "priority_or_wait", "status"])
+            for d in self.doctors.values():
+                dep_obj = self.departments.get(d.department_id)
+                dep_name = dep_obj.name if dep_obj else d.department_id
+                writer.writerow([d.id, "DOCTOR_CONSULTATION", d.name, dep_name, d.consultation_fee, f"{d.estimated_wait_minutes} min wait", "ACTIVE" if d.is_available else "UNAVAILABLE"])
             for c in self.health_combos.values():
-                writer.writerow([c.id, c.title, c.category, c.description, ";".join(c.included_tests), c.price, c.priority_bump])
+                writer.writerow([c.id, "SERVICE_PACKAGE", c.title, c.category, c.price, f"Priority +{c.priority_bump}", "ACTIVE"])
 
     def reload_data(self):
         self._load_csv_data()
@@ -157,7 +199,7 @@ class QueueService:
         code = dep.code
         
         # Simple counter logic for now
-        self.counters[code] += 1
+        self.counters[code] = self.counters.get(code, 100) + 1
         token_num = f"{code}-{self.counters[code]}"
 
         doctor = self.doctors.get(req.doctor_id) if req.doctor_id else None
@@ -228,6 +270,15 @@ class QueueService:
 
             t = self._model_to_schema(db_ticket)
 
+            # Archive ticket to data/receptionist/tickets/ for proper file management
+            try:
+                rec_dir = os.path.abspath(os.path.join(os.path.dirname(DATA_DIR), "receptionist", "tickets"))
+                os.makedirs(rec_dir, exist_ok=True)
+                with open(os.path.join(rec_dir, f"{ticket_id}.json"), "w", encoding="utf-8") as rf:
+                    json.dump(t.dict() if hasattr(t, "dict") else t.__dict__, rf, indent=2)
+            except Exception:
+                pass
+
             print(f"[TICKET]  CREATED   {token_num:12s} | {req.patient.full_name} | {dep.name} | Dr. {doc_name} | {priority_lvl} (score={triage_sc}) | fee={total_fee}")
 
             # Fire and forget PDF Generation + Supabase Upload + Local QR Management
@@ -260,6 +311,7 @@ class QueueService:
 
                     if pub_url:
                         # Save public PDF URL to database record
+                        tck.receipt_pdf_url = pub_url
                         db2 = SessionLocal()
                         try:
                             t_db = db2.query(TicketModel).filter(TicketModel.ticket_id == tck.ticket_id).first()
@@ -270,10 +322,17 @@ class QueueService:
                                 db2.commit()
                         finally:
                             db2.close()
+                    elif tck.receipt_pdf_url and "YOUR_PROJECT" in tck.receipt_pdf_url:
+                        tck.receipt_pdf_url = None
 
                     print(f"[RECEIPT]  UPLOADED    {tck.token_number} -> {pub_url or 'Local Only'}")
                 except Exception as e:
                     print(f"[RECEIPT]  FAILED      {tck.token_number} - {e}")
+                finally:
+                    try:
+                        send_ticket_confirmation_dm(tck)
+                    except Exception as wa_err:
+                        print(f"[WAHA]     WARN        {tck.token_number} - {wa_err}")
 
             threading.Thread(target=_process_receipts, args=(t,), daemon=True).start()
 
@@ -357,7 +416,9 @@ class QueueService:
             db.add(top_ticket)
             db.commit()
             db.refresh(top_ticket)
-            return self._model_to_schema(top_ticket)
+            result_ticket = self._model_to_schema(top_ticket)
+            send_now_calling_dm_async(result_ticket)
+            return result_ticket
         finally:
             db.close()
 
@@ -379,17 +440,22 @@ class QueueService:
         finally:
             db.close()
 
-    def notify_upcoming(self, ticket_id: str) -> Dict[str, str]:
+    def notify_upcoming(self, ticket_id: str) -> Dict[str, Any]:
         t = self.get_ticket(ticket_id)
         if not t:
             return {"status": "error", "message": "Ticket not found"}
         phone = t.patient_phone or "Registered Number"
         msg = f"Your turn is upcoming in 5 minutes! Token {t.token_number}, Patient {t.patient_name}, Room {t.room_number}, Dr. {t.doctor_name}."
+        wa_res = send_upcoming_turn_dm(t)
+        wa_status = "sent" if wa_res.get("ok") else ("skipped" if wa_res.get("skipped") else "failed")
         return {
-            "status": "sent",
+            "status": wa_status,
             "phone": phone,
+            "chat_id": wa_res.get("chat_id", ""),
             "token_number": t.token_number,
-            "message": msg
+            "message": msg,
+            "whatsapp_sent": bool(wa_res.get("ok")),
+            "whatsapp_detail": wa_res.get("error") or wa_res.get("reason") or "Sent via WAHA",
         }
 
     def update_status(self, ticket_id: str, new_status: str) -> Optional[QueueTicket]:

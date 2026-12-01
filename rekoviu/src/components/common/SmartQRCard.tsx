@@ -86,12 +86,12 @@ export function SmartQRCard() {
   if (loading) {
     return (
       <div style={{
-        width: '90%', background: 'var(--bg-card)', border: '1px solid rgba(217,22,54,0.3)',
-        borderRadius: 16, padding: 16, display: 'flex', alignItems: 'center', gap: 14,
-        position: 'relative', zIndex: 5, marginBottom: -32, boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
-        justifyContent: 'center', minHeight: 84
+        width: '100%', background: 'var(--bg-card)', border: '1px solid rgba(217,22,54,0.3)',
+        borderRadius: 20, padding: 20, display: 'flex', alignItems: 'center', gap: 18,
+        position: 'relative', zIndex: 5, marginBottom: 0, boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+        justifyContent: 'center', minHeight: 108
       }}>
-        <span style={{ fontFamily: "'Space Grotesk'", color: '#666', fontSize: 13 }}>Generating secure QR…</span>
+        <span style={{ fontFamily: "'Space Grotesk'", color: '#666', fontSize: 15 }}>Generating secure QR…</span>
       </div>
     );
   }
@@ -100,25 +100,25 @@ export function SmartQRCard() {
   if (submitted && session) {
     return (
       <div style={{
-        width: '90%', background: 'rgba(48,209,88,0.08)', border: '1px solid #30d158',
-        borderRadius: 16, padding: 16, display: 'flex', alignItems: 'center', gap: 14,
-        position: 'relative', zIndex: 5, marginBottom: -32,
+        width: '100%', background: 'rgba(48,209,88,0.08)', border: '1px solid #30d158',
+        borderRadius: 20, padding: 20, display: 'flex', alignItems: 'center', gap: 18,
+        position: 'relative', zIndex: 5, marginBottom: 0,
         boxShadow: '0 8px 32px rgba(48,209,88,0.2)',
         animation: 'slideInUp 0.4s ease'
       }}>
         <div style={{
-          width: 52, height: 52, borderRadius: '50%', background: '#30d158',
+          width: 62, height: 62, borderRadius: '50%', background: '#30d158',
           display: 'flex', alignItems: 'center', justifyContent: 'center',
-          fontSize: 24, color: '#fff', flexShrink: 0, boxShadow: '0 0 20px rgba(48,209,88,0.5)'
+          fontSize: 28, color: '#fff', flexShrink: 0, boxShadow: '0 0 20px rgba(48,209,88,0.5)'
         }}>✓</div>
         <div style={{ flex: 1 }}>
-          <div style={{ fontFamily: "'Bebas Neue'", fontSize: 18, color: '#30d158', letterSpacing: '.05em' }}>
+          <div style={{ fontFamily: "'Bebas Neue'", fontSize: 22, color: '#30d158', letterSpacing: '.05em' }}>
             PATIENT READY
           </div>
-          <div style={{ fontFamily: "'Space Grotesk'", fontSize: 14, color: '#fff', fontWeight: 700 }}>
+          <div style={{ fontFamily: "'Space Grotesk'", fontSize: 17, color: '#fff', fontWeight: 700 }}>
             {session.patient_name}
           </div>
-          <div style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: '#999', marginTop: 2 }}>
+          <div style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: '#999', marginTop: 2 }}>
             {session.patient_phone} · {session.department_id || 'Dept TBD'}
           </div>
         </div>
@@ -126,8 +126,8 @@ export function SmartQRCard() {
           onClick={createSession}
           style={{
             background: 'none', border: '1px solid #30d158', color: '#30d158',
-            padding: '4px 10px', borderRadius: 6, fontFamily: "'Space Grotesk'",
-            fontSize: 10, fontWeight: 700, cursor: 'pointer', letterSpacing: '.05em'
+            padding: '6px 12px', borderRadius: 8, fontFamily: "'Space Grotesk'",
+            fontSize: 12, fontWeight: 700, cursor: 'pointer', letterSpacing: '.05em'
           }}
         >
           NEW
@@ -138,19 +138,19 @@ export function SmartQRCard() {
 
   return (
     <div style={{
-      width: '90%', background: 'var(--bg-card)',
+      width: '100%', background: 'var(--bg-card)',
       border: `1px solid ${urgency ? 'rgba(217,22,54,0.8)' : 'rgba(217,22,54,0.35)'}`,
-      borderRadius: 16, padding: 12, display: 'flex', alignItems: 'center', gap: 14,
-      position: 'relative', zIndex: 5, marginBottom: -32,
+      borderRadius: 20, padding: 16, display: 'flex', alignItems: 'center', gap: 18,
+      position: 'relative', zIndex: 5, marginBottom: 0,
       boxShadow: urgency ? '0 8px 24px rgba(217,22,54,0.3)' : '0 8px 24px rgba(0,0,0,0.5)',
       transition: 'border-color 0.3s, box-shadow 0.3s'
     }}>
       {/* QR Code */}
       <div style={{
-        background: '#fff', padding: 5, borderRadius: 8, flexShrink: 0,
+        background: '#fff', padding: 7, borderRadius: 10, flexShrink: 0,
         position: 'relative', overflow: 'hidden'
       }}>
-        <QRCodeSVG value={qrUrl || 'loading'} size={62} />
+        <QRCodeSVG value={qrUrl || 'loading'} size={78} />
         {/* Countdown overlay when urgent */}
         {urgency && (
           <div style={{
@@ -158,7 +158,7 @@ export function SmartQRCard() {
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             animation: 'fadeInOut 0.5s ease'
           }}>
-            <span style={{ fontFamily: "'Bebas Neue'", fontSize: 32, color: '#fff', lineHeight: 1 }}>
+            <span style={{ fontFamily: "'Bebas Neue'", fontSize: 38, color: '#fff', lineHeight: 1 }}>
               {timeLeft}
             </span>
           </div>
@@ -168,7 +168,7 @@ export function SmartQRCard() {
       {/* Text Info */}
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{
-          fontFamily: "'Bebas Neue'", fontSize: 16, letterSpacing: '.05em',
+          fontFamily: "'Bebas Neue'", fontSize: 20, letterSpacing: '.05em',
           color: urgency ? '#D91636' : '#fff',
           transition: 'color 0.3s'
         }}>
@@ -176,14 +176,14 @@ export function SmartQRCard() {
         </div>
         <p style={{
           fontFamily: "'Space Grotesk'", color: 'var(--text-secondary)',
-          fontSize: 10, margin: '2px 0 6px', lineHeight: 1.3
+          fontSize: 12, margin: '3px 0 8px', lineHeight: 1.35
         }}>
           Fill your form &amp; upload documents from your phone
         </p>
 
         {/* Progress Bar */}
         <div style={{
-          height: 3, background: 'rgba(255,255,255,0.1)', borderRadius: 2, overflow: 'hidden'
+          height: 4, background: 'rgba(255,255,255,0.1)', borderRadius: 2, overflow: 'hidden'
         }}>
           <div style={{
             height: '100%',
@@ -194,8 +194,8 @@ export function SmartQRCard() {
           }} />
         </div>
         <div style={{
-          fontFamily: "'Space Grotesk'", fontSize: 9, color: urgency ? '#D91636' : '#555',
-          marginTop: 3, transition: 'color 0.3s'
+          fontFamily: "'Space Grotesk'", fontSize: 11, color: urgency ? '#D91636' : '#777',
+          marginTop: 4, transition: 'color 0.3s'
         }}>
           {urgency ? `⚠ Refreshing in ${timeLeft}s` : `New QR in ${timeLeft}s`}
         </div>
@@ -206,11 +206,11 @@ export function SmartQRCard() {
         onClick={createSession}
         title="Generate new QR now"
         style={{
-          background: 'none', border: 'none', color: '#555', cursor: 'pointer',
-          fontSize: 16, padding: 4, flexShrink: 0, transition: 'color 0.2s'
+          background: 'none', border: 'none', color: '#777', cursor: 'pointer',
+          fontSize: 20, padding: 6, flexShrink: 0, transition: 'color 0.2s'
         }}
         onMouseEnter={e => (e.currentTarget.style.color = '#D91636')}
-        onMouseLeave={e => (e.currentTarget.style.color = '#555')}
+        onMouseLeave={e => (e.currentTarget.style.color = '#777')}
       >
         ↻
       </button>

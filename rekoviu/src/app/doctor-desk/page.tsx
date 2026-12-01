@@ -163,9 +163,13 @@ export default function DoctorDeskPage() {
   };
 
   const handleSendNotification = async (ticketId: string) => {
-    setNotifyMsg('Sending 5-min upcoming turn alert...');
+    setNotifyMsg('Sending 5-min WhatsApp alert...');
     const res = await notifyUpcoming(ticketId);
-    setNotifyMsg(`Alert sent to patient (${res.phone || 'Phone'})`);
+    if (res.whatsapp_sent) {
+      setNotifyMsg(`WhatsApp alert sent to ${res.chat_id || res.phone || 'patient'}`);
+    } else {
+      setNotifyMsg(`Alert status (${res.status}): ${res.whatsapp_detail || res.message}`);
+    }
   };
 
   const handleLogout = () => {
@@ -387,7 +391,7 @@ export default function DoctorDeskPage() {
                           letterSpacing: '.05em', textTransform: 'uppercase', cursor: 'pointer'
                         }}
                       >
-                        SEND SMS ALERT
+                        SEND WHATSAPP ALERT
                       </button>
 
                       <button 

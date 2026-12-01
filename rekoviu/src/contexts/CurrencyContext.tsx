@@ -42,8 +42,8 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
     }
 
     // 2. Fetch from backend
-    const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || `http://${host}:4040/api/v1`;
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
     fetch(`${apiUrl}/settings/currency`)
       .then(res => res.json())
       .then(d => {
@@ -60,8 +60,8 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
     setCurrencyState(newCurrency);
     localStorage.setItem('MediVERSE_currency', newCurrency);
 
-    const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || `http://${host}:4040/api/v1`;
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
     fetch(`${apiUrl}/settings/currency`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

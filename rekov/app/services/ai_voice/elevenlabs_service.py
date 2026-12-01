@@ -69,7 +69,7 @@ def generate_edge_tts_audio(text: str, voice: str | None = None) -> bytes | None
 
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(asyncio.run, _stream_edge_tts(clean, voice)).result()
+            return pool.submit(asyncio.run, _stream_edge_tts(clean, voice)).result(timeout=2)
     except Exception as e:
         print(f"[TTS] Edge-TTS generation error: {e}")
         return None
@@ -84,8 +84,8 @@ def generate_tts_audio(text: str, voice_id: str | None = None) -> bytes | None:
     if not clean:
         return None
 
-    # Try ElevenLabs if configured
-    if ELEVENLABS_API_KEY and len(ELEVENLABS_API_KEY) > 5:
+    # Try ElevenLabs ONLY if a real API key is configured
+    if ELEVENLABS_API_KEY and len(ELEVENLABS_API_KEY) > 10 and not ELEVENLABS_API_KEY.startswith("YOUR_"):
         target_voice = voice_id or DEFAULT_ELEVEN_VOICE_ID
         url = f"https://api.elevenlabs.io/v1/text-to-speech/{target_voice}"
         headers = {

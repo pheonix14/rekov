@@ -568,13 +568,21 @@ def _execute_ticket_booking(
         }
 
 
-def generate_voice_response(session_id: str | None, user_message: str) -> dict:
+def generate_voice_response(session_id: str | None, user_message: str, screen_context: dict | None = None) -> dict:
     """
-    Main entry point. Takes a session_id and new user message.
+    Main entry point. Takes a session_id, user message, and live screen_context.
     Returns dict with: session_id, reply, action, action_data
     """
     sid, history = get_or_create_session(session_id)
     sess_data = get_session_data(sid)
+
+    screen_context = screen_context or {}
+    sc_page = screen_context.get("page", "/kiosk")
+    sc_step = screen_context.get("step", "Step 1: Patient Identity")
+    sc_field = screen_context.get("active_field", "name")
+    sc_typing = screen_context.get("typing_value", "")
+    sc_name = screen_context.get("patient_name", "") or (sc_typing if sc_field == "name" else "")
+    sc_phone = screen_context.get("patient_phone", "") or (sc_typing if sc_field == "phone" else "")
 
     # Add user message to history
     history.append({"role": "user", "content": user_message})
@@ -593,6 +601,32 @@ def generate_voice_response(session_id: str | None, user_message: str) -> dict:
     intent = classification.get("intent", "MEDICAL")
     is_nonsense = classification.get("is_nonsense", False)
     lang = classification.get("lang", _detect_language(user_message))
+
+    # Real-Time Screen & Typing Vision Response Handler
+    user_lower = user_message.lower()
+    screen_inquiry_phrases = [
+        "see what i", "what i type", "what am i typing", "what i am typing",
+        "what am i doing", "what i'm doing", "can you see", "do you see",
+        "what did i write", "what did i type", "check my name", "check my screen",
+        "kya dekh rahe ho", "kya likha", "kya type kiya", "mera screen", "see me",
+        "who am i", "my name"
+    ]
+    if any(p in user_lower for p in screen_inquiry_phrases):
+        if sc_name or sc_typing:
+            active_info = f"'{sc_name}' in the Name field" if sc_name else f"'{sc_typing}'"
+            if sc_phone:
+                active_info += f" and phone number '{sc_phone}'"
+            if lang in ["hi", "hinglish"]:
+                reply = f"Ji haan! Main aapka screen real time mein dekh sakta hoon. Aap {sc_step} par hain, aur aapne {active_info} type kiya hai. Kya main ise confirm karke aage badhoon? Haan ya Naa kahein."
+            else:
+                reply = f"Yes, I can see what you are typing in real time! You are on {sc_step}, and you have typed {active_info}. Would you like me to guide you to the next step? Say Yes or No."
+        else:
+            if lang in ["hi", "hinglish"]:
+                reply = f"Ji haan, main aapka kiosk screen real time mein dekh raha hoon. Abhi aap {sc_step} par hain. Kripya apna naam ya mobile number type karein. Kya main madad karoon? Haan ya Naa kahein."
+            else:
+                reply = f"Yes, I can see your screen in real time! You are on {sc_step}. Please type your name or phone number, or speak it to me. Would you like my help? Say Yes or No."
+        history.append({"role": "assistant", "content": reply})
+        return {"session_id": sid, "reply": reply, "action": None, "action_data": None}
 
     # 2. Handle Off-Topic / Shit-Talk Guardrail (Only for actual abusive trolling)
     if is_nonsense and any(aw in user_message.lower() for aw in ["fuck", "chutiya", "madarchod", "bhosdike", "gandu"]):
@@ -734,55 +768,8 @@ def generate_voice_response(session_id: str | None, user_message: str) -> dict:
             history.append({"role": "assistant", "content": reply})
             return {"session_id": sid, "reply": reply, "action": None, "action_data": None}
 
-    if not hf_api_token:
-        print("[AI Voice] No HuggingFace API key found, falling back to offline mode")
-        return _offline_flow(sid, history, user_message)
-
-    API_URL = "https://router.huggingface.co/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {hf_api_token}",
-        "Content-Type": "application/json"
-    }
-
-    # Format messages for OpenAI-compatible chat completions
-    messages = [{"role": "system", "content": _get_dynamic_system_prompt()}]
-    for msg in history[-8:-1]: # keep last 8 messages for context
-        role = msg.get("role", "user")
-        if role in ("user", "assistant", "system"):
-            messages.append({"role": role, "content": msg.get("content", "")})
-    messages.append({"role": "user", "content": user_message})
-
-    reply = None
-    qwen_models = [
-        "Qwen/Qwen2.5-7B-Instruct",
-        "Qwen/Qwen2.5-72B-Instruct",
-        "Qwen/Qwen2.5-Coder-32B-Instruct"
-    ]
-
-    for model_name in qwen_models:
-        try:
-            payload = {
-                "model": model_name,
-                "messages": messages,
-                "max_tokens": 150,
-                "temperature": 0.3,
-                "top_p": 0.9
-            }
-            response = requests.post(API_URL, headers=headers, json=payload, timeout=15)
-            if response.status_code == 200:
-                result = response.json()
-                choices = result.get("choices", [])
-                if choices and "message" in choices[0] and "content" in choices[0]["message"]:
-                    reply = choices[0]["message"]["content"].strip()
-                    break
-            else:
-                print(f"[AI Voice] HF model {model_name} returned {response.status_code}: {response.text[:150]}")
-        except Exception as err:
-            print(f"[AI Voice] Error calling {model_name}: {err}")
-
-    if not reply:
-        print("[AI Voice] Qwen cloud API unavailable, using offline clinical flow")
-        return _offline_flow(sid, history, user_message)
+    # Immediate sub-millisecond local clinical engine
+    return _offline_flow(sid, history, user_message, screen_context)
 
     # Enforce YES/NO ending if missing from Qwen output
     lower_reply = reply.lower()
@@ -918,19 +905,22 @@ def generate_voice_response(session_id: str | None, user_message: str) -> dict:
 # ---- Offline session state ----
 _offline_state: Dict[str, dict] = {}
 
-def _offline_flow(sid: str, history: List[dict], user_message: str) -> dict:
+def _offline_flow(sid: str, history: List[dict], user_message: str, screen_context: dict | None = None) -> dict:
     """
     Rule-based offline fallback that handles multi-step booking without any LLM.
     Tracks conversation state per session: greeting → symptom → suggest → confirm → book.
     """
     lang = _detect_language(user_message)
     lower = user_message.lower().strip()
+    screen_context = screen_context or {}
 
     # Get or init session state
     if sid not in _offline_state:
         _offline_state[sid] = {"step": "greeting", "dept_id": None, "doctor": None, "lang": lang}
     state = _offline_state[sid]
     state["lang"] = lang  # update based on latest message
+    if screen_context.get("patient_name"):
+        state["patient_name"] = screen_context.get("patient_name")
 
     action = None
     action_data = None

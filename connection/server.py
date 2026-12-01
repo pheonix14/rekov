@@ -70,6 +70,7 @@ try:
         health, kiosk, queue, ai_voice, auth,
         doctor, receptionist, session_log, settings, sync, awake,
     )
+    from rekovbot.whatsapp.router import router as whatsapp_router
     _routers_ok = True
 except Exception as e:
     print(f"[WRN] Could not import all routers: {e}")
@@ -94,15 +95,46 @@ if _routers_ok:
     app.include_router(ai_voice.router,     prefix=API_PREFIX, tags=["ai"])
     app.include_router(auth.router,         prefix=API_PREFIX, tags=["auth"])
     app.include_router(doctor.router,       prefix=API_PREFIX, tags=["doctor"])
-    app.include_router(receptionist.router, prefix=API_PREFIX, tags=["receptionist"])
+    app.include_router(receptionist.router, prefix=f"{API_PREFIX}/receptionist", tags=["receptionist"])
+    app.include_router(receptionist.router, prefix=API_PREFIX, tags=["receptionist_compat"])
     app.include_router(session_log.router,  prefix=API_PREFIX, tags=["session"])
     app.include_router(settings.router,     prefix=API_PREFIX, tags=["settings"])
     app.include_router(sync.router,         prefix=API_PREFIX, tags=["sync"])
     app.include_router(awake.router,        prefix=API_PREFIX, tags=["awake"])
+    app.include_router(whatsapp_router,     prefix=f"{API_PREFIX}/bot", tags=["whatsapp"])
 
 # Mount Next.js static export (if available)
 NEXT_EXPORT = os.path.join(FRONTEND_DIR, "out")
 NEXT_DOT    = os.path.join(FRONTEND_DIR, ".next")
+
+# Clean URL & SPA Fallback Middleware
+@app.middleware("http")
+async def static_clean_urls_middleware(request, call_next):
+    if request.url.path.startswith("/api"):
+        return await call_next(request)
+
+    response = await call_next(request)
+    if response.status_code == 404 and request.method in ("GET", "HEAD"):
+        path_clean = request.url.path.strip("/")
+        # 1. Check out/{path_clean}/index.html
+        candidate1 = os.path.join(NEXT_EXPORT, path_clean, "index.html")
+        if os.path.isfile(candidate1):
+            return FileResponse(candidate1)
+        # 2. Check out/{path_clean}.html
+        candidate2 = os.path.join(NEXT_EXPORT, f"{path_clean}.html")
+        if os.path.isfile(candidate2):
+            return FileResponse(candidate2)
+        # 3. SPA fallback for frontend routes without extension
+        if "." not in path_clean:
+            # Check if kiosk
+            if "kiosk" in path_clean:
+                kiosk_path = os.path.join(NEXT_EXPORT, "kiosk", "index.html")
+                if os.path.isfile(kiosk_path):
+                    return FileResponse(kiosk_path)
+            candidate3 = os.path.join(NEXT_EXPORT, "index.html")
+            if os.path.isfile(candidate3):
+                return FileResponse(candidate3)
+    return response
 
 if os.path.isdir(NEXT_EXPORT):
     # Production static export

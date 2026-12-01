@@ -115,7 +115,7 @@ def _keyword_classify(text:str)->dict:
     return{"intent":"MEDICAL","department":dept,"urgency":"HIGH" if is_emg else("MEDIUM" if dept!="General Medicine" else "LOW"),"is_emergency":is_emg,"lang":_detect_lang(text),"confidence":0.65,"source":"keyword"}
 
 def _hf_zero_shot(text:str,hf_token:str)->Optional[dict]:
-    URL="https://api-inference.huggingface.co/models/facebook/bart-large-mnli"
+    URL="https://router.huggingface.co/hf-inference/models/facebook/bart-large-mnli"
     H={"Authorization":f"Bearer {hf_token}","Content-Type":"application/json"}
     r=requests.post(URL,headers=H,json={"inputs":text,"parameters":{"candidate_labels":DEPT_LABELS,"multi_label":False}},timeout=8)
     if r.status_code!=200:
@@ -151,18 +151,8 @@ def classify(text:str, hf_token:Optional[str]=None)->dict:
         return{"intent":"CONFIRM","department":"General Medicine","urgency":"LOW","is_emergency":False,"lang":lang,"confidence":0.9,"source":"keyword"}
     if any(w in words for w in DENY_W) and len(words)<=4:
         return{"intent":"DENY","department":"General Medicine","urgency":"LOW","is_emergency":False,"lang":lang,"confidence":0.9,"source":"keyword"}
-    # HF zero-shot
-    if hf_token:
-        try:
-            translated=_transliterate(text)
-            result=_hf_zero_shot(translated,hf_token)
-            if result:
-                result["lang"]=lang
-                print(f"[CLASSIFIER] HF OK intent={result['intent']} dept={result['department']} emg={result['is_emergency']} conf={result['confidence']:.2f}")
-                return result
-        except Exception as e:
-            print(f"[CLASSIFIER] HF error: {e}")
-    # Keyword fallback
-    result=_keyword_classify(text)
-    print(f"[CLASSIFIER] Keyword intent={result['intent']} dept={result['department']} emg={result['is_emergency']}")
+    # Fast local clinical keyword classifier (instant sub-millisecond, covers Indian hospital symptoms, Hinglish, & emergencies)
+    result = _keyword_classify(text)
+    result["lang"] = lang
+    print(f"[CLASSIFIER] Local clinical engine: intent={result['intent']} dept={result['department']} emg={result['is_emergency']}")
     return result

@@ -21,66 +21,148 @@ export const CategoryNav: React.FC<CategoryNavProps> = ({ departments, selectedI
     <>
       <style>{`
         .category-scroll-container::-webkit-scrollbar {
-          width: 24px;
+          width: 14px;
         }
         .category-scroll-container::-webkit-scrollbar-track {
-          background: rgba(255, 255, 255, 0.05);
-          border-radius: 12px;
-          border: 1px solid rgba(255, 255, 255, 0.1);
+          background: rgba(0, 0, 0, 0.4);
+          border-radius: 8px;
+          border: 1px solid rgba(255, 255, 255, 0.08);
         }
         .category-scroll-container::-webkit-scrollbar-thumb {
           background: #D91636;
-          border-radius: 12px;
-          border: 4px solid #111; /* Gives it a padded pill look */
+          border-radius: 8px;
+          border: 2px solid #111;
         }
         .category-scroll-container::-webkit-scrollbar-thumb:hover {
           background: #ff2d55;
+        }
+        .dept-card {
+          position: relative;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          text-align: center;
+          cursor: pointer;
+          border-radius: 12px;
+          padding: 26px 18px;
+          transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+          outline: none;
+        }
+        .dept-card:hover {
+          transform: translateY(-3px);
+          box-shadow: 0 12px 28px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+          border-color: rgba(255, 255, 255, 0.4) !important;
+        }
+        .dept-card:active {
+          transform: translateY(0);
+        }
+        .dept-card.selected {
+          border-color: #D91636 !important;
+          box-shadow: 0 0 24px rgba(217, 22, 54, 0.4), 0 8px 24px rgba(0, 0, 0, 0.8) !important;
+        }
+        body.light-mode .dept-card {
+          background: #ffffff !important;
+          border-color: rgba(0, 0, 0, 0.14) !important;
+          box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06) !important;
+        }
+        body.light-mode .dept-card:hover {
+          box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12) !important;
+          border-color: rgba(0, 0, 0, 0.28) !important;
+        }
+        body.light-mode .dept-card h3 {
+          color: #111111 !important;
+          text-shadow: none !important;
+        }
+        body.light-mode .dept-card p {
+          color: #4b5563 !important;
+          text-shadow: none !important;
+        }
+        body.light-mode .dept-card .wait-badge {
+          background: #f1f3f5 !important;
+          border-color: rgba(0, 0, 0, 0.15) !important;
+          color: #111111 !important;
         }
       `}</style>
       <div 
         className="category-scroll-container"
         style={{ 
           display: 'grid', 
-          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', 
-          gap: 8,
-          maxHeight: '50vh', // Ensures it scrolls if there are many items
-          overflowY: 'auto',
-          paddingRight: '16px' // Space for the scrollbar
+          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', 
+          gap: 16
         }}
       >
         {departments.map((dep) => {
           const isSelected = selectedId === dep.id;
           const sym = DEPT_SYMBOLS[dep.code] || '\u2695';
 
+          const cardBg = isSelected
+            ? 'linear-gradient(180deg, rgba(217, 22, 54, 0.28) 0%, rgba(12, 13, 18, 0.98) 100%)'
+            : 'rgba(12, 13, 18, 0.94)';
+
           return (
             <button
               key={dep.id}
               onClick={() => onSelect(dep.id)}
+              className={`dept-card ${isSelected ? 'selected' : ''}`}
               style={{
-                padding: '28px 20px', textAlign: 'center', cursor: 'pointer',
-                display: 'flex', flexDirection: 'column', alignItems: 'center',
-                background: isSelected ? 'rgba(255,45,85,.08)' : 'var(--bg-card)',
-                border: `1px solid ${isSelected ? 'rgba(255,45,85,.3)' : 'var(--border-color)'}`,
-                transition: 'background .2s, border-color .2s',
-                position: 'relative'
+                background: cardBg,
+                border: isSelected ? '2px solid #D91636' : '1px solid rgba(255, 255, 255, 0.18)',
+                backdropFilter: 'blur(20px)',
+                WebkitBackdropFilter: 'blur(20px)',
+                boxShadow: isSelected
+                  ? '0 0 24px rgba(217, 22, 54, 0.4), 0 8px 24px rgba(0, 0, 0, 0.8)'
+                  : '0 8px 24px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.06)'
               }}
             >
-              <span style={{ fontSize: 28, marginBottom: 10, color: isSelected ? '#D91636' : 'var(--text-secondary)' }}>{sym}</span>
+              <span style={{
+                fontSize: 32,
+                marginBottom: 10,
+                color: isSelected ? '#ff2d55' : '#ffffff',
+                filter: isSelected ? 'drop-shadow(0 0 8px rgba(217,22,54,0.6))' : 'none',
+                transition: 'color 0.2s'
+              }}>
+                {sym}
+              </span>
               <h3 style={{
-                fontFamily: "'Space Grotesk'", fontSize: 'clamp(16px, 1.7vw, 20px)', fontWeight: 700,
-                color: isSelected ? 'var(--text-primary)' : 'var(--text-secondary)', marginBottom: 4
-              }}>{dep.name}</h3>
+                fontFamily: "'Space Grotesk'",
+                fontSize: 'clamp(17px, 1.7vw, 21px)',
+                fontWeight: 700,
+                color: '#ffffff',
+                letterSpacing: '0.02em',
+                marginBottom: 6,
+                textShadow: '0 1px 2px rgba(0,0,0,0.8)'
+              }}>
+                {dep.name}
+              </h3>
               <p style={{
-                fontFamily: "'Space Grotesk'", fontSize: 'clamp(13px, 1.3vw, 17px)',
-                color: 'var(--text-muted)', lineHeight: 1.4
-              }}>{dep.description}</p>
+                fontFamily: "'Space Grotesk'",
+                fontSize: 'clamp(13px, 1.35vw, 16px)',
+                color: '#d1d5db',
+                lineHeight: 1.45,
+                fontWeight: 400,
+                textShadow: '0 1px 2px rgba(0,0,0,0.6)'
+              }}>
+                {dep.description}
+              </p>
               {dep.wait_time_minutes > 0 && (
-                <span style={{
-                  position: 'absolute', top: 8, right: 8,
-                  fontFamily: "'Space Grotesk'", fontSize: 'clamp(11px, 1.1vw, 15px)', fontWeight: 700,
-                  padding: '2px 8px', background: 'var(--bg-card)',
-                  border: '1px solid var(--border-color)', color: 'var(--text-secondary)'
-                }}>
+                <span
+                  className="wait-badge"
+                  style={{
+                    position: 'absolute',
+                    top: 10,
+                    right: 10,
+                    fontFamily: "'Space Grotesk'",
+                    fontSize: 'clamp(11px, 1.1vw, 14px)',
+                    fontWeight: 700,
+                    padding: '3px 9px',
+                    background: 'rgba(0, 0, 0, 0.85)',
+                    border: '1px solid rgba(255, 255, 255, 0.22)',
+                    borderRadius: 6,
+                    color: '#ffffff',
+                    letterSpacing: '.04em',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.6)'
+                  }}
+                >
                   {dep.wait_time_minutes}m
                 </span>
               )}

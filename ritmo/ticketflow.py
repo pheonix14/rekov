@@ -289,6 +289,23 @@ def book_ticket(action_data: dict) -> dict:
         except Exception as e:
             result["message"] = f"Booking failed entirely: {e}"
 
+    if result.get("ok") and phone:
+        try:
+            sys.path.insert(0, str(ROOT_DIR / "rekov"))
+            from app.services.whatsapp_service import send_whatsapp_dm_async
+
+            wa_msg = (
+                f"Rekov MediVERSE Check-In Confirmed!\n"
+                f"Hello {pname}, your queue ticket is ready.\n\n"
+                f"Token: {token}\n"
+                f"Department: {dept_name}\n"
+                f"Total Fee: Rs. {float(fee):.2f}\n"
+                f"Ticket ID: {ticket_id}"
+            )
+            send_whatsapp_dm_async(phone, wa_msg)
+        except Exception:
+            pass
+
     return result
 
 

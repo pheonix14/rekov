@@ -75,3 +75,9 @@ leetcode_hard_50/
 # Test data
 data/test_receipt.pdf
 
+# Runtime receptionist logs, reports & tickets
+data/receptionist/logs/
+data/receptionist/reports/
+data/receptionist/tickets/
+rekov/data/receptionist/
+

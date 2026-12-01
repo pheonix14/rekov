@@ -8,6 +8,7 @@ import { GestureProvider } from '@/contexts/GestureContext';
 import { CurrencyProvider } from '@/contexts/CurrencyContext';
 import { GestureCursor } from '@/components/common/GestureCursor';
 import { VoiceCallProvider } from '@/contexts/VoiceCallContext';
+import { VoiceAIOverlay } from '@/components/voice-overlay';
 
 export const metadata: Metadata = {
   title: 'MediVERSE | Hospital Self-Service Kiosk',
@@ -71,6 +72,7 @@ export default function RootLayout({
                 <div style={{ position: 'relative', zIndex: 10 }}>
                   {children}
                 </div>
+                <VoiceAIOverlay />
               </VoiceCallProvider>
             </CurrencyProvider>
           </LanguageProvider>

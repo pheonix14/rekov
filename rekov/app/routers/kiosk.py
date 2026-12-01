@@ -135,23 +135,34 @@ async def receive_whatsapp_message(request: Request):
     from app.core.database import SessionLocal, WhatsappSession
     try:
         data = await request.json()
-        entry = data.get("entry", [])[0]
-        changes = entry.get("changes", [])[0]
-        value = changes.get("value", {})
-        messages = value.get("messages", [])
-        
-        if messages:
-            phone_number = messages[0].get("from")
-            # If the user sent a message, we queue them for the kiosk
-            if phone_number:
-                db = SessionLocal()
-                try:
-                    new_session = WhatsappSession(phone_number=phone_number, status="pending")
-                    db.add(new_session)
-                    db.commit()
-                finally:
-                    db.close()
-                return {"status": "success"}
+        phone_number = None
+
+        # WAHA webhook payload
+        if isinstance(data, dict) and isinstance(data.get("payload"), dict):
+            payload = data["payload"]
+            if not payload.get("fromMe"):
+                raw_from = str(payload.get("from") or "")
+                if raw_from and raw_from != "status@broadcast" and not raw_from.endswith("@g.us"):
+                    phone_number = "".join(ch for ch in raw_from.split("@", 1)[0] if ch.isdigit())
+
+        # Meta Cloud API webhook payload
+        if not phone_number and isinstance(data, dict) and data.get("entry"):
+            entry = data.get("entry", [])[0]
+            changes = entry.get("changes", [])[0]
+            value = changes.get("value", {})
+            messages = value.get("messages", [])
+            if messages:
+                phone_number = messages[0].get("from")
+
+        if phone_number:
+            db = SessionLocal()
+            try:
+                new_session = WhatsappSession(phone_number=phone_number, status="pending")
+                db.add(new_session)
+                db.commit()
+            finally:
+                db.close()
+            return {"status": "success", "phone_number": phone_number}
     except Exception as e:
         print("WhatsApp Webhook Error:", e)
         

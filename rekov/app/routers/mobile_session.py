@@ -19,7 +19,9 @@ from fastapi import APIRouter, HTTPException, UploadFile, File, Form
 from pydantic import BaseModel
 
 from app.core.database import SessionLocal, MobileSession
+from app.services.queue_service import queue_service
 from app.services.storage_service import get_supabase_client
+from app.services.whatsapp_service import send_registration_welcome_dm_async
 
 router = APIRouter(prefix="/sessions", tags=["Mobile Session QR"])
 
@@ -141,6 +143,17 @@ def submit_session(session_id: str, payload: SessionSubmitRequest):
         s.expires_at = datetime.utcnow() + timedelta(hours=2)
         
         db.commit()
+
+        dept_name = None
+        if payload.department_id and payload.department_id in queue_service.departments:
+            dept_name = queue_service.departments[payload.department_id].name
+        send_registration_welcome_dm_async(
+            phone=payload.patient_phone,
+            patient_name=payload.patient_name,
+            department_name=dept_name,
+            session_id=session_id,
+        )
+
         return _session_to_response(s)
     finally:
         db.close()

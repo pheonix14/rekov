@@ -11,9 +11,9 @@ def login(req: AuthLoginRequest):
     u = req.username.strip().lower()
     p = req.pin.strip()
 
-    # 1. Easy Receptionist Login ('rec', 'receptionist', 'admin' with PIN 12345)
-    if u in ("rec", "receptionist", "rec_1", "rec_2", "admin", "reception"):
-        if p in ("12345", "1234", "admin"):
+    # 1. Easy Receptionist Login ('reception', 'rec', 'receptionist', 'admin' with password 'reception' or '12345')
+    if u in ("reception", "rec", "receptionist", "rec_1", "rec_2", "admin", "frontdesk"):
+        if p.lower() in ("reception", "12345", "1234", "admin", "rec", "receptionist"):
             return AuthLoginResponse(
                 token=secrets.token_hex(32),
                 role="RECEPTIONIST",
@@ -26,7 +26,7 @@ def login(req: AuthLoginRequest):
         rec_id_clean = rec.id.lower()
         rec_name_clean = rec.name.lower()
         if rec_id_clean == u or rec_name_clean == u or u in rec_name_clean:
-            if p in (rec.pin, "12345", "1234", "admin"):
+            if p.lower() in (rec.pin.lower(), "reception", "12345", "1234", "admin"):
                 return AuthLoginResponse(
                     token=secrets.token_hex(32),
                     role="RECEPTIONIST",
@@ -91,7 +91,7 @@ def login(req: AuthLoginRequest):
                     name=doc.name
                 )
 
-    raise HTTPException(status_code=401, detail="Invalid credentials. Use 'rec' for receptionist or department ('gen', 'card', 'ped'...) with PIN 12345")
+    raise HTTPException(status_code=401, detail="Invalid credentials. Use 'reception' with password 'reception' (or PIN 12345)")
 
 @router.get("/verify")
 def verify_session():

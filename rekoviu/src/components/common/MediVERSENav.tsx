@@ -9,6 +9,7 @@ import { useCurrency, Currency } from '@/contexts/CurrencyContext';
 const NAV_ITEMS = [
   { href: '/', label: 'Home', symbol: '⌂' },
   { href: '/kiosk', label: 'Kiosk', symbol: '◈' },
+  { href: '/kiosk/map', label: 'Floor Map', symbol: '❖' },
   { href: '/queue-board', label: 'Queue', symbol: '◉' },
   { href: '/doctor-desk', label: 'Desk', symbol: '◍' },
   { href: '/receptionist', label: 'Receptionist', symbol: '▣' },
@@ -158,8 +159,8 @@ export function MediVERSENav({ currentModule }: { currentModule: string }) {
           {mobileOpen ? '\u2715' : '\u2630'}
         </button>
 
-        {/* Right Side Status Container */}
-        <div style={{ display: 'flex', alignItems: 'center', minWidth: 100, justifyContent: 'flex-end' }}>
+        {/* Right Side Status Container (leaves room on far right for top-right Voice AI overlay) */}
+        <div style={{ display: 'flex', alignItems: 'center', minWidth: 100, justifyContent: 'flex-end', marginRight: gestureEnabled ? 205 : 0 }}>
           {gestureEnabled && (
             <div style={{
               display: 'flex', alignItems: 'center', gap: 8,

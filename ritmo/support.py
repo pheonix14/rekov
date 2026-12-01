@@ -174,16 +174,17 @@ def check_hf_api_reachable(hf_token: str = "") -> dict:
         return result
     try:
         req = urllib.request.Request(
-            "https://huggingface.co/api/whoami",
+            "https://huggingface.co/api/whoami-v2",
             headers={"Authorization": f"Bearer {hf_token}", "User-Agent": "RitmoSupport/1.0"},
         )
         t0 = time.time()
         with urllib.request.urlopen(req, timeout=8) as r:
             ms   = int((time.time() - t0) * 1000)
             body = json.loads(r.read().decode())
+            user = body.get("name") or body.get("fullname") or "?"
             result["ok"]         = True
             result["latency_ms"] = ms
-            result["message"]    = f"Valid token  user={body.get('name','?')}  latency={ms}ms"
+            result["message"]    = f"Valid token  user={user}  latency={ms}ms"
     except urllib.error.HTTPError as e:
         result["message"] = (
             "Token rejected (401 Unauthorized) — token may be expired" if e.code == 401

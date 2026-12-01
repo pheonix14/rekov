@@ -4,8 +4,9 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { MediVERSENav } from '@/components/common/MediVERSENav';
 import { Scanner } from '@yudiel/react-qr-scanner';
-import { api, fetchSyncStatus, triggerSync } from '@/services/api';
+import { api, fetchSyncStatus, triggerSync, sendTicketWhatsApp } from '@/services/api';
 import { useCurrency } from '@/contexts/CurrencyContext';
+import { RdbManagerPanel } from '@/components/receptionist/RdbManagerPanel';
 
 const DEPARTMENTS_LIST = [
   { code: 'gen', name: 'General Clinic / OPD', doctor: 'Dr. Marcus Vance (doc_1)', pin: '12345', room: 'Room 101' },
@@ -16,13 +17,13 @@ const DEPARTMENTS_LIST = [
   { code: 'emg', name: 'Emergency Triage', doctor: 'Dr. Clara Oswald (doc_6)', pin: '12345', room: 'ER Bay 1' },
   { code: 'derm', name: 'Dermatology', doctor: 'Dr. Priya Sharma (doc_7)', pin: '12345', room: 'Room 205' },
   { code: 'ent', name: 'ENT & Audiology', doctor: 'Dr. Kevin Zhao (doc_8)', pin: '12345', room: 'Room 110' },
-  { code: 'rec', name: 'Receptionist Desk', doctor: 'Main Desk (rec / rec_1)', pin: '12345', room: 'Front Lobby' }
+  { code: 'reception', name: 'Receptionist Desk', doctor: 'Main Desk (reception)', pin: 'reception', room: 'Front Lobby' }
 ];
 
 export default function ReceptionistPage() {
   const router = useRouter();
   const { formatPrice } = useCurrency();
-  const [activeTab, setActiveTab] = useState<'queue' | 'scan' | 'timetable' | 'departments' | 'backup'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'rdbmanager' | 'files' | 'scan' | 'timetable' | 'departments' | 'backup'>('queue');
   
   const [doctors, setDoctors] = useState<any[]>([]);
   const [scanResult, setScanResult] = useState<string | null>(null);
@@ -32,6 +33,20 @@ export default function ReceptionistPage() {
   const [editingTicket, setEditingTicket] = useState<any>(null);
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
+
+  // Receptionist Dedicated File Management System State
+  const [receptionistFiles, setReceptionistFiles] = useState<any>({
+    directory: 'data/receptionist',
+    total_files: 0,
+    total_size_formatted: '0 B',
+    counts: { tickets: 0, reports: 0, receipts: 0, logs: 0, rdbmanager: 0 },
+    files: []
+  });
+  const [fileCategory, setFileCategory] = useState<'all' | 'tickets' | 'reports' | 'receipts' | 'logs' | 'rdbmanager'>('all');
+  const [fileSearch, setFileSearch] = useState('');
+  const [filePreview, setFilePreview] = useState<{ path: string; name: string; content: string } | null>(null);
+  const [isExportingReport, setIsExportingReport] = useState(false);
+  const [fileLoading, setFileLoading] = useState(false);
 
 
   // Supabase & Offline Backup Sync State
@@ -148,6 +163,16 @@ export default function ReceptionistPage() {
     }
   };
 
+  const handleSendTicketWhatsApp = async (ticket: any) => {
+    try {
+      const res = await sendTicketWhatsApp(ticket.ticket_id, ticket.patient_phone);
+      setSyncFeedback(`WhatsApp receipt sent to ${res.chat_id || ticket.patient_phone}`);
+      setTimeout(() => setSyncFeedback(null), 5000);
+    } catch (e: any) {
+      alert(e?.message || 'Failed to send WhatsApp message via WAHA');
+    }
+  };
+
   const handleSaveEdit = async () => {
     if (!editingTicket) return;
     try {
@@ -166,6 +191,54 @@ export default function ReceptionistPage() {
     setEditName(ticket.patient_name || '');
     setEditPhone(ticket.patient_phone || '');
     setEditingTicket(ticket);
+  };
+
+  const loadReceptionistFiles = async () => {
+    setFileLoading(true);
+    try {
+      const res = await api.get('/receptionist/files');
+      if (res && res.files) {
+        setReceptionistFiles(res);
+      }
+    } catch (e) {
+      console.error('Failed to load receptionist files:', e);
+    } finally {
+      setFileLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'files') {
+      loadReceptionistFiles();
+    }
+  }, [activeTab]);
+
+  const handleExportReport = async () => {
+    setIsExportingReport(true);
+    try {
+      const res = await api.post('/receptionist/files/export', {});
+      alert(`Shift report successfully generated!\nSaved in: data/receptionist/${res.csv_file}`);
+      loadReceptionistFiles();
+    } catch (e) {
+      alert('Failed to generate shift report');
+    } finally {
+      setIsExportingReport(false);
+    }
+  };
+
+  const handleViewFile = async (relPath: string, fileName: string) => {
+    try {
+      const res = await api.get(`/receptionist/files/content?path=${encodeURIComponent(relPath)}`);
+      setFilePreview({ path: relPath, name: fileName, content: res.content });
+    } catch (e) {
+      alert('Could not load file preview');
+    }
+  };
+
+  const handleDownload = (relPath: string) => {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+    const port = typeof window !== 'undefined' ? window.location.port || '3000' : '3000';
+    window.open(`http://${host}:${port}/api/v1/receptionist/files/download?path=${encodeURIComponent(relPath)}`, '_blank');
   };
 
   return (
@@ -305,9 +378,11 @@ export default function ReceptionistPage() {
         <div style={{ display: 'flex', gap: 12, marginBottom: 30, flexWrap: 'wrap' }}>
           {[
             { id: 'queue', label: 'Live Queue & Sync' },
+            { id: 'rdbmanager', label: '🗄️ RDB Manager & Analyzer' },
+            { id: 'files', label: '📁 Receptionist File Manager' },
             { id: 'scan', label: 'Scan Patient QR' },
             { id: 'timetable', label: 'Doctor Timetables' },
-            { id: 'departments', label: 'Dept Staff & Logins (12345)' },
+            { id: 'departments', label: 'Dept Staff & Logins' },
             { id: 'backup', label: 'Offline Backup System' }
           ].map(tab => (
             <button
@@ -326,6 +401,11 @@ export default function ReceptionistPage() {
             </button>
           ))}
         </div>
+
+        {/* TAB: RDB MANAGER & CSV ANALYZER */}
+        {activeTab === 'rdbmanager' && (
+          <RdbManagerPanel onDataUpdated={fetchDoctors} />
+        )}
 
         {/* TAB 1: LIVE QUEUE & SYNC */}
         {activeTab === 'queue' && (
@@ -434,23 +514,282 @@ export default function ReceptionistPage() {
                           </div>
                         </td>
                         <td style={{ padding: '14px 16px', textAlign: 'right' }}>
-                          {(ticket.status !== 'SUCCESS' && ticket.status !== 'FAILED') && (
-                            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                              <button onClick={() => handleStatusChange(ticket.ticket_id, 'SUCCESS')} style={{
-                                background: 'rgba(52, 199, 89, 0.1)', border: '1px solid #34c759', color: '#34c759', 
+                          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                            {ticket.patient_phone && (
+                              <button onClick={() => handleSendTicketWhatsApp(ticket)} style={{
+                                background: 'rgba(37, 211, 102, 0.12)', border: '1px solid #25D366', color: '#25D366',
                                 padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 12
-                              }}>✓ Success</button>
-                              <button onClick={() => handleStatusChange(ticket.ticket_id, 'FAILED')} style={{
-                                background: 'rgba(255, 59, 48, 0.1)', border: '1px solid #ff3b30', color: '#ff3b30', 
-                                padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 12
-                              }}>✕ Fail</button>
-                            </div>
-                          )}
+                              }}>WhatsApp</button>
+                            )}
+                            {(ticket.status !== 'SUCCESS' && ticket.status !== 'FAILED') && (
+                              <>
+                                <button onClick={() => handleStatusChange(ticket.ticket_id, 'SUCCESS')} style={{
+                                  background: 'rgba(52, 199, 89, 0.1)', border: '1px solid #34c759', color: '#34c759', 
+                                  padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 12
+                                }}>✓ Success</button>
+                                <button onClick={() => handleStatusChange(ticket.ticket_id, 'FAILED')} style={{
+                                  background: 'rgba(255, 59, 48, 0.1)', border: '1px solid #ff3b30', color: '#ff3b30', 
+                                  padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 12
+                                }}>✕ Fail</button>
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB: RECEPTIONIST FILE MANAGEMENT SYSTEM */}
+        {activeTab === 'files' && (
+          <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', padding: 32, borderRadius: 16 }}>
+            {/* Header */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16, marginBottom: 24 }}>
+              <div>
+                <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 36, letterSpacing: '.06em', margin: 0, display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <span>📁</span> RECEPTIONIST FILE MANAGEMENT SYSTEM
+                </h2>
+                <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginTop: 4 }}>
+                  Dedicated repository: <code style={{ color: '#007aff', background: 'rgba(0,122,255,0.1)', padding: '2px 8px', borderRadius: 4 }}>data/receptionist/</code>
+                </p>
+              </div>
+
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <button
+                  onClick={loadReceptionistFiles}
+                  disabled={fileLoading}
+                  style={{
+                    padding: '10px 16px', background: 'var(--bg-input)', border: '1px solid var(--border-color)',
+                    color: 'var(--text-primary)', borderRadius: 8, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 13
+                  }}
+                >
+                  {fileLoading ? 'Refreshing...' : '↻ Refresh Files'}
+                </button>
+
+                <button
+                  onClick={handleExportReport}
+                  disabled={isExportingReport}
+                  style={{
+                    padding: '10px 20px', background: '#D91636', border: 'none',
+                    color: '#fff', borderRadius: 8, cursor: isExportingReport ? 'wait' : 'pointer',
+                    fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 13,
+                    boxShadow: '0 4px 14px rgba(217, 22, 54, 0.4)'
+                  }}
+                >
+                  {isExportingReport ? 'Generating Report...' : '+ Export Shift Report (CSV/JSON)'}
+                </button>
+              </div>
+            </div>
+
+            {/* Folder / Category Stat Cards */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14, marginBottom: 28 }}>
+              {[
+                { cat: 'all', label: 'All Files', count: receptionistFiles.total_files || 0, icon: '📁', size: receptionistFiles.total_size_formatted || '0 B' },
+                { cat: 'rdbmanager', label: 'RDB Manager (CSV)', count: receptionistFiles.counts?.rdbmanager || 0, icon: '🗄️', folder: 'rdbmanager/' },
+                { cat: 'tickets', label: 'Tickets Archive', count: receptionistFiles.counts?.tickets || 0, icon: '🎫', folder: 'tickets/' },
+                { cat: 'reports', label: 'Shift Reports', count: receptionistFiles.counts?.reports || 0, icon: '📊', folder: 'reports/' },
+                { cat: 'receipts', label: 'Patient Receipts', count: receptionistFiles.counts?.receipts || 0, icon: '🧾', folder: 'receipts/' },
+                { cat: 'logs', label: 'Audit & Activity Logs', count: receptionistFiles.counts?.logs || 0, icon: '📜', folder: 'logs/' }
+              ].map(card => {
+                const isActive = fileCategory === card.cat;
+                return (
+                  <div
+                    key={card.cat}
+                    onClick={() => setFileCategory(card.cat as any)}
+                    style={{
+                      background: isActive ? 'rgba(217, 22, 54, 0.12)' : 'var(--bg-main)',
+                      border: `1.5px solid ${isActive ? '#D91636' : 'var(--border-color)'}`,
+                      borderRadius: 12, padding: 18, cursor: 'pointer',
+                      transition: 'all 0.2s ease',
+                      boxShadow: isActive ? '0 4px 18px rgba(217, 22, 54, 0.25)' : 'none'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                      <span style={{ fontSize: 24 }}>{card.icon}</span>
+                      <span style={{ fontSize: 18, fontWeight: 800, color: isActive ? '#D91636' : 'var(--text-primary)' }}>
+                        {card.count}
+                      </span>
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: 14, color: isActive ? '#fff' : 'var(--text-primary)' }}>
+                      {card.label}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                      {card.size || card.folder}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Filter and Search Bar */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 20 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {(['all', 'rdbmanager', 'tickets', 'reports', 'receipts', 'logs'] as const).map(c => (
+                  <button
+                    key={c}
+                    onClick={() => setFileCategory(c)}
+                    style={{
+                      padding: '6px 14px', borderRadius: 20,
+                      background: fileCategory === c ? '#D91636' : 'var(--bg-input)',
+                      border: `1px solid ${fileCategory === c ? '#D91636' : 'var(--border-color)'}`,
+                      color: fileCategory === c ? '#fff' : 'var(--text-secondary)',
+                      fontSize: 12, fontWeight: 700, textTransform: 'uppercase', cursor: 'pointer'
+                    }}
+                  >
+                    {c} ({c === 'all' ? receptionistFiles.total_files : (receptionistFiles.counts?.[c] || 0)})
+                  </button>
+                ))}
+              </div>
+
+              <input
+                type="text"
+                placeholder="Search files by name..."
+                value={fileSearch}
+                onChange={e => setFileSearch(e.target.value)}
+                style={{
+                  padding: '8px 16px', background: 'var(--bg-input)', border: '1px solid var(--border-color)',
+                  color: 'var(--text-primary)', borderRadius: 8, fontSize: 13, width: 260, outline: 'none'
+                }}
+              />
+            </div>
+
+            {/* Files List Table */}
+            {(() => {
+              const filtered = (receptionistFiles.files || []).filter((f: any) => {
+                const matchesCat = fileCategory === 'all' || f.category === fileCategory;
+                const matchesSearch = !fileSearch || f.name.toLowerCase().includes(fileSearch.toLowerCase()) || f.rel_path.toLowerCase().includes(fileSearch.toLowerCase());
+                return matchesCat && matchesSearch;
+              });
+
+              if (filtered.length === 0) {
+                return (
+                  <div style={{ textAlign: 'center', padding: '48px 20px', background: 'var(--bg-main)', borderRadius: 12, border: '1px dashed var(--border-color)' }}>
+                    <p style={{ color: 'var(--text-secondary)', margin: 0, fontSize: 15 }}>No files found in this category.</p>
+                    <p style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 6 }}>Generate tickets or export shift reports to populate this folder.</p>
+                  </div>
+                );
+              }
+
+              return (
+                <div style={{ overflowX: 'auto', borderRadius: 10, border: '1px solid var(--border-color)' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', background: 'var(--bg-main)' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid var(--border-color)', background: 'var(--bg-card)' }}>
+                        <th style={{ padding: '14px 16px', fontSize: 12, textTransform: 'uppercase', color: 'var(--text-secondary)' }}>File Name</th>
+                        <th style={{ padding: '14px 16px', fontSize: 12, textTransform: 'uppercase', color: 'var(--text-secondary)' }}>Category</th>
+                        <th style={{ padding: '14px 16px', fontSize: 12, textTransform: 'uppercase', color: 'var(--text-secondary)' }}>Size</th>
+                        <th style={{ padding: '14px 16px', fontSize: 12, textTransform: 'uppercase', color: 'var(--text-secondary)' }}>Last Modified</th>
+                        <th style={{ padding: '14px 16px', fontSize: 12, textTransform: 'uppercase', color: 'var(--text-secondary)', textAlign: 'right' }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filtered.map((f: any) => (
+                        <tr key={f.rel_path} style={{ borderBottom: '1px solid var(--border-color)', transition: 'background 0.15s' }}>
+                          <td style={{ padding: '12px 16px', fontWeight: 600 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <span>{f.category === 'reports' ? '📊' : f.category === 'tickets' ? '🎫' : f.category === 'receipts' ? '🧾' : '📜'}</span>
+                              <span style={{ wordBreak: 'break-all' }}>{f.name}</span>
+                            </div>
+                          </td>
+                          <td style={{ padding: '12px 16px' }}>
+                            <span style={{
+                              padding: '3px 8px', borderRadius: 4, fontSize: 11, fontWeight: 700, textTransform: 'uppercase',
+                              background: f.category === 'reports' ? 'rgba(52, 199, 89, 0.15)' :
+                                          f.category === 'tickets' ? 'rgba(0, 122, 255, 0.15)' :
+                                          f.category === 'receipts' ? 'rgba(255, 214, 10, 0.15)' : 'rgba(217, 22, 54, 0.15)',
+                              color: f.category === 'reports' ? '#34c759' :
+                                     f.category === 'tickets' ? '#007aff' :
+                                     f.category === 'receipts' ? '#ffd60a' : '#D91636'
+                            }}>
+                              {f.category}
+                            </span>
+                          </td>
+                          <td style={{ padding: '12px 16px', color: 'var(--text-secondary)', fontSize: 13 }}>
+                            {f.size_formatted}
+                          </td>
+                          <td style={{ padding: '12px 16px', color: 'var(--text-secondary)', fontSize: 13 }}>
+                            {f.modified_at}
+                          </td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right' }}>
+                            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                              {!f.name.endsWith('.pdf') && (
+                                <button
+                                  onClick={() => handleViewFile(f.rel_path, f.name)}
+                                  style={{
+                                    padding: '5px 10px', background: 'rgba(0,122,255,0.15)', border: '1px solid #007aff',
+                                    color: '#007aff', borderRadius: 4, cursor: 'pointer', fontSize: 12, fontWeight: 700
+                                  }}
+                                >
+                                  View
+                                </button>
+                              )}
+                              <button
+                                onClick={() => handleDownload(f.rel_path)}
+                                style={{
+                                  padding: '5px 10px', background: 'rgba(255,255,255,0.08)', border: '1px solid var(--border-color)',
+                                  color: 'var(--text-primary)', borderRadius: 4, cursor: 'pointer', fontSize: 12, fontWeight: 700
+                                }}
+                              >
+                                Download
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
+
+            {/* In-Modal File Preview */}
+            {filePreview && (
+              <div style={{
+                position: 'fixed', inset: 0, zIndex: 1000,
+                background: 'rgba(0,0,0,0.85)', backdropFilter: 'blur(8px)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20
+              }}>
+                <div style={{
+                  background: 'var(--bg-card)', border: '1px solid var(--border-color)',
+                  borderRadius: 16, width: '100%', maxWidth: 750, maxHeight: '80vh',
+                  display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 16px 40px rgba(0,0,0,0.8)'
+                }}>
+                  <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: 16, color: '#fff' }}>{filePreview.name}</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>data/receptionist/{filePreview.path}</div>
+                    </div>
+                    <button
+                      onClick={() => setFilePreview(null)}
+                      style={{ background: 'none', border: 'none', color: '#fff', fontSize: 22, cursor: 'pointer' }}
+                    >
+                      &times;
+                    </button>
+                  </div>
+                  <div style={{ flex: 1, overflowY: 'auto', padding: 20, background: '#0a0a0f' }}>
+                    <pre style={{ margin: 0, color: '#34c759', fontFamily: 'monospace', fontSize: 13, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                      {filePreview.content}
+                    </pre>
+                  </div>
+                  <div style={{ padding: '12px 20px', borderTop: '1px solid var(--border-color)', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                    <button
+                      onClick={() => handleDownload(filePreview.path)}
+                      style={{ padding: '8px 16px', background: '#D91636', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 13 }}
+                    >
+                      Download File
+                    </button>
+                    <button
+                      onClick={() => setFilePreview(null)}
+                      style={{ padding: '8px 16px', background: 'var(--bg-input)', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 13 }}
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>

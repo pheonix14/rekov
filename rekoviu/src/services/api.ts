@@ -3,10 +3,9 @@ import { Department, Doctor, HealthComboPackage, TicketCreateRequest, QueueTicke
 function getApiBase(): string {
   if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
   if (typeof window !== 'undefined') {
-    const host = window.location.hostname;
-    return `http://${host}:4040/api/v1`;
+    return `${window.location.origin}/api/v1`;
   }
-  return 'http://localhost:4040/api/v1';
+  return 'http://localhost:3000/api/v1';
 }
 
 const getBaseUrl = () => getApiBase();
@@ -187,15 +186,29 @@ export async function updateTicketStatus(ticketId: string, newStatus: string): P
   }
 }
 
-export async function notifyUpcoming(ticketId: string): Promise<{ status: string; message: string; phone?: string }> {
+export async function notifyUpcoming(ticketId: string): Promise<{
+  status: string;
+  message: string;
+  phone?: string;
+  chat_id?: string;
+  whatsapp_sent?: boolean;
+  whatsapp_detail?: string;
+}> {
   try {
     const res = await fetch(`${API_BASE}/queue/notify-upcoming/${ticketId}`, { method: 'POST' });
     if (!res.ok) throw new Error('Failed to notify patient');
     return await res.json();
-  } catch (err) {
-    return { status: 'sent', message: 'Upcoming turn notification sent to patient phone' };
+  } catch (err: any) {
+    return {
+      status: 'failed',
+      message: err?.message || 'Unable to reach notification service',
+      whatsapp_sent: false,
+      whatsapp_detail: err?.message || 'Backend unreachable',
+    };
   }
 }
+
+export { sendWhatsAppDM, sendTicketWhatsApp, getWhatsAppStatus } from './whatsapp';
 
 export async function chatWithVoiceAssistant(
   sessionId: string | null, 
@@ -296,6 +309,26 @@ export const api = {
       body: JSON.stringify(body)
     });
     if (!res.ok) throw new Error(`API PUT ${path} failed`);
+    return await res.json();
+  },
+  delete: async (path: string) => {
+    const baseUrl = getApiBase();
+    const res = await fetch(`${baseUrl}${path}`, {
+      method: 'DELETE'
+    });
+    if (!res.ok) throw new Error(`API DELETE ${path} failed`);
+    return await res.json();
+  },
+  upload: async (path: string, formData: FormData) => {
+    const baseUrl = getApiBase();
+    const res = await fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      body: formData
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(errText || `API UPLOAD ${path} failed`);
+    }
     return await res.json();
   }
 };

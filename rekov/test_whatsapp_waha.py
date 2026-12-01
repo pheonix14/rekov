@@ -1,0 +1,316 @@
+"""
+Tests for WAHA (`devlikeapro/waha`) WhatsApp integration in Rekov MediVERSE.
+Uses a temporary DATA_DIR for SQLite and mocks outbound HTTP requests to WAHA.
+"""
+
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+# Isolate SQLite DB before importing app modules
+_TMP_DIR = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ["DATA_DIR"] = _TMP_DIR.name
+os.environ["WAHA_BASE_URL"] = "http://mock-waha:3000"
+os.environ["WAHA_API_KEY"] = "test-secret-key"
+os.environ["WAHA_SESSION"] = "default"
+os.environ["WAHA_ENABLED"] = "true"
+os.environ["WAHA_DEFAULT_COUNTRY_CODE"] = "91"
+
+BACKEND_DIR = Path(__file__).resolve().parent
+ROOT_DIR = BACKEND_DIR.parent
+sys.path.insert(0, str(BACKEND_DIR))
+
+from fastapi.testclient import TestClient  # noqa: E402
+from main import app  # noqa: E402
+from app.core.database import SessionLocal, TicketModel, engine  # noqa: E402
+from app.schemas.kiosk_schemas import PatientRegistration, QueueTicket, TicketCreateRequest  # noqa: E402
+from app.services import queue_service as queue_service_module  # noqa: E402
+from app.services import whatsapp_service  # noqa: E402
+from app.services.queue_service import queue_service  # noqa: E402
+
+
+def tearDownModule():
+    try:
+        engine.dispose()
+    except Exception:
+        pass
+    _TMP_DIR.cleanup()
+
+
+def _mock_waha_ok(*args, **kwargs):
+    resp = MagicMock()
+    resp.ok = True
+    resp.status_code = 201
+    resp.headers = {"content-type": "application/json"}
+    resp.json.return_value = {"id": "wamid-test-123", "sent": True}
+    return resp
+
+
+class TestWahaWhatsappIntegration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = TestClient(app)
+
+    def test_phone_normalization_and_chat_id(self):
+        self.assertEqual(whatsapp_service.format_phone_number("9876543210"), "919876543210")
+        self.assertEqual(whatsapp_service.format_phone_number("+91 98765-43210"), "919876543210")
+        self.assertEqual(whatsapp_service.format_phone_number("09876543210"), "919876543210")
+        self.assertEqual(whatsapp_service.format_phone_number("919876543210"), "919876543210")
+        self.assertEqual(whatsapp_service.to_waha_chat_id("9876543210"), "919876543210@c.us")
+        self.assertEqual(whatsapp_service.to_waha_chat_id("919876543210@c.us"), "919876543210@c.us")
+        self.assertIsNone(whatsapp_service.to_waha_chat_id("0000000000"))
+        self.assertIsNone(whatsapp_service.to_waha_chat_id("9999999999"))
+        self.assertIsNone(whatsapp_service.to_waha_chat_id("12345"))
+        self.assertIsNone(whatsapp_service.to_waha_chat_id(""))
+
+    @patch("app.services.whatsapp_service.requests.post", side_effect=_mock_waha_ok)
+    def test_send_whatsapp_dm_payload_and_headers(self, mock_post):
+        res = whatsapp_service.send_whatsapp_dm("9876543210", "Welcome to Rekov MediVERSE!")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["chat_id"], "919876543210@c.us")
+        mock_post.assert_called_once()
+        call_url = mock_post.call_args[0][0]
+        call_kwargs = mock_post.call_args[1]
+        self.assertEqual(call_url, "http://mock-waha:3000/api/sendText")
+        self.assertEqual(call_kwargs["headers"]["X-Api-Key"], "test-secret-key")
+        self.assertEqual(
+            call_kwargs["json"],
+            {
+                "session": "default",
+                "chatId": "919876543210@c.us",
+                "text": "Welcome to Rekov MediVERSE!",
+            },
+        )
+
+    @patch("app.services.whatsapp_service.requests.post", side_effect=_mock_waha_ok)
+    def test_bot_send_endpoint(self, mock_post):
+        resp = self.client.post(
+            "/api/v1/bot/whatsapp/send",
+            json={"phone_number": "919876543210", "message": "Token GEN-105 ready"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["chat_id"], "919876543210@c.us")
+        mock_post.assert_called_once()
+
+    def test_bot_send_invalid_phone_returns_400(self):
+        resp = self.client.post(
+            "/api/v1/bot/whatsapp/send",
+            json={"phone_number": "0000000000", "message": "Should skip"},
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    @patch("app.services.whatsapp_service.requests.post", side_effect=_mock_waha_ok)
+    def test_waha_webhook_conversation_flow(self, mock_post):
+        # Ignore fromMe messages to avoid reply loops
+        ignored = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": True, "body": "hi"}},
+        )
+        self.assertEqual(ignored.status_code, 200)
+        self.assertEqual(ignored.json()["status"], "ignored")
+        mock_post.assert_not_called()
+
+        # Incoming 'hi' -> asks name
+        r1 = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "hi"}},
+        )
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r1.json()["status"], "queued")
+        self.assertIn("full name", mock_post.call_args[1]["json"]["text"].lower())
+
+        # Name -> asks phone
+        r2 = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "Aarav Sharma"}},
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertIn("phone number", mock_post.call_args[1]["json"]["text"].lower())
+
+        # 'same' -> asks symptoms
+        r3 = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "same"}},
+        )
+        self.assertEqual(r3.status_code, 200)
+        self.assertIn("symptoms", mock_post.call_args[1]["json"]["text"].lower())
+
+        # Symptoms -> registration complete & creates WhatsappSession
+        r4 = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "fever and cough"}},
+        )
+        self.assertEqual(r4.status_code, 200)
+        self.assertIn("registration is complete", mock_post.call_args[1]["json"]["text"].lower())
+
+        latest = self.client.get("/api/v1/kiosk/whatsapp/latest")
+        self.assertEqual(latest.status_code, 200)
+        self.assertEqual(latest.json()["status"], "found")
+        self.assertEqual(latest.json()["phone_number"], "919876543210")
+
+    def test_kiosk_whatsapp_webhook_accepts_waha_payload(self):
+        resp = self.client.post(
+            "/api/v1/kiosk/whatsapp/webhook",
+            json={"event": "message", "payload": {"from": "919988776655@c.us", "fromMe": False, "body": "hello"}},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["status"], "success")
+        self.assertEqual(resp.json()["phone_number"], "919988776655")
+
+        latest = self.client.get("/api/v1/kiosk/whatsapp/latest")
+        self.assertEqual(latest.status_code, 200)
+        self.assertEqual(latest.json()["phone_number"], "919988776655")
+
+    def test_mobile_session_submit_sends_welcome_dm(self):
+        created = self.client.post("/api/v1/sessions/create").json()
+        sid = created["session_id"]
+
+        with patch("app.routers.mobile_session.send_registration_welcome_dm_async") as mock_async:
+            sub = self.client.post(
+                f"/api/v1/sessions/{sid}/submit",
+                json={
+                    "patient_name": "Priya Nair",
+                    "patient_phone": "+91 98765 43210",
+                    "department_id": "dep_card",
+                    "chief_complaint": "Chest checkup",
+                },
+            )
+            self.assertEqual(sub.status_code, 200)
+            mock_async.assert_called_once()
+            kwargs = mock_async.call_args[1]
+            self.assertEqual(kwargs["phone"], "+91 98765 43210")
+            self.assertEqual(kwargs["patient_name"], "Priya Nair")
+            self.assertEqual(kwargs["session_id"], sid)
+
+    @patch("app.services.whatsapp_service.requests.post", side_effect=_mock_waha_ok)
+    def test_create_ticket_and_call_next_trigger_waha(self, mock_post):
+        done_event = threading.Event()
+        orig_send = queue_service_module.send_ticket_confirmation_dm
+
+        def _wrapped_send(tck):
+            try:
+                return orig_send(tck)
+            finally:
+                done_event.set()
+
+        req = TicketCreateRequest(
+            department_id="dep_gen",
+            doctor_id="doc_1",
+            combo_package_ids=[],
+            patient=PatientRegistration(
+                national_id="ID-999999",
+                full_name="Kabir Sen",
+                phone="9876543210",
+                age=28,
+                gender="M",
+            ),
+        )
+        with (
+            patch.object(queue_service_module, "DATA_DIR", _TMP_DIR.name),
+            patch.object(queue_service, "_append_receipt"),
+            patch.object(queue_service_module, "generate_receipts", return_value=("u.pdf", "o.pdf")),
+            patch.object(queue_service_module, "upload_receipt", return_value="https://example.com/r.pdf"),
+            patch.object(queue_service_module, "send_ticket_confirmation_dm", side_effect=_wrapped_send),
+        ):
+            ticket = queue_service.create_ticket(req)
+            self.assertTrue(done_event.wait(timeout=3.0))
+            self.assertGreaterEqual(mock_post.call_count, 1)
+            sent_text = mock_post.call_args[1]["json"]["text"]
+            self.assertIn(ticket.token_number, sent_text)
+            self.assertIn("https://example.com/r.pdf", sent_text)
+
+            # Resend ticket endpoint
+            resend = self.client.post(f"/api/v1/bot/whatsapp/send-ticket/{ticket.ticket_id}")
+            self.assertEqual(resend.status_code, 200)
+            self.assertTrue(resend.json()["ok"])
+
+        # Now-calling notification on call_next
+        with patch.object(queue_service_module, "send_now_calling_dm_async") as mock_call_dm:
+            called = queue_service.call_next(doctor_id="doc_1", room_number="Room 101")
+            self.assertIsNotNone(called)
+            mock_call_dm.assert_called_once()
+            self.assertEqual(mock_call_dm.call_args[0][0].ticket_id, ticket.ticket_id)
+
+        # Cleanup test ticket from isolated DB
+        db = SessionLocal()
+        try:
+            db.query(TicketModel).filter(TicketModel.ticket_id == ticket.ticket_id).delete()
+            db.commit()
+        finally:
+            db.close()
+
+    @patch("app.services.whatsapp_service.requests.post", side_effect=_mock_waha_ok)
+    def test_notify_upcoming_sends_waha_alert(self, mock_post):
+        sample_ticket = QueueTicket(
+            ticket_id="tck-test1234",
+            token_number="CARD-101",
+            department_id="dep_card",
+            department_name="Cardiology",
+            doctor_id="doc_2",
+            doctor_name="Dr. Elena Rostova",
+            room_number="Room 204",
+            patient_name="Rohan Mehta",
+            patient_phone="9876543210",
+            status="WAITING",
+            priority_level="URGENT",
+            triage_score=5,
+            combos_selected=[],
+            total_fee=65.0,
+            created_at="12:00:00",
+            estimated_call_time="~5 mins",
+            receipt_pdf_url=None,
+        )
+        with patch.object(queue_service, "get_ticket", return_value=sample_ticket):
+            resp = self.client.post("/api/v1/queue/notify-upcoming/tck-test1234")
+            self.assertEqual(resp.status_code, 200)
+            data = resp.json()
+            self.assertEqual(data["status"], "sent")
+            self.assertTrue(data["whatsapp_sent"])
+            self.assertEqual(data["chat_id"], "919876543210@c.us")
+            mock_post.assert_called_once()
+            self.assertIn("CARD-101", mock_post.call_args[1]["json"]["text"])
+
+    @patch("app.services.whatsapp_service.requests.get")
+    def test_waha_status_and_settings_endpoints(self, mock_get):
+        resp_mock = MagicMock()
+        resp_mock.ok = True
+        resp_mock.status_code = 200
+        resp_mock.headers = {"content-type": "application/json"}
+        resp_mock.json.return_value = [{"name": "default", "status": "WORKING"}]
+        mock_get.return_value = resp_mock
+
+        for path in ("/api/v1/bot/whatsapp/status", "/api/v1/settings/waha"):
+            resp = self.client.get(path)
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertTrue(body["reachable"])
+            self.assertEqual(body["session"], "default")
+            self.assertTrue(body["api_key_configured"])
+            self.assertEqual(body["sessions"][0]["status"], "WORKING")
+
+    @patch("app.services.whatsapp_service.requests.get")
+    def test_connection_server_mounts_whatsapp_router(self, mock_get):
+        resp_mock = MagicMock()
+        resp_mock.ok = True
+        resp_mock.status_code = 200
+        resp_mock.headers = {"content-type": "application/json"}
+        resp_mock.json.return_value = [{"name": "default", "status": "WORKING"}]
+        mock_get.return_value = resp_mock
+
+        sys.path.insert(0, str(ROOT_DIR))
+        import connection.server as unified_server
+
+        unified_client = TestClient(unified_server.app)
+        resp = unified_client.get("/api/v1/bot/whatsapp/status")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["reachable"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,8 +5,8 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/services/api';
 
 export default function LoginPage() {
-  const [username, setUsername] = useState('rec');
-  const [pin, setPin] = useState('12345');
+  const [username, setUsername] = useState('reception');
+  const [pin, setPin] = useState('reception');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const router = useRouter();
@@ -58,77 +58,36 @@ export default function LoginPage() {
         border: '1px solid var(--border-color)', width: '100%', maxWidth: 460,
         boxShadow: '0 8px 32px rgba(0,0,0,0.15)', backdropFilter: 'blur(20px)'
       }}>
-        <h1 style={{ fontFamily: "'Bebas Neue'", fontSize: 44, marginBottom: 6, textAlign: 'center', letterSpacing: '.05em' }}>STAFF LOGIN</h1>
+        <h1 style={{ fontFamily: "'Bebas Neue'", fontSize: 44, marginBottom: 6, textAlign: 'center', letterSpacing: '.05em' }}>RECEPTIONIST LOGIN</h1>
         <p style={{ fontFamily: "'Space Grotesk'", fontSize: 14, color: 'var(--text-secondary)', textAlign: 'center', marginBottom: 24 }}>
-          Instant access with password <strong>12345</strong>
+          Reception Desk Portal • Username &amp; Password: <strong>reception</strong>
         </p>
 
-        {/* Quick-Access Pills */}
+        {/* Quick-Access Receptionist Pill */}
         <div style={{ marginBottom: 24 }}>
           <span style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '.05em', display: 'block', marginBottom: 8, textAlign: 'center' }}>
-            [QUICK ACCESS] 1-Click Login
+            [QUICK ACCESS] 1-Click Fill
           </span>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
             <button
               type="button"
-              onClick={() => quickSelect('rec', '12345')}
+              onClick={() => quickSelect('reception', 'reception')}
               style={{
-                background: 'rgba(217, 22, 54, 0.2)', border: '1px solid #D91636', color: '#fff',
-                padding: '6px 12px', borderRadius: 16, fontSize: 12, fontWeight: 700, fontFamily: "'Space Grotesk'", cursor: 'pointer'
+                background: 'rgba(217, 22, 54, 0.25)', border: '1.5px solid #D91636', color: '#fff',
+                padding: '8px 18px', borderRadius: 20, fontSize: 13, fontWeight: 700, fontFamily: "'Space Grotesk'", cursor: 'pointer',
+                boxShadow: '0 0 12px rgba(217, 22, 54, 0.3)'
               }}
             >
-              Receptionist (rec)
+              ✓ Receptionist (reception / reception)
             </button>
-            <button
-              type="button"
-              onClick={() => quickSelect('gen', '12345')}
-              style={{
-                background: 'rgba(255, 255, 255, 0.06)', border: '1px solid var(--border-color)', color: 'var(--text-primary)',
-                padding: '6px 10px', borderRadius: 16, fontSize: 12, fontWeight: 600, fontFamily: "'Space Grotesk'", cursor: 'pointer'
-              }}
-            >
-              General (gen)
-            </button>
-            <button
-              type="button"
-              onClick={() => quickSelect('card', '12345')}
-              style={{
-                background: 'rgba(255, 255, 255, 0.06)', border: '1px solid var(--border-color)', color: 'var(--text-primary)',
-                padding: '6px 10px', borderRadius: 16, fontSize: 12, fontWeight: 600, fontFamily: "'Space Grotesk'", cursor: 'pointer'
-              }}
-            >
-              Cardio (card)
-            </button>
-            <button
-              type="button"
-              onClick={() => quickSelect('ped', '12345')}
-              style={{
-                background: 'rgba(255, 255, 255, 0.06)', border: '1px solid var(--border-color)', color: 'var(--text-primary)',
-                padding: '6px 10px', borderRadius: 16, fontSize: 12, fontWeight: 600, fontFamily: "'Space Grotesk'", cursor: 'pointer'
-              }}
-            >
-              Pediatric (ped)
-            </button>
-            <button
-              type="button"
-              onClick={() => quickSelect('ortho', '12345')}
-              style={{
-                background: 'rgba(255, 255, 255, 0.06)', border: '1px solid var(--border-color)', color: 'var(--text-primary)',
-                padding: '6px 10px', borderRadius: 16, fontSize: 12, fontWeight: 600, fontFamily: "'Space Grotesk'", cursor: 'pointer'
-              }}
-            >
-              Ortho (ortho)
-            </button>
-            <button
-              type="button"
-              onClick={() => quickSelect('emg', '12345')}
-              style={{
-                background: 'rgba(255, 45, 85, 0.12)', border: '1px solid rgba(255, 45, 85, 0.4)', color: '#ff4757',
-                padding: '6px 10px', borderRadius: 16, fontSize: 12, fontWeight: 600, fontFamily: "'Space Grotesk'", cursor: 'pointer'
-              }}
-            >
-              Emergency (emg)
-            </button>
+            {/*
+              // Doctors side kept for future use:
+              <button onClick={() => quickSelect('gen', '12345')}>General (gen)</button>
+              <button onClick={() => quickSelect('card', '12345')}>Cardio (card)</button>
+              <button onClick={() => quickSelect('ped', '12345')}>Pediatric (ped)</button>
+              <button onClick={() => quickSelect('ortho', '12345')}>Ortho (ortho)</button>
+              <button onClick={() => quickSelect('emg', '12345')}>Emergency (emg)</button>
+            */}
           </div>
         </div>
 
@@ -140,12 +99,12 @@ export default function LoginPage() {
 
         <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <div>
-            <label style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6, display: 'block' }}>USER ID / DEPARTMENT (e.g. rec, gen, card)</label>
+            <label style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6, display: 'block' }}>USERNAME (Default: reception)</label>
             <input 
               type="text" 
               value={username} 
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="e.g. rec, gen, card, ped..."
+              placeholder="reception"
               style={{
                 width: '100%', padding: '14px 16px', background: 'var(--bg-input)', border: '1px solid var(--border-color)',
                 color: 'var(--text-primary)', borderRadius: 10, fontSize: 16, fontFamily: "'Space Grotesk'", outline: 'none'
@@ -155,12 +114,12 @@ export default function LoginPage() {
           </div>
 
           <div>
-            <label style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6, display: 'block' }}>PASSWORD / PIN (Default: 12345)</label>
+            <label style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6, display: 'block' }}>PASSWORD (Default: reception)</label>
             <input 
               type="password" 
               value={pin} 
               onChange={(e) => setPin(e.target.value)}
-              placeholder="12345"
+              placeholder="reception"
               style={{
                 width: '100%', padding: '14px 16px', background: 'var(--bg-input)', border: '1px solid var(--border-color)',
                 color: 'var(--text-primary)', borderRadius: 10, fontSize: 16, fontFamily: "'Space Grotesk'", outline: 'none'
@@ -174,7 +133,7 @@ export default function LoginPage() {
             fontFamily: "'Space Grotesk'", fontSize: 16, fontWeight: 700, cursor: loading ? 'not-allowed' : 'pointer', marginTop: 8,
             boxShadow: '0 4px 16px rgba(217, 22, 54, 0.4)', transition: 'all 0.2s', width: '100%', opacity: loading ? 0.7 : 1
           }}>
-            {loading ? 'AUTHENTICATING...' : 'LOGIN TO SYSTEM →'}
+            {loading ? 'AUTHENTICATING...' : 'LOGIN TO RECEPTION DESK →'}
           </button>
         </form>
       </div>

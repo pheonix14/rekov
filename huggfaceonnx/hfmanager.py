@@ -157,7 +157,7 @@ def check_hf_api(hf_token: str = "") -> dict:
 
     try:
         req = urllib.request.Request(
-            "https://huggingface.co/api/whoami",
+            "https://huggingface.co/api/whoami-v2",
             headers={
                 "Authorization": f"Bearer {hf_token}",
                 "User-Agent":    "HFManager/1.0",
@@ -167,7 +167,7 @@ def check_hf_api(hf_token: str = "") -> dict:
         with urllib.request.urlopen(req, timeout=8) as r:
             ms              = int((time.time() - t0) * 1000)
             body            = json.loads(r.read().decode())
-            username        = body.get("name", "unknown")
+            username        = body.get("name") or body.get("fullname") or "unknown"
             result["ok"]         = True
             result["latency_ms"] = ms
             result["username"]   = username
