@@ -19,11 +19,11 @@ from rss import rss_broadcaster
 router = APIRouter(prefix="/queue", tags=["Queue"])
 
 @router.get("/board", response_model=QueueBoardResponse)
-def get_queue_board():
-    return queue_service.get_queue_board()
+def get_queue_board(doctor_id: Optional[str] = None):
+    return queue_service.get_queue_board(doctor_id=doctor_id)
 
 @router.get("/stream")
-async def stream_queue_board(request: Request):
+async def stream_queue_board(request: Request, doctor_id: Optional[str] = None):
     """Real-time Server-Sent Events stream pushing RSS-ranked queue snapshots."""
     entry = rss_broadcaster.subscribe()
 
@@ -31,7 +31,7 @@ async def stream_queue_board(request: Request):
         _, q = entry
         try:
             # Push immediate snapshot on connect
-            initial = queue_service.get_queue_board()
+            initial = queue_service.get_queue_board(doctor_id=doctor_id)
             payload = initial.model_dump() if hasattr(initial, "model_dump") else initial.dict()
             yield f"event: board_update\ndata: {json.dumps(payload)}\n\n"
 
@@ -40,12 +40,12 @@ async def stream_queue_board(request: Request):
                     break
                 try:
                     await asyncio.wait_for(q.get(), timeout=10.0)
-                    board = queue_service.get_queue_board()
+                    board = queue_service.get_queue_board(doctor_id=doctor_id)
                     data = board.model_dump() if hasattr(board, "model_dump") else board.dict()
                     yield f"event: board_update\ndata: {json.dumps(data)}\n\n"
                 except asyncio.TimeoutError:
                     # Keep-alive + sync check every 10s
-                    board = queue_service.get_queue_board()
+                    board = queue_service.get_queue_board(doctor_id=doctor_id)
                     data = board.model_dump() if hasattr(board, "model_dump") else board.dict()
                     yield f"event: board_update\ndata: {json.dumps(data)}\n\n"
         finally:

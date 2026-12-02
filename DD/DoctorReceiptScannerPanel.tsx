@@ -18,6 +18,9 @@ interface ExtraFeeRow {
 
 interface DoctorReceiptScannerPanelProps {
   doctor: Doctor;
+  isOpen?: boolean;
+  disabled?: boolean;
+  onClose?: () => void;
   currentPatient?: QueueTicket | null;
   waitingQueue?: QueueTicket[];
   onTicketUpdated?: (ticket: QueueTicket) => void;
@@ -32,11 +35,14 @@ const QUICK_FEE_PRESETS: Array<{ label: string; amount: string }> = [
 
 export function DoctorReceiptScannerPanel({
   doctor,
+  isOpen = false,
+  disabled = false,
+  onClose,
   currentPatient,
   waitingQueue = [],
   onTicketUpdated,
 }: DoctorReceiptScannerPanelProps) {
-  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(true);
   const [qrInput, setQrInput] = useState('');
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -78,6 +84,17 @@ export function DoctorReceiptScannerPanel({
     setBaseFeeInput(String(resolvedBase));
     setMarkStatus(t.status === 'COMPLETED' ? 'COMPLETED' : 'IN_CONSULTATION');
   };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setCameraOpen(true);
+    setScanError(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   useEffect(() => {
     if (!scannedTicket) return;
@@ -235,225 +252,260 @@ export function DoctorReceiptScannerPanel({
     }
   };
 
-  const quickCandidates: QueueTicket[] = useMemo(() => {
-    const list: QueueTicket[] = [];
-    if (currentPatient) list.push(currentPatient);
-    for (const q of waitingQueue.slice(0, 4)) {
-      if (!list.some((x) => x.ticket_id === q.ticket_id)) list.push(q);
-    }
-    return list;
-  }, [currentPatient, waitingQueue]);
+  if (!isOpen || disabled) {
+    return null;
+  }
 
   return (
-    <section
-      id="doctor-receipt-scanner-panel"
+    <div
+      data-testid="doctor-qr-popup-overlay"
+      onClick={() => onClose?.()}
       style={{
-        marginTop: 22,
-        padding: 20,
-        borderRadius: 16,
-        background: 'var(--bg-card)',
-        border: '1px solid var(--border-color)',
+        position: 'fixed',
+        inset: 0,
+        zIndex: 9998,
+        background: 'rgba(6, 8, 12, 0.36)',
+        backdropFilter: 'blur(6px)',
+        WebkitBackdropFilter: 'blur(6px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 16,
       }}
     >
-      {/* Header Row */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: 12,
-          marginBottom: 16,
-        }}
-      >
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span
+      {!scannedTicket ? (
+        /* Transparent Square QR Scanner Popup */
+        <div
+          data-testid="doctor-qr-transparent-square"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            width: 'min(360px, 90vw)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <div
+            style={{
+              position: 'relative',
+              width: '100%',
+              aspectRatio: '1 / 1',
+              borderRadius: 18,
+              overflow: 'hidden',
+              background: 'rgba(255, 255, 255, 0.03)',
+              border: '1.5px solid rgba(16, 185, 129, 0.55)',
+              boxShadow: '0 0 0 1px rgba(255,255,255,0.08), 0 18px 50px rgba(0, 0, 0, 0.45)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            {cameraOpen && (
+              <div style={{ width: '100%', height: '100%', opacity: 0.9 }}>
+                <QrScannerBox onScan={handleCameraDetect} />
+              </div>
+            )}
+
+            {/* Corner Viewfinder Brackets */}
+            <div style={{ position: 'absolute', inset: 18, pointerEvents: 'none' }}>
+              <span style={{ position: 'absolute', top: 0, left: 0, width: 26, height: 26, borderTop: '3px solid #10b981', borderLeft: '3px solid #10b981', borderTopLeftRadius: 6 }} />
+              <span style={{ position: 'absolute', top: 0, right: 0, width: 26, height: 26, borderTop: '3px solid #10b981', borderRight: '3px solid #10b981', borderTopRightRadius: 6 }} />
+              <span style={{ position: 'absolute', bottom: 0, left: 0, width: 26, height: 26, borderBottom: '3px solid #10b981', borderLeft: '3px solid #10b981', borderBottomLeftRadius: 6 }} />
+              <span style={{ position: 'absolute', bottom: 0, right: 0, width: 26, height: 26, borderBottom: '3px solid #10b981', borderRight: '3px solid #10b981', borderBottomRightRadius: 6 }} />
+            </div>
+
+            <button
+              type="button"
+              aria-label="Close QR Scanner"
+              onClick={() => onClose?.()}
               style={{
-                display: 'inline-flex',
+                position: 'absolute',
+                top: 10,
+                right: 10,
+                zIndex: 4,
+                width: 30,
+                height: 30,
+                borderRadius: '50%',
+                border: '1px solid rgba(255,255,255,0.22)',
+                background: 'rgba(0,0,0,0.45)',
+                color: '#fff',
+                fontSize: 14,
+                fontWeight: 800,
+                cursor: 'pointer',
+                display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                width: 28,
-                height: 28,
-                borderRadius: 8,
-                background: 'rgba(16, 185, 129, 0.14)',
-                color: '#10b981',
               }}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path d="M3 7V5a2 2 0 0 1 2-2h2" />
-                <path d="M17 3h2a2 2 0 0 1 2 2v2" />
-                <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
-                <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
-                <rect x="7" y="7" width="10" height="10" rx="1" />
-              </svg>
-            </span>
-            <h2
+              ✕
+            </button>
+
+            <div
               style={{
-                fontFamily: "'Bebas Neue'",
-                fontSize: 24,
+                position: 'absolute',
+                bottom: 10,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                padding: '4px 12px',
+                borderRadius: 999,
+                background: 'rgba(0, 0, 0, 0.45)',
+                border: '1px solid rgba(16, 185, 129, 0.4)',
+                color: '#a7f3d0',
+                fontSize: 11,
+                fontWeight: 700,
                 letterSpacing: '.06em',
-                margin: 0,
+                whiteSpace: 'nowrap',
+                pointerEvents: 'none',
               }}
             >
-              SCAN PATIENT RECEIPT QR &amp; REAL-TIME UPGRADE
-            </h2>
+              {scanning ? 'VERIFYING QR...' : 'ALIGN RECEIPT QR IN SQUARE'}
+            </div>
           </div>
-          <p style={{ margin: '4px 0 0 0', fontSize: 12, color: 'var(--text-secondary)' }}>
-            Scan a patient receipt QR to verify their doctor visit immediately, then edit diagnosis, Rx, and charges in real time.
-          </p>
-        </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            onClick={() => setCameraOpen((v) => !v)}
-            style={{
-              padding: '9px 14px',
-              borderRadius: 8,
-              border: cameraOpen ? '1px solid #ef4444' : '1px solid rgba(16, 185, 129, 0.5)',
-              background: cameraOpen ? 'rgba(239, 68, 68, 0.14)' : 'rgba(16, 185, 129, 0.15)',
-              color: cameraOpen ? '#f87171' : '#34d399',
-              fontSize: 12,
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            {cameraOpen ? 'CLOSE CAMERA SCANNER' : 'OPEN CAMERA QR SCANNER'}
-          </button>
+          {scanError && (
+            <div
+              style={{
+                width: '100%',
+                padding: '8px 12px',
+                borderRadius: 8,
+                background: 'rgba(239, 68, 68, 0.16)',
+                border: '1px solid rgba(239, 68, 68, 0.5)',
+                color: '#fca5a5',
+                fontSize: 12,
+                fontWeight: 600,
+                textAlign: 'center',
+              }}
+            >
+              {scanError}
+            </div>
+          )}
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={scanning}
-            style={{
-              padding: '9px 14px',
-              borderRadius: 8,
-              border: '1px solid var(--border-color)',
-              background: 'rgba(255,255,255,0.05)',
-              color: 'var(--text-primary)',
-              fontSize: 12,
-              fontWeight: 700,
-              cursor: scanning ? 'wait' : 'pointer',
-            }}
-          >
-            UPLOAD QR IMAGE
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            onChange={handleImageUpload}
-            style={{ display: 'none' }}
-          />
-        </div>
-      </div>
-
-      {/* Scanner Bar + Quick Verify Pills */}
-      <div
-        style={{
-          display: 'flex',
-          gap: 10,
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          marginBottom: 12,
-        }}
-      >
-        <input
-          id="doctor-receipt-qr-input"
-          type="text"
-          value={qrInput}
-          onChange={(e) => setQrInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') handleScanPayload(qrInput);
-          }}
-          placeholder="Paste scanned Receipt QR URL, Ticket ID (tck-...), Token (GEN-105), or REG#"
-          style={{
-            flex: '1 1 320px',
-            padding: '10px 12px',
-            borderRadius: 8,
-            border: '1px solid var(--border-color)',
-            background: 'var(--bg-main)',
-            color: 'var(--text-primary)',
-            fontSize: 13,
-          }}
-        />
-        <button
-          type="button"
-          disabled={scanning}
-          onClick={() => handleScanPayload(qrInput)}
-          style={{
-            padding: '10px 18px',
-            borderRadius: 8,
-            border: 'none',
-            background: '#10b981',
-            color: '#032318',
-            fontWeight: 800,
-            fontSize: 12,
-            letterSpacing: '.05em',
-            cursor: scanning ? 'wait' : 'pointer',
-          }}
-        >
-          {scanning ? 'VERIFYING...' : 'SCAN & VERIFY VISIT'}
-        </button>
-      </div>
-
-      {quickCandidates.length > 0 && (
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
-          <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 700 }}>
-            ACTIVE QUEUE VERIFY:
-          </span>
-          {quickCandidates.map((t) => (
+          {/* Subtle translucent Upload / Code fallback */}
+          <div style={{ width: '100%', display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              id="doctor-receipt-qr-input"
+              type="text"
+              value={qrInput}
+              onChange={(e) => setQrInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleScanPayload(qrInput);
+              }}
+              placeholder="Or type Ticket / Token..."
+              style={{
+                flex: 1,
+                padding: '8px 10px',
+                borderRadius: 8,
+                border: '1px solid rgba(255,255,255,0.16)',
+                background: 'rgba(15, 18, 24, 0.55)',
+                color: '#fff',
+                fontSize: 12,
+                outline: 'none',
+              }}
+            />
             <button
-              key={t.ticket_id}
               type="button"
               disabled={scanning}
-              onClick={() => {
-                setQrInput(t.ticket_id);
-                handleScanPayload(t.ticket_id);
-              }}
+              onClick={() => handleScanPayload(qrInput)}
               style={{
-                padding: '5px 10px',
-                borderRadius: 999,
-                border:
-                  scannedTicket?.ticket_id === t.ticket_id
-                    ? '1px solid #10b981'
-                    : '1px solid var(--border-color)',
-                background:
-                  scannedTicket?.ticket_id === t.ticket_id
-                    ? 'rgba(16, 185, 129, 0.16)'
-                    : 'rgba(255,255,255,0.03)',
-                color: 'var(--text-primary)',
+                padding: '8px 12px',
+                borderRadius: 8,
+                border: 'none',
+                background: '#10b981',
+                color: '#032318',
                 fontSize: 11,
-                fontWeight: 600,
-                cursor: 'pointer',
+                fontWeight: 800,
+                cursor: scanning ? 'wait' : 'pointer',
               }}
             >
-              {t.token_number} — {t.patient_name}
-              {t.visit_verified ? ' [VERIFIED]' : ''}
+              SCAN
             </button>
-          ))}
-        </div>
-      )}
-
-      {/* Webcam QR Scanner Box */}
-      {cameraOpen && (
-        <div
-          style={{
-            maxWidth: 360,
-            marginBottom: 16,
-            borderRadius: 12,
-            overflow: 'hidden',
-            border: '2px solid #10b981',
-            background: '#000',
-          }}
-        >
-          <QrScannerBox onScan={handleCameraDetect} />
-          <div style={{ padding: 8, fontSize: 11, color: '#a7f3d0', textAlign: 'center' }}>
-            Hold the patient receipt QR code in front of the camera to verify visit automatically.
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={() => fileInputRef.current?.click()}
+              style={{
+                padding: '8px 10px',
+                borderRadius: 8,
+                border: '1px solid rgba(255,255,255,0.2)',
+                background: 'rgba(15, 18, 24, 0.55)',
+                color: '#e5e7eb',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: scanning ? 'wait' : 'pointer',
+              }}
+            >
+              UPLOAD
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleImageUpload}
+              style={{ display: 'none' }}
+            />
           </div>
         </div>
-      )}
+      ) : (
+        <section
+          id="doctor-receipt-scanner-panel"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            width: 'min(920px, 94vw)',
+            maxHeight: '90vh',
+            overflowY: 'auto',
+            padding: 20,
+            borderRadius: 16,
+            background: 'rgba(18, 18, 24, 0.92)',
+            backdropFilter: 'blur(12px)',
+            border: '1px solid rgba(16, 185, 129, 0.45)',
+            boxShadow: '0 22px 60px rgba(0, 0, 0, 0.72)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 10 }}>
+            <div style={{ fontFamily: "'Bebas Neue'", fontSize: 22, letterSpacing: '.06em', color: '#34d399' }}>
+              RECEIPT VERIFIED — {scannedTicket.token_number}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setScannedTicket(null);
+                  setScanNotice(null);
+                  setScanError(null);
+                  setCameraOpen(true);
+                }}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 8,
+                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                  background: 'rgba(16, 185, 129, 0.14)',
+                  color: '#34d399',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                SCAN ANOTHER QR
+              </button>
+              <button
+                type="button"
+                onClick={() => onClose?.()}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 8,
+                  border: '1px solid rgba(255,255,255,0.2)',
+                  background: 'rgba(255,255,255,0.06)',
+                  color: '#fff',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                CLOSE
+              </button>
+            </div>
+          </div>
 
       {/* Status Messages */}
       {scanError && (
@@ -858,7 +910,9 @@ export function DoctorReceiptScannerPanel({
             />
           </div>
         </div>
+        )}
+        </section>
       )}
-    </section>
+    </div>
   );
 }

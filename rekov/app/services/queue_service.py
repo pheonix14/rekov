@@ -608,12 +608,28 @@ class QueueService:
                     writer.writeheader()
                 writer.writerow(row)
 
-    def get_queue_board(self) -> QueueBoardResponse:
+    def _ticket_matches_doctor(self, m: TicketModel, doctor_id: str) -> bool:
+        """Strictly match tickets assigned to the specified doctor_id (fallback by exact doctor name only if unassigned)."""
+        target_id = (doctor_id or "").strip()
+        if not target_id:
+            return True
+        t_doc_id = (m.doctor_id or "").strip()
+        if t_doc_id:
+            return t_doc_id == target_id
+        doc = self.doctors.get(target_id)
+        if not doc or not (m.doctor_name or "").strip():
+            return False
+        norm = lambda s: (s or "").lower().replace("dr.", "").strip()
+        return norm(m.doctor_name) == norm(doc.name)
+
+    def get_queue_board(self, doctor_id: Optional[str] = None) -> QueueBoardResponse:
         # Ensure RSS model evaluates any pending auto-call or promotion before snapshotting
         rss_model.evaluate_cycle()
         db = SessionLocal()
         try:
             tickets = db.query(TicketModel).all()
+            if doctor_id:
+                tickets = [t for t in tickets if self._ticket_matches_doctor(t, doctor_id)]
             
             waiting = [t for t in tickets if t.status == "WAITING"]
             # Order waiting queue using RSS Rank & Score
@@ -653,9 +669,13 @@ class QueueService:
         db = SessionLocal()
         now = datetime.utcnow()
         try:
-            # Demote current NOW_CALLING -> IN_CONSULTATION
-            demoted_schema = None
-            current = db.query(TicketModel).filter(TicketModel.status == "NOW_CALLING").first()
+            # Demote current NOW_CALLING -> IN_CONSULTATION (strictly scoped to this doctor when doctor_id is supplied)
+            now_calling_rows = db.query(TicketModel).filter(TicketModel.status == "NOW_CALLING").all()
+            current = None
+            for row in now_calling_rows:
+                if not doctor_id or self._ticket_matches_doctor(row, doctor_id):
+                    current = row
+                    break
             if current:
                 current.status = "IN_CONSULTATION"
                 current.next_call_at = None
@@ -663,14 +683,10 @@ class QueueService:
                 current.synced = False
                 db.add(current)
 
-            # Get next waiting sorted by RSS Score
+            # Get next waiting sorted by RSS Score, strictly for this doctor when doctor_id is given
             waiting = db.query(TicketModel).filter(TicketModel.status == "WAITING").all()
             if doctor_id:
-                doc = self.doctors.get(doctor_id)
-                if doc:
-                    matching = [t for t in waiting if t.doctor_id == doctor_id or t.department_id == doc.department_id]
-                    if matching:
-                        waiting = matching
+                waiting = [t for t in waiting if self._ticket_matches_doctor(t, doctor_id)]
 
             if not waiting:
                 db.commit()

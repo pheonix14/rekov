@@ -329,8 +329,9 @@ export function getQueueStreamUrl(): string {
   return `${getApiBase()}/queue/stream`;
 }
 
-export async function fetchQueueBoard(): Promise<QueueBoardResponse> {
-  const res = await fetchWithRetry(`${getApiBase()}/queue/board`, { cache: 'no-store' });
+export async function fetchQueueBoard(doctorId?: string): Promise<QueueBoardResponse> {
+  const qs = doctorId ? `?doctor_id=${encodeURIComponent(doctorId)}` : '';
+  const res = await fetchWithRetry(`${getApiBase()}/queue/board${qs}`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Failed to fetch queue board (${res.status})`);
   return await res.json();
 }

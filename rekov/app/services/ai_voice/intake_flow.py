@@ -1953,8 +1953,13 @@ def handle_guided_intake(
             intake_stage="ASK_UPLOAD_DOCS",
         )
 
-    # 6A. ASK_UPLOAD_DOCS
+    # 6A. ASK_UPLOAD_DOCS (check skip/no BEFORE upload substring keywords like 'documents' in 'Skip Documents')
     if stage == "ASK_UPLOAD_DOCS":
+        if _is_no(text, cls) or lower in ("2", "skip", "skip documents", "no, skip", "continue", "next") or any(
+            w in lower for w in ("skip", "no document", "no docs", "without document")
+        ):
+            intake.pop("editing_field", None)
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         if _is_yes(text, cls) or lower in ("1", "upload", "add", "add documents", "add documents (pdf / photo)", "yes, add documents") or any(
             w in lower for w in ("upload", "document", "report", "file", "photo", "pdf", "prescription")
         ):
@@ -1965,9 +1970,6 @@ def handle_guided_intake(
                 channel=channel,
                 reply_and_save_cb=reply_and_save_cb,
             )
-        if _is_no(text, cls) or lower in ("2", "skip", "skip documents", "no, skip", "continue", "next"):
-            intake.pop("editing_field", None)
-            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         return reply_and_save_cb(
             sid,
             history,

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { MediVERSENav } from '@/components/common/MediVERSENav';
 import { clearStaffSession } from '@/services/staffAuth';
@@ -18,6 +18,7 @@ import {
 import { QueueBoardResponse, Doctor, QueueTicket, AttachedDocument } from '@/types';
 import { DoctorReceiptScannerPanel } from './DoctorReceiptScannerPanel';
 import { DoctorStarMenu } from './DoctorStarMenu';
+import { DoctorProfileModal } from './DoctorProfileModal';
 
 export function DoctorDeskView() {
   const router = useRouter();
@@ -30,7 +31,37 @@ export function DoctorDeskView() {
   const [timerSeconds, setTimerSeconds] = useState(300); // 5 minutes
   const [timerActive, setTimerActive] = useState(false);
   const [notifyMsg, setNotifyMsg] = useState('');
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<{ name: string; src: string; meta?: AttachedDocument['scan_meta'] } | null>(null);
+  const lastPresenceToggleAtRef = useRef<number>(0);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+
+  const applyPresenceState = (present: boolean) => {
+    setIsPresent(present);
+    if (!present) {
+      setQrScannerOpen(false);
+      setPreviewDoc(null);
+      setProfileOpen(false);
+    }
+  };
+
+  const syncDoctorFromList = async (docId: string, preferredName?: string | null) => {
+    try {
+      const docs = await fetchDoctors();
+      const matched = docs.find((d) => d.id === docId) || docs[0];
+      if (!matched) return;
+      setDoctor({
+        ...matched,
+        name: preferredName || `${matched.name}${matched.specialty ? ` (${matched.specialty})` : ''}`,
+      });
+      if (Date.now() - lastPresenceToggleAtRef.current > 2500) {
+        applyPresenceState(Boolean(matched.is_available));
+      }
+    } catch {
+      // Non-fatal: keep existing doctor profile state when offline
+    }
+  };
 
   // Supabase & Offline Backup Status
   const [syncStatus, setSyncStatus] = useState<any>({
@@ -60,19 +91,8 @@ export function DoctorDeskView() {
         rating: 0,
         experience_years: 0,
       });
-      fetchDoctors()
-        .then((docs) => {
-          const matched = docs.find((d) => d.id === docId) || docs[0];
-          if (matched) {
-            setDoctor({
-              ...matched,
-              name: docName || `${matched.name}${matched.specialty ? ` (${matched.specialty})` : ''}`,
-            });
-            setIsPresent(Boolean(matched.is_available));
-          }
-        })
-        .catch(() => {});
-      loadBoard();
+      syncDoctorFromList(docId, docName);
+      loadBoard(docId);
     }
   }, [router]);
 
@@ -89,9 +109,26 @@ export function DoctorDeskView() {
     return /\.(png|jpe?g|webp|gif|bmp)(\?|$)/i.test(doc.name || '') || target.includes('image') || target.includes('prescription');
   };
 
-  const loadBoard = async () => {
+  const ticketMatchesDoctor = (t: QueueTicket | null | undefined, doc: Doctor | null): boolean => {
+    if (!t || !doc?.id) return false;
+    const tDocId = (t.doctor_id || '').trim();
+    if (tDocId) return tDocId === doc.id;
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/^(?:dr\.?\s+)/i, '')
+        .split('(')[0]
+        .trim();
+    return norm(t.doctor_name || '') === norm(doc.name || '');
+  };
+
+  const loadBoard = async (explicitDocId?: string) => {
     try {
-      const data = await fetchQueueBoard();
+      const targetDocId =
+        explicitDocId ||
+        doctor?.id ||
+        (typeof window !== 'undefined' ? localStorage.getItem('user_id') || '' : '');
+      const data = await fetchQueueBoard(targetDocId || undefined);
       setBoardData(data);
     } catch (e) {
       console.error(e);
@@ -124,14 +161,24 @@ export function DoctorDeskView() {
   };
 
   useEffect(() => {
-    if (!doctor) return;
+    if (!doctor?.id) return;
+    const activeDocId = doctor.id;
+    loadBoard(activeDocId);
     loadSyncStatus();
     const interval = setInterval(() => {
-      loadBoard();
+      loadBoard(activeDocId);
       loadSyncStatus();
+      const docName = typeof window !== 'undefined' ? localStorage.getItem('user_name') : null;
+      syncDoctorFromList(activeDocId, docName);
     }, 5000);
     return () => clearInterval(interval);
-  }, [doctor]);
+  }, [doctor?.id]);
+
+  useEffect(() => {
+    if (workspaceRef.current) {
+      (workspaceRef.current as HTMLElement & { inert?: boolean }).inert = !isPresent;
+    }
+  }, [isPresent]);
 
   useEffect(() => {
     if (boardData?.now_calling?.ticket_id) {
@@ -147,7 +194,7 @@ export function DoctorDeskView() {
 
   useEffect(() => {
     let interval: any = null;
-    if (timerActive && timerSeconds > 0) {
+    if (timerActive && isPresent && timerSeconds > 0) {
       interval = setInterval(() => {
         setTimerSeconds((s: number) => s - 1);
       }, 1000);
@@ -155,7 +202,7 @@ export function DoctorDeskView() {
       setTimerActive(false);
     }
     return () => clearInterval(interval);
-  }, [timerActive, timerSeconds]);
+  }, [timerActive, timerSeconds, isPresent]);
 
   const formatTimer = (secs: number) => {
     const m = Math.floor(secs / 60);
@@ -176,7 +223,7 @@ export function DoctorDeskView() {
   };
 
   const handleCallNext = async () => {
-    if (!doctor) return;
+    if (!doctor || !isPresent) return;
     setLoading(true);
     await callNextPatient(doctor.id, doctor.room_number || '');
     await loadBoard();
@@ -184,6 +231,7 @@ export function DoctorDeskView() {
   };
 
   const handleMarkPresent = async (ticketId: string) => {
+    if (!isPresent) return;
     setLoading(true);
     await updateTicketStatus(ticketId, 'IN_CONSULTATION');
     await loadBoard();
@@ -191,6 +239,7 @@ export function DoctorDeskView() {
   };
 
   const handleMarkCompleted = async (ticketId: string) => {
+    if (!isPresent) return;
     setLoading(true);
     await updateTicketStatus(ticketId, 'COMPLETED');
     setNotifyMsg('Consultation completed — RSS queue updated.');
@@ -199,6 +248,7 @@ export function DoctorDeskView() {
   };
 
   const handleMarkAbsent = async (ticketId: string) => {
+    if (!isPresent) return;
     setLoading(true);
     await updateTicketStatus(ticketId, 'SKIPPED');
     setNotifyMsg('Patient marked ABSENT / SKIPPED — #2 promoted');
@@ -207,6 +257,7 @@ export function DoctorDeskView() {
   };
 
   const handleSendNotification = async (ticketId: string) => {
+    if (!isPresent) return;
     setNotifyMsg('Sending 5-min WhatsApp alert...');
     const res = await notifyUpcoming(ticketId);
     if (res.whatsapp_sent) {
@@ -223,11 +274,26 @@ export function DoctorDeskView() {
 
   const togglePresence = async () => {
     if (!doctor) return;
+    lastPresenceToggleAtRef.current = Date.now();
     try {
       const newPresence = !isPresent;
-      await api.post(`/doctors/${doctor.id}/presence`, { is_present: newPresence });
-      setIsPresent(newPresence);
-      alert(newPresence ? 'Marked as PRESENT (Arrival Logged)' : 'Marked as ABSENT');
+      const updatedDoc = await api.post(`/doctors/${doctor.id}/presence`, { is_present: newPresence });
+      applyPresenceState(newPresence);
+      setDoctor((prev) =>
+        prev
+          ? {
+              ...prev,
+              is_available: Boolean(updatedDoc?.is_available ?? newPresence),
+              arrival_time: updatedDoc?.arrival_time ?? null,
+            }
+          : prev
+      );
+      if (newPresence) {
+        setSyncFeedback('Marked PRESENT — desk controls unlocked and active.');
+        setTimeout(() => setSyncFeedback(null), 4000);
+      } else {
+        setSyncFeedback(null);
+      }
     } catch (e) {
       alert('Failed to update presence');
     }
@@ -241,7 +307,12 @@ export function DoctorDeskView() {
     );
   }
 
-  const currentPatient = boardData.now_calling;
+  const doctorWaitingQueue = (boardData.waiting_queue || []).filter((t: QueueTicket) =>
+    ticketMatchesDoctor(t, doctor)
+  );
+  const currentPatient = ticketMatchesDoctor(boardData.now_calling, doctor)
+    ? boardData.now_calling
+    : null;
 
   const headerLeftSlot = (
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flexWrap: 'nowrap' }}>
@@ -307,9 +378,15 @@ export function DoctorDeskView() {
         {isSyncing ? 'SYNCING...' : 'SYNC CLOUD'}
       </button>
       <button
+        type="button"
+        data-testid="doctor-presence-toggle"
         onClick={togglePresence}
+        title={isPresent ? 'Currently PRESENT — click to mark ABSENT' : 'Marked ABSENT — click to mark PRESENT and unlock desk'}
         style={{
-          padding: '6px 13px', background: isPresent ? '#34c759' : '#ff3b30', border: 'none',
+          padding: '6px 13px',
+          background: isPresent ? '#34c759' : '#ff3b30',
+          border: isPresent ? 'none' : '1px solid #ff857d',
+          boxShadow: isPresent ? 'none' : '0 0 14px rgba(255, 59, 48, 0.45)',
           color: '#fff', fontFamily: "'Space Grotesk'", fontSize: 11,
           letterSpacing: '.08em', textTransform: 'uppercase', cursor: 'pointer', borderRadius: 6, fontWeight: 800, whiteSpace: 'nowrap',
         }}
@@ -370,8 +447,74 @@ export function DoctorDeskView() {
           </div>
         )}
 
-        {/* Split Layout */}
-        <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+        {/* Absent Mode Status Banner (Top bar remains active to toggle back to PRESENT) */}
+        {!isPresent && (
+          <div
+            data-testid="doctor-absent-banner"
+            style={{
+              background: 'rgba(28, 28, 34, 0.96)',
+              borderBottom: '1px solid rgba(255, 59, 48, 0.45)',
+              color: '#d4d4d8',
+              padding: '9px 28px',
+              fontFamily: "'Space Grotesk'",
+              fontSize: 12.5,
+              fontWeight: 700,
+              letterSpacing: '.04em',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+              zIndex: 20,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: 4,
+                  background: 'rgba(255, 59, 48, 0.18)',
+                  border: '1px solid rgba(255, 59, 48, 0.6)',
+                  color: '#ff6b63',
+                  fontSize: 11,
+                  fontWeight: 800,
+                  letterSpacing: '.08em',
+                }}
+              >
+                DOCTOR ABSENT
+              </span>
+              <span>
+                All desk controls &amp; queue operations are greyed out and paused.
+              </span>
+            </div>
+            <span style={{ color: '#a1a1aa', fontSize: 12 }}>
+              Toggle <strong style={{ color: '#ff6b63' }}>ABSENT</strong> in the top navbar to resume <strong style={{ color: '#34c759' }}>PRESENT</strong>.
+            </span>
+          </div>
+        )}
+
+        {/* Split Layout Workspace (Greyed out & non-interactive while Doctor is Absent) */}
+        <div
+          ref={workspaceRef}
+          data-testid="doctor-desk-workspace"
+          data-absent={!isPresent ? 'true' : 'false'}
+          aria-disabled={!isPresent}
+          style={{
+            display: 'flex',
+            flex: 1,
+            minHeight: 0,
+            overflow: 'hidden',
+            ...(isPresent
+              ? {}
+              : {
+                  filter: 'grayscale(1) contrast(0.9) brightness(0.72)',
+                  opacity: 0.42,
+                  pointerEvents: 'none',
+                  userSelect: 'none',
+                }),
+            transition: 'filter 0.22s ease, opacity 0.22s ease',
+          }}
+        >
           {/* Left: Call Actions */}
           <div style={{
             width: 360, borderRight: '1px solid var(--border-color)',
@@ -382,28 +525,18 @@ export function DoctorDeskView() {
           }}>
             <DoctorStarMenu
               doctor={doctor}
-              isPresent={isPresent}
-              waitingCount={(boardData.waiting_queue || []).length}
-              currentPatient={currentPatient}
-              supabaseConnected={Boolean(syncStatus.supabase_connected)}
               isSyncing={isSyncing}
-              loadingAction={loading}
-              onCallNext={handleCallNext}
-              onMarkPresent={handleMarkPresent}
-              onMarkCompleted={handleMarkCompleted}
-              onSendWhatsAppAlert={handleSendNotification}
-              onTogglePresence={togglePresence}
-              onManualSync={handleManualSync}
-              onRefreshBoard={loadBoard}
-              onJumpToQrScanner={() => {
-                const sec = document.getElementById('doctor-receipt-scanner-panel');
-                sec?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                setTimeout(() => {
-                  const inp = document.getElementById('doctor-receipt-qr-input') as HTMLInputElement | null;
-                  inp?.focus();
-                }, 250);
+              disabled={!isPresent}
+              onOpenProfile={() => {
+                if (isPresent) setProfileOpen(true);
               }}
-              onSignOut={handleSignOut}
+              onOpenHistory={() => {
+                if (isPresent) router.push('/history');
+              }}
+              onManualSync={handleManualSync}
+              onOpenQrScanner={() => {
+                if (isPresent) setQrScannerOpen(true);
+              }}
             />
             <div style={{
               width: 80, height: 80, borderRadius: '50%',
@@ -414,17 +547,18 @@ export function DoctorDeskView() {
 
             <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 28, letterSpacing: '.06em', marginBottom: 8 }}>CALL NEXT PATIENT</h2>
             <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(14px, 1.4vw, 18px)', color: 'var(--text-secondary)', marginBottom: 24 }}>
-              {boardData.waiting_queue.length} patient(s) waiting
+              {doctorWaitingQueue.length} patient(s) waiting
             </p>
 
             <button
               onClick={handleCallNext}
-              disabled={loading || boardData.waiting_queue.length === 0}
+              disabled={loading || !isPresent || doctorWaitingQueue.length === 0}
               style={{
                 width: '100%', maxWidth: 260, padding: '18px', background: '#D91636',
                 color: '#fff', border: 'none', fontFamily: "'Space Grotesk'", borderRadius: 8,
-                fontSize: 'clamp(16px, 1.7vw, 20px)', fontWeight: 700, letterSpacing: '.1em', cursor: 'pointer',
-                opacity: loading || boardData.waiting_queue.length === 0 ? 0.4 : 1,
+                fontSize: 'clamp(16px, 1.7vw, 20px)', fontWeight: 700, letterSpacing: '.1em',
+                cursor: !isPresent || doctorWaitingQueue.length === 0 ? 'not-allowed' : 'pointer',
+                opacity: loading || !isPresent || doctorWaitingQueue.length === 0 ? 0.4 : 1,
               }}
             >
               {loading ? 'CALLING...' : 'CALL NEXT'}
@@ -508,44 +642,48 @@ export function DoctorDeskView() {
                     {/* Action Controls */}
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                       <button
+                        disabled={loading || !isPresent}
                         onClick={() => handleMarkPresent(currentPatient.ticket_id)}
                         style={{
                           padding: '10px 16px', background: '#34c759', border: 'none',
                           fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, borderRadius: 4, color: '#fff',
-                          letterSpacing: '.05em', textTransform: 'uppercase', cursor: 'pointer',
+                          letterSpacing: '.05em', textTransform: 'uppercase', cursor: !isPresent ? 'not-allowed' : 'pointer',
                         }}
                       >
                         MARK PRESENT
                       </button>
 
                       <button
+                        disabled={loading || !isPresent}
                         onClick={() => handleMarkAbsent(currentPatient.ticket_id)}
                         style={{
                           padding: '10px 16px', background: 'rgba(255,59,48,0.2)', border: '1px solid #ff3b30',
                           fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, borderRadius: 4, color: '#ff3b30',
-                          letterSpacing: '.05em', textTransform: 'uppercase', cursor: 'pointer',
+                          letterSpacing: '.05em', textTransform: 'uppercase', cursor: !isPresent ? 'not-allowed' : 'pointer',
                         }}
                       >
                         MARK ABSENT / SKIP
                       </button>
 
                       <button
+                        disabled={loading || !isPresent}
                         onClick={() => handleSendNotification(currentPatient.ticket_id)}
                         style={{
                           padding: '10px 16px', background: 'var(--bg-input)', border: '1px solid var(--border-color)',
                           fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, borderRadius: 4, color: 'var(--text-primary)',
-                          letterSpacing: '.05em', textTransform: 'uppercase', cursor: 'pointer',
+                          letterSpacing: '.05em', textTransform: 'uppercase', cursor: !isPresent ? 'not-allowed' : 'pointer',
                         }}
                       >
                         SEND WHATSAPP ALERT
                       </button>
 
                       <button
+                        disabled={loading || !isPresent}
                         onClick={() => handleMarkCompleted(currentPatient.ticket_id)}
                         style={{
                           padding: '10px 16px', background: '#D91636', border: 'none',
                           fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, borderRadius: 4, color: '#fff',
-                          letterSpacing: '.05em', textTransform: 'uppercase', cursor: 'pointer',
+                          letterSpacing: '.05em', textTransform: 'uppercase', cursor: !isPresent ? 'not-allowed' : 'pointer',
                         }}
                       >
                         COMPLETE
@@ -694,7 +832,10 @@ export function DoctorDeskView() {
                                   {docUrl && (
                                     <button
                                       type="button"
-                                      onClick={() => setPreviewDoc({ name: doc.name, src: docUrl, meta })}
+                                      disabled={!isPresent}
+                                      onClick={() => {
+                                        if (isPresent) setPreviewDoc({ name: doc.name, src: docUrl, meta });
+                                      }}
                                       style={{
                                         padding: '3px 8px',
                                         borderRadius: 4,
@@ -703,7 +844,7 @@ export function DoctorDeskView() {
                                         color: '#7cc4ff',
                                         fontSize: 11,
                                         fontWeight: 700,
-                                        cursor: 'pointer',
+                                        cursor: !isPresent ? 'not-allowed' : 'pointer',
                                       }}
                                     >
                                       INSPECT
@@ -749,7 +890,7 @@ export function DoctorDeskView() {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '20px 0 12px', borderBottom: '1px solid var(--border-color)' }}>
                 <span style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(15px, 1.6vw, 19px)', fontWeight: 700, letterSpacing: '.05em' }}>UPCOMING QUEUE</span>
                 <span style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(13px, 1.3vw, 17px)', color: 'var(--text-secondary)', padding: '3px 10px', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: 12 }}>
-                  {boardData.waiting_queue.length} waiting
+                  {doctorWaitingQueue.length} waiting
                 </span>
               </div>
 
@@ -767,7 +908,7 @@ export function DoctorDeskView() {
                   </tr>
                 </thead>
                 <tbody>
-                  {boardData.waiting_queue.map((t: QueueTicket) => (
+                  {doctorWaitingQueue.map((t: QueueTicket) => (
                     <tr key={t.ticket_id} style={{ borderBottom: '1px solid var(--border-color)' }}>
                       <td style={{ padding: '12px', fontFamily: "'Space Grotesk'", fontSize: 'clamp(15px, 1.6vw, 19px)', fontWeight: 700 }}>{t.token_number}</td>
                       <td style={{ padding: '12px', fontFamily: "'Space Grotesk'", fontSize: 'clamp(15px, 1.6vw, 19px)', color: 'var(--text-secondary)' }}>{t.patient_name}</td>
@@ -800,16 +941,19 @@ export function DoctorDeskView() {
             </div>
           </div>
         </div>
-
-        <DoctorReceiptScannerPanel
-          doctor={doctor}
-          currentPatient={currentPatient}
-          waitingQueue={boardData.waiting_queue || []}
-          onTicketUpdated={() => {
-            fetchQueueBoard().then(setBoardData).catch(() => {});
-          }}
-        />
       </main>
+
+      <DoctorReceiptScannerPanel
+        isOpen={qrScannerOpen}
+        disabled={!isPresent}
+        onClose={() => setQrScannerOpen(false)}
+        doctor={doctor}
+        currentPatient={currentPatient}
+        waitingQueue={doctorWaitingQueue}
+        onTicketUpdated={() => {
+          loadBoard(doctor.id);
+        }}
+      />
 
       {previewDoc && (
         <div
@@ -940,6 +1084,17 @@ export function DoctorDeskView() {
           </div>
         </div>
       )}
+
+      <DoctorProfileModal
+        isOpen={profileOpen && isPresent}
+        onClose={() => setProfileOpen(false)}
+        doctor={doctor}
+        isPresent={isPresent}
+        waitingCount={doctorWaitingQueue.length}
+        nowCallingToken={currentPatient?.token_number || null}
+        supabaseConnected={Boolean(syncStatus.supabase_connected)}
+        offlineBackupsCount={Number(syncStatus.offline_backups_count || 0)}
+      />
     </>
   );
 }

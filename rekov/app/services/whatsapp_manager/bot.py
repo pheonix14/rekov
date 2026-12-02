@@ -207,7 +207,11 @@ def reset_whatsapp_bot_session(phone_or_chat_id: str, lang: str = "en", requeste
     chat_key = _extract_wa_digits(phone_or_chat_id) or re.sub(r"[^a-zA-Z0-9_-]", "", str(phone_or_chat_id or "guest"))
     sid, reg_id = _resolve_active_wa_session(chat_key, force_new=True, requested_code=requested_code)
     res = start_guided_greeting(session_id=sid, lang=lang, reset=True)
-    base_reply = format_reply_for_whatsapp(res.get("reply", ""))
+    base_reply = format_reply_for_whatsapp(
+        res.get("reply", ""),
+        quick_replies=res.get("quick_replies") if isinstance(res.get("quick_replies"), list) else None,
+        intake_stage=str(res.get("intake_stage") or "MAIN_MENU"),
+    )
     greeting = f"Chat Reg ID: *{reg_id}*\n\n{base_reply}" if base_reply else f"Chat Reg ID: *{reg_id}*\nWelcome to MediVERSE Hospital!"
     return {
         **res,

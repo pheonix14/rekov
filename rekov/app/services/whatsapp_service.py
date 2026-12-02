@@ -19,6 +19,13 @@ from typing import Any, Optional
 
 _WASENDER_SEND_LOCK = threading.Lock()
 _WASENDER_LAST_SEND_AT = 0.0
+_WASENDER_QUOTA_LOCK = threading.Lock()
+_WASENDER_QUOTA_STATE: dict[str, Any] = {
+    "blocked_until": 0.0,
+    "retry_after": 0,
+    "message": "",
+    "updated_at": 0.0,
+}
 _DISPATCH_DEDUPE_LOCK = threading.Lock()
 _RECENT_TICKET_DISPATCH: dict[str, float] = {}
 _WA_BOT_INFO_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
@@ -356,6 +363,53 @@ def _extract_wasender_retry_after(resp: requests.Response, body: Any) -> float:
     return 5.2
 
 
+def _is_wasender_daily_cap_429(retry_after: float, body: Any) -> bool:
+    msg = str(body.get("message") or "").lower() if isinstance(body, dict) else ""
+    return retry_after > 30.0 or ("daily" in msg) or ("trial cap" in msg)
+
+
+def _record_wasender_send_outcome(status_code: int, body: Any) -> None:
+    now = time.time()
+    with _WASENDER_QUOTA_LOCK:
+        if 200 <= status_code < 300:
+            _WASENDER_QUOTA_STATE.update({
+                "blocked_until": 0.0,
+                "retry_after": 0,
+                "message": "",
+                "updated_at": now,
+            })
+        elif status_code == 429:
+            raw_ra = body.get("retry_after") if isinstance(body, dict) else None
+            try:
+                ra_sec = max(0, int(float(raw_ra))) if raw_ra is not None else 0
+            except (TypeError, ValueError):
+                ra_sec = 0
+            msg = str(body.get("message") or "Rate limit reached (HTTP 429)").strip() if isinstance(body, dict) else "Rate limit reached (HTTP 429)"
+            if _is_wasender_daily_cap_429(float(ra_sec), body):
+                _WASENDER_QUOTA_STATE.update({
+                    "blocked_until": now + max(ra_sec, 60),
+                    "retry_after": ra_sec,
+                    "message": msg,
+                    "updated_at": now,
+                })
+
+
+def _format_wasender_error(status_code: int, body: Any) -> str:
+    detail_msg = str(body.get("message") or "").strip() if isinstance(body, dict) else ""
+    raw_ra = body.get("retry_after") if isinstance(body, dict) else None
+    if status_code == 429:
+        if detail_msg:
+            suffix = ""
+            if raw_ra is not None:
+                try:
+                    suffix = f" (retry_after={int(float(raw_ra))}s)"
+                except (TypeError, ValueError):
+                    pass
+            return f"WaSenderAPI HTTP 429: {detail_msg}{suffix}"
+        return "WaSenderAPI rate limit (HTTP 429). Wait ~5s and tap Retry."
+    return f"WaSenderAPI HTTP {status_code}: {detail_msg}" if detail_msg else f"WaSenderAPI HTTP {status_code}"
+
+
 def _wasenderapi_post_send_message(
     url: str,
     headers: dict[str, str],
@@ -372,13 +426,17 @@ def _wasenderapi_post_send_message(
         resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
         _WASENDER_LAST_SEND_AT = time.monotonic()
         body = resp.json() if "application/json" in resp.headers.get("content-type", "") else resp.text[:300]
+        _record_wasender_send_outcome(resp.status_code, body)
         if resp.status_code == 429 and retry_on_429:
-            wait_sec = min(_extract_wasender_retry_after(resp, body) + 0.4, 6.2)
-            print(f"[WHATSAPP] WASENDER 429 rate-limit; waiting {wait_sec:.1f}s before retry...")
-            time.sleep(wait_sec)
-            resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
-            _WASENDER_LAST_SEND_AT = time.monotonic()
-            body = resp.json() if "application/json" in resp.headers.get("content-type", "") else resp.text[:300]
+            retry_after = _extract_wasender_retry_after(resp, body)
+            if not _is_wasender_daily_cap_429(retry_after, body):
+                wait_sec = min(retry_after + 0.4, 6.2)
+                print(f"[WHATSAPP] WASENDER 429 rate-limit; waiting {wait_sec:.1f}s before retry...")
+                time.sleep(wait_sec)
+                resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+                _WASENDER_LAST_SEND_AT = time.monotonic()
+                body = resp.json() if "application/json" in resp.headers.get("content-type", "") else resp.text[:300]
+                _record_wasender_send_outcome(resp.status_code, body)
         return resp, body
 
 
@@ -400,9 +458,7 @@ def _send_wasenderapi_dm(digits: str, text: str, wp: dict[str, Any], timeout: fl
         if resp.ok:
             print(f"[WHATSAPP] WASENDER SENT {to_e164} -> HTTP {resp.status_code}")
             return {"ok": True, "provider": "wasenderapi", "status_code": resp.status_code, "chat_id": to_e164, "response": body}
-        err_msg = f"WaSenderAPI HTTP {resp.status_code}"
-        if resp.status_code == 429:
-            err_msg = "WaSenderAPI rate limit (HTTP 429). Wait ~5s and tap Retry."
+        err_msg = _format_wasender_error(resp.status_code, body)
         print(f"[WHATSAPP] WASENDER FAIL {to_e164} -> {err_msg}")
         return {"ok": False, "provider": "wasenderapi", "status_code": resp.status_code, "chat_id": to_e164, "error": err_msg, "response": body}
     except requests.RequestException as exc:
@@ -460,9 +516,7 @@ def _send_wasenderapi_file(
         if send_resp.ok:
             print(f"[WHATSAPP] WASENDER FILE SENT {to_e164} -> {resolved_name}")
             return {"ok": True, "provider": "wasenderapi", "status_code": send_resp.status_code, "chat_id": to_e164, "filename": resolved_name, "response": send_body}
-        err_msg = f"WaSenderAPI HTTP {send_resp.status_code}"
-        if send_resp.status_code == 429:
-            err_msg = "WaSenderAPI rate limit (HTTP 429). Wait ~5s and tap Retry."
+        err_msg = _format_wasender_error(send_resp.status_code, send_body)
         return {"ok": False, "provider": "wasenderapi", "status_code": send_resp.status_code, "chat_id": to_e164, "filename": resolved_name, "error": err_msg, "response": send_body}
     except Exception as exc:
         return {"ok": False, "provider": "wasenderapi", "chat_id": to_e164, "filename": resolved_name, "error": str(exc)}
@@ -663,17 +717,43 @@ def _extract_wasender_media_node(ev_data: dict[str, Any]) -> tuple[dict[str, Any
     return {}, ""
 
 
+_WASENDER_IGNORED_EVENTS = {
+    "message.sent",
+    "messages.update",
+    "messages.delete",
+    "messages.reaction",
+    "session.status",
+    "connection.update",
+    "qr.updated",
+}
+_WASENDER_INCOMING_EVENTS = {
+    "message.received",
+    "message.upsert",
+    "messages.received",
+    "messages-personal.received",
+    "messages.upsert",
+    "messages.any",
+}
+
+
+def is_wasenderapi_incoming_event(event_name: Any) -> bool:
+    """Return True when a WaSenderAPI webhook event represents an inbound chat message."""
+    ev = str(event_name or "").strip().lower()
+    if not ev or ev in _WASENDER_IGNORED_EVENTS:
+        return False
+    return ev in _WASENDER_INCOMING_EVENTS or ev.startswith("messages")
+
+
 def extract_wasenderapi_webhook_items(payload: Any) -> list[dict[str, Any]]:
     """
-    Normalize incoming WaSenderAPI webhook events (`messages.received`, `messages.upsert`,
-    `messages-personal.received`) into a list of actionable DM event dicts.
+    Normalize incoming WaSenderAPI webhook events (`message.received`, `messages.received`,
+    `messages.upsert`, `messages-personal.received`) into a list of actionable DM event dicts.
 
     Supports nested `data.messages` (dict or list, with `messageBody`) as well as flat `data`.
     """
     if not isinstance(payload, dict):
         return []
-    event_name = str(payload.get("event") or "").strip().lower()
-    if not event_name.startswith("messages"):
+    if not is_wasenderapi_incoming_event(payload.get("event")):
         return []
 
     ev_data = payload.get("data")
@@ -686,7 +766,12 @@ def extract_wasenderapi_webhook_items(payload: Any) -> list[dict[str, Any]]:
         raw_nodes.extend(item for item in messages_node if isinstance(item, dict))
     elif isinstance(messages_node, dict):
         raw_nodes.append(messages_node)
-    elif isinstance(ev_data.get("key"), dict) or isinstance(ev_data.get("message"), dict):
+    elif (
+        isinstance(ev_data.get("key"), dict)
+        or isinstance(ev_data.get("message"), dict)
+        or ev_data.get("messageBody")
+        or ev_data.get("from")
+    ):
         raw_nodes.append(ev_data)
 
     parsed: list[dict[str, Any]] = []
@@ -695,13 +780,19 @@ def extract_wasenderapi_webhook_items(payload: Any) -> list[dict[str, Any]]:
         if key.get("fromMe"):
             continue
 
-        raw_sender = str(
-            key.get("cleanedSenderPn")
-            or key.get("senderPn")
-            or key.get("participantPn")
-            or key.get("remoteJid")
-            or ""
-        ).strip()
+        sender_candidates = [
+            key.get("cleanedSenderPn"),
+            key.get("senderPn"),
+            key.get("remoteJidAlt"),
+            key.get("participantPn"),
+            node.get("sender"),
+            node.get("from"),
+            ev_data.get("from"),
+            key.get("remoteJid"),
+        ]
+        cleaned_cands = [str(c or "").strip() for c in sender_candidates if str(c or "").strip()]
+        non_lid = [c for c in cleaned_cands if not c.endswith("@lid")]
+        raw_sender = non_lid[0] if non_lid else (cleaned_cands[0] if cleaned_cands else "")
         if not raw_sender or raw_sender == "status@broadcast" or raw_sender.endswith("@g.us"):
             continue
 
@@ -711,10 +802,18 @@ def extract_wasenderapi_webhook_items(payload: Any) -> list[dict[str, Any]]:
             or ((msg_obj.get("documentWithCaptionMessage") or {}).get("message") or {}).get("documentMessage")
             or msg_obj.get("imageMessage")
         )
+        btn_reply_txt = (
+            (msg_obj.get("buttonsResponseMessage") or {}).get("selectedDisplayText")
+            or (msg_obj.get("templateButtonReplyMessage") or {}).get("selectedDisplayText")
+            or (msg_obj.get("listResponseMessage") or {}).get("title")
+        )
         body = str(
             node.get("messageBody")
+            or node.get("body")
+            or node.get("content")
             or msg_obj.get("conversation")
             or (msg_obj.get("extendedTextMessage") or {}).get("text")
+            or btn_reply_txt
             or (msg_obj.get("imageMessage") or {}).get("caption")
             or (msg_obj.get("documentMessage") or {}).get("caption")
             or (((msg_obj.get("documentWithCaptionMessage") or {}).get("message") or {}).get("documentMessage") or {}).get("caption")
@@ -850,6 +949,104 @@ def download_whatsapp_media(
     return None, "whatsapp_file.pdf", "application/pdf"
 
 
+def _get_recent_wasender_quota_block() -> Optional[dict[str, Any]]:
+    now = time.time()
+    with _WASENDER_QUOTA_LOCK:
+        if _WASENDER_QUOTA_STATE.get("message") and float(_WASENDER_QUOTA_STATE.get("blocked_until") or 0.0) > now:
+            rem = max(1, int(float(_WASENDER_QUOTA_STATE["blocked_until"]) - now))
+            return {
+                "outbound_blocked": True,
+                "outbound_status_code": 429,
+                "outbound_error": _WASENDER_QUOTA_STATE["message"],
+                "retry_after": rem,
+            }
+
+    # Check live outbox log only when not running with a custom isolated DATA_DIR
+    env_data_dir = os.getenv("DATA_DIR", "").strip()
+    log_candidates = (
+        [Path(env_data_dir) / "whatsapp_manager" / "dispatches.jsonl"]
+        if env_data_dir
+        else [
+            _ROOT_DIR / "data" / "whatsapp_manager" / "dispatches.jsonl",
+            _BACKEND_DIR / "data" / "whatsapp_manager" / "dispatches.jsonl",
+        ]
+    )
+    for log_path in log_candidates:
+        if not log_path.is_file():
+            continue
+        try:
+            lines = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-25:]
+        except Exception:
+            continue
+        for raw_line in reversed(lines):
+            raw_line = raw_line.strip()
+            if not raw_line:
+                continue
+            try:
+                entry = json.loads(raw_line)
+            except Exception:
+                continue
+            dr = entry.get("delivery_result")
+            if not isinstance(dr, dict) or dr.get("provider") != "wasenderapi":
+                continue
+            if dr.get("ok"):
+                return None
+            if dr.get("status_code") == 429 and isinstance(dr.get("response"), dict):
+                resp_obj = dr["response"]
+                msg = str(resp_obj.get("message") or "").strip()
+                raw_ra = resp_obj.get("retry_after")
+                try:
+                    ra_sec = int(float(raw_ra)) if raw_ra is not None else 0
+                except (TypeError, ValueError):
+                    ra_sec = 0
+                if ra_sec > 30 or "daily" in msg.lower() or "trial cap" in msg.lower():
+                    attempt_str = str(entry.get("last_attempt_at") or entry.get("timestamp") or "").strip()
+                    rem = ra_sec
+                    if attempt_str and ra_sec > 0:
+                        try:
+                            attempt_dt = time.mktime(time.strptime(attempt_str, "%Y-%m-%d %H:%M:%S"))
+                            rem = int((attempt_dt + ra_sec) - now)
+                        except Exception:
+                            rem = ra_sec
+                    if rem > 0:
+                        return {
+                            "outbound_blocked": True,
+                            "outbound_status_code": 429,
+                            "outbound_error": msg or "WaSenderAPI daily trial cap reached (HTTP 429).",
+                            "retry_after": rem,
+                        }
+            break
+    return None
+
+
+def _get_active_tunnel_url(wp: Optional[dict[str, Any]] = None) -> str:
+    """Return active public HTTPS tunnel URL if configured or exposed locally by cloudflared."""
+    wp_data = wp if wp is not None else load_wp_config()
+    ws = wp_data.get("wasenderapi", {}) if isinstance(wp_data.get("wasenderapi"), dict) else {}
+    explicit = str(
+        os.getenv("WHATSAPP_PUBLIC_URL")
+        or ws.get("public_url")
+        or wp_data.get("public_url")
+        or ""
+    ).strip().rstrip("/")
+    if explicit.startswith("https://"):
+        return explicit
+    # Skip live localhost metrics probe when running inside isolated unit tests
+    if os.getenv("DATA_DIR") or os.getenv("WP_CONFIG_FILE"):
+        return ""
+    try:
+        import urllib.request as _urlreq
+
+        with _urlreq.urlopen("http://127.0.0.1:20241/quicktunnel", timeout=0.25) as r:
+            qt = json.loads(r.read().decode("utf-8"))
+            host = str(qt.get("hostname") or "").strip()
+            if host:
+                return f"https://{host}".rstrip("/")
+    except Exception:
+        pass
+    return ""
+
+
 def check_waha_health(timeout: float = 2.5) -> dict[str, Any]:
     """Query active WhatsApp gateway (`wasenderapi` or `waha`) to inspect connectivity and session status."""
     wp = load_wp_config()
@@ -873,11 +1070,29 @@ def check_waha_health(timeout: float = 2.5) -> dict[str, Any]:
             resp = requests.get(
                 f"{ws['base_url']}/api/status",
                 headers={"Authorization": f"Bearer {ws['api_key']}"},
-                timeout=max(timeout, 6.0),
+                timeout=max(timeout, 4.0),
             )
             data = resp.json() if "application/json" in resp.headers.get("content-type", "") else {}
             raw_st = str(data.get("status") or ("connected" if resp.ok else "error")).lower()
             mapped_st = "WORKING" if raw_st == "connected" else raw_st.upper()
+            q_block = _get_recent_wasender_quota_block()
+            tunnel_base = _get_active_tunnel_url(wp)
+            webhook_url = f"{tunnel_base}/api/v1/bot/whatsapp/webhook" if tunnel_base else ""
+            webhook_note = (
+                f"Public HTTPS tunnel active — set WaSenderAPI Webhook URL to {webhook_url}."
+                if webhook_url
+                else "Inbound DMs require a public HTTPS webhook URL pointing to /api/v1/bot/whatsapp/webhook (run start-whatsapp-tunnel.ps1 or setup-waha.ps1)."
+            )
+            if not resp.ok:
+                detail = f"WaSenderAPI returned HTTP {resp.status_code}"
+            elif q_block:
+                hrs = q_block["retry_after"] / 3600.0
+                detail = (
+                    f"Connected to WaSenderAPI ({raw_st}), BUT outbound replies are blocked by HTTP 429: "
+                    f"{q_block['outbound_error']} (~{hrs:.1f}h remaining). {webhook_note}"
+                )
+            else:
+                detail = f"Connected to WaSenderAPI ({raw_st}). {webhook_note}"
             return {
                 "enabled": True,
                 "provider": "wasenderapi",
@@ -887,8 +1102,17 @@ def check_waha_health(timeout: float = 2.5) -> dict[str, Any]:
                 "session": raw_st,
                 "api_key_configured": True,
                 "api_key_preview": masked_ws,
+                "inbound_mode": "webhook_push",
+                "webhook_path": "/api/v1/bot/whatsapp/webhook",
+                "public_tunnel_url": tunnel_base,
+                "webhook_url": webhook_url,
+                "webhook_secret_configured": bool(ws["webhook_secret"]),
+                "outbound_blocked": bool(q_block),
+                "outbound_status_code": q_block["outbound_status_code"] if q_block else None,
+                "outbound_error": q_block["outbound_error"] if q_block else "",
+                "retry_after": q_block["retry_after"] if q_block else 0,
                 "sessions": [{"name": "default", "status": mapped_st, "engine": "wasenderapi"}],
-                "detail": f"Connected to WaSenderAPI ({raw_st})" if resp.ok else f"WaSenderAPI returned HTTP {resp.status_code}",
+                "detail": detail,
             }
         except Exception as exc:
             return {

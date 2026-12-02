@@ -653,6 +653,154 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
                 cache_file.parent.mkdir(parents=True, exist_ok=True)
                 cache_file.write_text(old_cache_text, encoding="utf-8")
 
+    @patch("app.services.whatsapp_service.requests.post")
+    @patch("app.services.whatsapp_service.requests.get")
+    def test_wasenderapi_daily_cap_429_no_double_retry_and_status(self, mock_get, mock_post):
+        import json as _json
+
+        status_resp = MagicMock()
+        status_resp.ok = True
+        status_resp.status_code = 200
+        status_resp.headers = {"content-type": "application/json"}
+        status_resp.json.return_value = {"status": "connected"}
+        mock_get.return_value = status_resp
+
+        cap_resp = MagicMock()
+        cap_resp.ok = False
+        cap_resp.status_code = 429
+        cap_resp.headers = {"content-type": "application/json"}
+        cap_resp.json.return_value = {
+            "message": "You have reached your daily trial cap of 50 messages.",
+            "retry_after": 74000,
+        }
+        mock_post.return_value = cap_resp
+
+        wp_file = Path(os.environ["WP_CONFIG_FILE"])
+        try:
+            whatsapp_service._record_wasender_send_outcome(200, {})
+            wp_file.write_text(
+                _json.dumps({
+                    "provider": "wasenderapi",
+                    "default_country_code": "91",
+                    "wasenderapi": {
+                        "enabled": True,
+                        "base_url": "https://www.wasenderapi.com",
+                        "api_key": "ws-test-token-1234",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            res = whatsapp_service.send_whatsapp_dm("9476495496", "Hello")
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["status_code"], 429)
+            self.assertIn("daily trial cap of 50 messages", res["error"])
+            # Must NOT burn a second retry when retry_after > 30s daily cap
+            mock_post.assert_called_once()
+
+            st = self.client.get("/api/v1/bot/whatsapp/status")
+            self.assertEqual(st.status_code, 200)
+            st_body = st.json()
+            self.assertTrue(st_body["outbound_blocked"])
+            self.assertIn("daily trial cap", st_body["outbound_error"])
+            self.assertGreater(st_body["retry_after"], 1000)
+
+            # Successful 200 clears outbound_blocked state
+            ok_resp = MagicMock()
+            ok_resp.ok = True
+            ok_resp.status_code = 200
+            ok_resp.headers = {"content-type": "application/json"}
+            ok_resp.json.return_value = {"success": True, "data": {"msgId": 500}}
+            mock_post.return_value = ok_resp
+            res2 = whatsapp_service.send_whatsapp_dm("9476495496", "Recovered")
+            self.assertTrue(res2["ok"])
+            st2 = self.client.get("/api/v1/bot/whatsapp/status").json()
+            self.assertFalse(st2["outbound_blocked"])
+        finally:
+            whatsapp_service._record_wasender_send_outcome(200, {})
+            if wp_file.exists():
+                wp_file.unlink()
+
+    @patch("app.services.whatsapp_service.requests.post")
+    def test_wasenderapi_singular_events_remote_jid_alt_and_simulate(self, mock_post):
+        import json as _json
+
+        mock_post.side_effect = _mock_waha_ok
+        wp_file = Path(os.environ["WP_CONFIG_FILE"])
+        try:
+            wp_file.write_text(
+                _json.dumps({
+                    "provider": "wasenderapi",
+                    "default_country_code": "91",
+                    "wasenderapi": {
+                        "enabled": True,
+                        "base_url": "https://www.wasenderapi.com",
+                        "api_key": "ws-test-token-1234",
+                        "webhook_secret": "ws-hook-secret",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            # Singular `message.received` event + `@lid` with `remoteJidAlt` phone
+            wh_sing = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                headers={"X-Webhook-Signature": "ws-hook-secret"},
+                json={
+                    "event": "message.received",
+                    "data": {
+                        "messages": {
+                            "key": {
+                                "remoteJid": "29468374630423@lid",
+                                "remoteJidAlt": "919476495496@s.whatsapp.net",
+                                "fromMe": False,
+                                "id": "msg-sing-1",
+                            },
+                            "messageBody": "hi REG-WA-SING01",
+                        }
+                    },
+                },
+            )
+            self.assertEqual(wh_sing.status_code, 200)
+            self.assertEqual(wh_sing.json()["status"], "queued")
+            self.assertEqual(wh_sing.json()["chat_id"], "919476495496@s.whatsapp.net")
+
+            # Echo/status events must be ignored
+            wh_sent = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                headers={"X-Webhook-Signature": "ws-hook-secret"},
+                json={"event": "message.sent", "data": {"id": "out1"}},
+            )
+            self.assertEqual(wh_sent.status_code, 200)
+            self.assertEqual(wh_sent.json()["status"], "ignored")
+
+            # `/simulate` must complete full flow locally without external HTTP sends or "Is that correct?"
+            mock_post.reset_mock()
+            sim_phone = "919476495488"
+            turns = [
+                ("hi REG-WA-SIM01", "MAIN_MENU"),
+                ("1", "ASK_NAME"),
+                ("Rohan Sharma", "ASK_AGE"),
+                ("23", "WA_PHONE_CHOICE"),
+                ("Keep 9476495488", "ASK_GENDER"),
+                ("1", "CHOOSE_DOCTOR"),
+                ("1", "ASK_UPLOAD_DOCS"),
+                ("Skip Documents", "REVIEW_DETAILS"),
+                ("Edit Details", "CHANGE_FIELD_PICK"),
+                ("Back to Summary", "REVIEW_DETAILS"),
+            ]
+            for txt, expected_stage in turns:
+                r = self.client.post(
+                    "/api/v1/bot/whatsapp/simulate",
+                    json={"phone_number": sim_phone, "message": txt},
+                )
+                self.assertEqual(r.status_code, 200)
+                body = r.json()
+                self.assertEqual(body["intake_stage"], expected_stage, msg=f"Turn {txt!r} returned {body}")
+                self.assertNotIn("Is that correct?", body["reply"])
+            mock_post.assert_not_called()
+        finally:
+            if wp_file.exists():
+                wp_file.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

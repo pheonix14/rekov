@@ -1,55 +1,29 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import type { Doctor, QueueTicket } from '@/types';
+import type { Doctor } from '@/types';
 
 export interface DoctorStarMenuProps {
   doctor: Doctor;
-  isPresent: boolean;
-  waitingCount: number;
-  currentPatient: QueueTicket | null;
-  supabaseConnected: boolean;
   isSyncing: boolean;
-  loadingAction: boolean;
-  onCallNext: () => void | Promise<void>;
-  onMarkPresent: (ticketId: string) => void | Promise<void>;
-  onMarkCompleted: (ticketId: string) => void | Promise<void>;
-  onSendWhatsAppAlert: (ticketId: string) => void | Promise<void>;
-  onTogglePresence: () => void | Promise<void>;
+  disabled?: boolean;
+  onOpenProfile: () => void;
+  onOpenHistory: () => void;
   onManualSync: () => void | Promise<void>;
-  onRefreshBoard: () => void | Promise<void>;
-  onJumpToQrScanner: () => void;
-  onSignOut: () => void;
+  onOpenQrScanner: () => void;
 }
-
-const QUICK_RX_SNIPPETS = [
-  'Tab Paracetamol 650mg SOS + Hydration',
-  'Warm saline gargles TID x 5 days',
-  'CBC + CRP review in 3 days if fever persists',
-];
 
 export function DoctorStarMenu({
   doctor,
-  isPresent,
-  waitingCount,
-  currentPatient,
-  supabaseConnected,
   isSyncing,
-  loadingAction,
-  onCallNext,
-  onMarkPresent,
-  onMarkCompleted,
-  onSendWhatsAppAlert,
-  onTogglePresence,
+  disabled = false,
+  onOpenProfile,
+  onOpenHistory,
   onManualSync,
-  onRefreshBoard,
-  onJumpToQrScanner,
-  onSignOut,
+  onOpenQrScanner,
 }: DoctorStarMenuProps) {
   const [authorizedDoctor, setAuthorizedDoctor] = useState(false);
   const [open, setOpen] = useState(false);
-  const [notes, setNotes] = useState('');
-  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Strict Doctor-Only visibility guard
@@ -57,17 +31,13 @@ export function DoctorStarMenu({
     if (typeof window === 'undefined') return;
     const role = localStorage.getItem('user_role');
     const uid = localStorage.getItem('user_id');
-    const isDoc = role === 'DOCTOR' && Boolean(uid) && Boolean(doctor?.id);
-    setAuthorizedDoctor(isDoc);
-    if (isDoc && doctor?.id) {
-      try {
-        const saved = localStorage.getItem(`mediverse_dd_star_notes_${doctor.id}`) || '';
-        setNotes(saved);
-      } catch {
-        // ignore storage errors
-      }
-    }
+    setAuthorizedDoctor(role === 'DOCTOR' && Boolean(uid) && Boolean(doctor?.id));
   }, [doctor?.id]);
+
+  // Close menu when desk is disabled (doctor marked Absent)
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
 
   // Close menu on outside click or Escape key
   useEffect(() => {
@@ -92,45 +62,20 @@ export function DoctorStarMenu({
     return null;
   }
 
-  const handleNotesChange = (val: string) => {
-    setNotes(val);
-    try {
-      if (doctor?.id) {
-        localStorage.setItem(`mediverse_dd_star_notes_${doctor.id}`, val);
-      }
-    } catch {
-      // ignore storage quota errors
-    }
-  };
-
-  const handleCopySnippet = async (text: string, idx: number) => {
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      }
-    } catch {
-      // fallback to appending to doctor private scratchpad
-    }
-    const nextNotes = notes ? `${notes}\n${text}` : text;
-    handleNotesChange(nextNotes);
-    setCopiedIdx(idx);
-    setTimeout(() => setCopiedIdx(null), 1500);
-  };
-
-  const actionBtnStyle: React.CSSProperties = {
+  const itemBtnStyle: React.CSSProperties = {
     width: '100%',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
-    padding: '8px 10px',
-    borderRadius: 8,
+    gap: 10,
+    padding: '10px 12px',
+    borderRadius: 9,
     background: 'rgba(255,255,255,0.04)',
     border: '1px solid rgba(255,255,255,0.1)',
     color: '#f2f2f7',
     fontFamily: "'Space Grotesk'",
-    fontSize: 12,
-    fontWeight: 600,
+    fontSize: 13,
+    fontWeight: 700,
     cursor: 'pointer',
     textAlign: 'left',
   };
@@ -153,8 +98,12 @@ export function DoctorStarMenu({
         data-testid="doctor-star-menu-btn"
         aria-label="Doctor Star Menu"
         aria-expanded={open}
-        title="Doctor-Only Star Menu"
-        onClick={() => setOpen((v) => !v)}
+        aria-disabled={disabled}
+        disabled={disabled}
+        title={disabled ? 'Desk locked while marked ABSENT' : 'Star Menu'}
+        onClick={() => {
+          if (!disabled) setOpen((v) => !v);
+        }}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -168,7 +117,7 @@ export function DoctorStarMenu({
           fontSize: 11,
           fontWeight: 800,
           letterSpacing: '.06em',
-          cursor: 'pointer',
+          cursor: disabled ? 'not-allowed' : 'pointer',
           boxShadow: open ? '0 0 18px rgba(255, 214, 10, 0.25)' : '0 4px 14px rgba(0,0,0,0.35)',
           transition: 'all 0.2s',
         }}
@@ -188,273 +137,80 @@ export function DoctorStarMenu({
         <span>STAR MENU</span>
       </button>
 
-      {/* Doctor-Only Popover Drawer */}
-      {open && (
+      {/* Doctor Star Menu Popover — Profile, History, Sync Cloud & QR */}
+      {open && !disabled && (
         <div
           data-testid="doctor-star-menu-panel"
           style={{
             position: 'absolute',
             top: 42,
             left: 0,
-            width: 318,
-            maxHeight: '68vh',
-            overflowY: 'auto',
+            width: 224,
             background: '#121218',
             border: '1px solid rgba(255, 214, 10, 0.4)',
-            borderRadius: 14,
-            padding: 14,
+            borderRadius: 12,
+            padding: 8,
             boxShadow: '0 18px 46px rgba(0, 0, 0, 0.78)',
             display: 'flex',
             flexDirection: 'column',
-            gap: 12,
+            gap: 6,
           }}
         >
-          {/* Header */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingBottom: 10, borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontFamily: "'Bebas Neue'", fontSize: 18, letterSpacing: '.06em', color: '#ffd60a' }}>
-                  DOCTOR STAR MENU
-                </span>
-                <span
-                  style={{
-                    fontFamily: "'Space Grotesk'",
-                    fontSize: 9.5,
-                    fontWeight: 800,
-                    padding: '2px 6px',
-                    borderRadius: 999,
-                    background: 'rgba(217, 22, 54, 0.2)',
-                    border: '1px solid rgba(217, 22, 54, 0.5)',
-                    color: '#ff7a92',
-                    letterSpacing: '.06em',
-                  }}
-                >
-                  DOCTOR ONLY
-                </span>
-              </div>
-              <div style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: '#999', marginTop: 2 }}>
-                {doctor.name} {doctor.room_number ? `| ${doctor.room_number}` : ''}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              aria-label="Close Star Menu"
-              style={{
-                background: 'rgba(255,255,255,0.06)',
-                border: '1px solid rgba(255,255,255,0.12)',
-                borderRadius: 6,
-                color: '#bbb',
-                fontFamily: "'Space Grotesk'",
-                fontSize: 11,
-                fontWeight: 700,
-                padding: '3px 8px',
-                cursor: 'pointer',
-              }}
-            >
-              ESC
-            </button>
-          </div>
-
-          {/* Live Status Summary Pills */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
-            <div style={{ padding: '6px 8px', borderRadius: 8, background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)' }}>
-              <div style={{ fontFamily: "'Space Grotesk'", fontSize: 9.5, color: '#888', textTransform: 'uppercase' }}>Queue</div>
-              <div style={{ fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, color: '#fff' }}>{waitingCount} waiting</div>
-            </div>
-            <div style={{ padding: '6px 8px', borderRadius: 8, background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)' }}>
-              <div style={{ fontFamily: "'Space Grotesk'", fontSize: 9.5, color: '#888', textTransform: 'uppercase' }}>Duty</div>
-              <div style={{ fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, color: isPresent ? '#34c759' : '#ff453a' }}>
-                {isPresent ? 'PRESENT' : 'ABSENT'}
-              </div>
-            </div>
-            <div style={{ padding: '6px 8px', borderRadius: 8, background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)' }}>
-              <div style={{ fontFamily: "'Space Grotesk'", fontSize: 9.5, color: '#888', textTransform: 'uppercase' }}>Cloud DB</div>
-              <div style={{ fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, color: supabaseConnected ? '#34c759' : '#ff9f0a' }}>
-                {supabaseConnected ? 'ONLINE' : 'LOCAL'}
-              </div>
-            </div>
-          </div>
-
-          {/* Quick Clinical Controls */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontFamily: "'Space Grotesk'", fontSize: 10, fontWeight: 700, color: '#888', letterSpacing: '.08em', textTransform: 'uppercase' }}>
-              Quick Desk Controls
-            </div>
-
-            <button
-              type="button"
-              disabled={loadingAction || waitingCount === 0}
-              onClick={() => {
-                void onCallNext();
-                setOpen(false);
-              }}
-              style={{
-                ...actionBtnStyle,
-                background: 'rgba(217, 22, 54, 0.16)',
-                borderColor: 'rgba(217, 22, 54, 0.5)',
-                color: '#fff',
-                opacity: loadingAction || waitingCount === 0 ? 0.45 : 1,
-              }}
-            >
-              <span>Call Next Patient</span>
-              <span style={{ fontSize: 10, color: '#ff8da1' }}>{waitingCount} waiting</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onJumpToQrScanner();
-                setOpen(false);
-              }}
-              style={{
-                ...actionBtnStyle,
-                background: 'rgba(52, 199, 89, 0.12)',
-                borderColor: 'rgba(52, 199, 89, 0.4)',
-                color: '#7ef09b',
-              }}
-            >
-              <span>Scan Patient Receipt QR &amp; Upgrade</span>
-              <span style={{ fontSize: 10 }}>OPEN</span>
-            </button>
-
-            {currentPatient && (
-              <>
-                <button
-                  type="button"
-                  disabled={loadingAction}
-                  onClick={() => {
-                    void onMarkPresent(currentPatient.ticket_id);
-                    setOpen(false);
-                  }}
-                  style={actionBtnStyle}
-                >
-                  <span>Mark {currentPatient.token_number} In Consultation</span>
-                  <span style={{ fontSize: 10, color: '#34c759' }}>START</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={loadingAction}
-                  onClick={() => {
-                    void onMarkCompleted(currentPatient.ticket_id);
-                    setOpen(false);
-                  }}
-                  style={actionBtnStyle}
-                >
-                  <span>Complete {currentPatient.token_number}</span>
-                  <span style={{ fontSize: 10, color: '#ff8da1' }}>DONE</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void onSendWhatsAppAlert(currentPatient.ticket_id);
-                    setOpen(false);
-                  }}
-                  style={actionBtnStyle}
-                >
-                  <span>Send 5-Min WhatsApp Alert</span>
-                  <span style={{ fontSize: 10, color: '#7cc4ff' }}>NOTIFY</span>
-                </button>
-              </>
-            )}
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-              <button
-                type="button"
-                onClick={() => {
-                  void onTogglePresence();
-                }}
-                style={actionBtnStyle}
-              >
-                <span>{isPresent ? 'Set Absent' : 'Set Present'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={isSyncing}
-                onClick={() => {
-                  void onManualSync();
-                }}
-                style={actionBtnStyle}
-              >
-                <span>{isSyncing ? 'Syncing...' : 'Sync Cloud'}</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                void onRefreshBoard();
-                setOpen(false);
-              }}
-              style={actionBtnStyle}
-            >
-              <span>Refresh Queue Board</span>
-              <span style={{ fontSize: 10, color: '#999' }}>LIVE</span>
-            </button>
-          </div>
-
-          {/* Doctor Private Notes & Quick Rx Templates */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-            <div style={{ fontFamily: "'Space Grotesk'", fontSize: 10, fontWeight: 700, color: '#888', letterSpacing: '.08em', textTransform: 'uppercase' }}>
-              Quick Rx Presets (Tap to Copy &amp; Save)
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {QUICK_RX_SNIPPETS.map((txt, idx) => (
-                <button
-                  key={txt}
-                  type="button"
-                  onClick={() => void handleCopySnippet(txt, idx)}
-                  style={{
-                    padding: '6px 8px',
-                    borderRadius: 7,
-                    background: 'rgba(255,255,255,0.03)',
-                    border: '1px solid rgba(255,255,255,0.08)',
-                    color: copiedIdx === idx ? '#34c759' : '#ccc',
-                    fontFamily: "'Space Grotesk'",
-                    fontSize: 11,
-                    textAlign: 'left',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {copiedIdx === idx ? `Copied: ${txt}` : txt}
-                </button>
-              ))}
-            </div>
-            <textarea
-              aria-label="Doctor Private Notes"
-              placeholder="Private shift notes (saved locally for your Doctor ID only)..."
-              value={notes}
-              onChange={(e) => handleNotesChange(e.target.value)}
-              rows={2}
-              style={{
-                width: '100%',
-                marginTop: 4,
-                padding: '8px 10px',
-                borderRadius: 8,
-                background: '#0b0b10',
-                border: '1px solid rgba(255,255,255,0.12)',
-                color: '#fff',
-                fontFamily: "'Space Grotesk'",
-                fontSize: 11.5,
-                resize: 'vertical',
-                boxSizing: 'border-box',
-              }}
-            />
-          </div>
+          <button
+            type="button"
+            data-testid="star-menu-profile"
+            onClick={() => {
+              setOpen(false);
+              onOpenProfile();
+            }}
+            style={itemBtnStyle}
+          >
+            <span>Profile</span>
+            <span style={{ fontSize: 12, color: '#ffd60a' }}>★</span>
+          </button>
 
           <button
             type="button"
-            onClick={onSignOut}
+            data-testid="star-menu-history"
+            onClick={() => {
+              setOpen(false);
+              onOpenHistory();
+            }}
+            style={itemBtnStyle}
+          >
+            <span>History</span>
+            <span style={{ fontSize: 12, color: '#999' }}>▶</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="star-menu-sync-cloud"
+            disabled={isSyncing}
+            onClick={() => {
+              void onManualSync();
+              setOpen(false);
+            }}
             style={{
-              ...actionBtnStyle,
-              justifyContent: 'center',
-              background: 'rgba(255, 59, 48, 0.14)',
-              borderColor: 'rgba(255, 59, 48, 0.45)',
-              color: '#ff7a85',
-              fontWeight: 700,
+              ...itemBtnStyle,
+              opacity: isSyncing ? 0.65 : 1,
+              cursor: isSyncing ? 'wait' : 'pointer',
             }}
           >
-            SIGN OUT DOCTOR DESK
+            <span>{isSyncing ? 'Syncing...' : 'Sync Cloud'}</span>
+            <span style={{ fontSize: 12, color: '#34c759' }}>☁</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="star-menu-qr"
+            onClick={() => {
+              setOpen(false);
+              onOpenQrScanner();
+            }}
+            style={itemBtnStyle}
+          >
+            <span>QR</span>
+            <span style={{ fontSize: 12, color: '#10b981' }}>⊞</span>
           </button>
         </div>
       )}

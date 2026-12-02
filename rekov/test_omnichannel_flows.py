@@ -385,6 +385,95 @@ class TestOmnichannelFlows(unittest.TestCase):
                 self.assertTrue(ev_flush.get("utterance_done"))
                 self.assertEqual(ev_flush.get("final"), "Dalwinder Singh")
 
+    def test_doctor_desk_strictly_filters_assigned_patients(self):
+        from datetime import datetime
+        from app.core.database import SessionLocal, TicketModel
+        from app.services.queue_service import queue_service
+
+        db = SessionLocal()
+        t_amit_id = "tck-amitonly1"
+        t_iyer_id = "tck-iyeronly1"
+        prev_now = [(r.ticket_id, r.status, r.rss_rank) for r in db.query(TicketModel).filter(TicketModel.status == "NOW_CALLING", TicketModel.doctor_id == "doc_1").all()]
+        try:
+            db.query(TicketModel).filter(TicketModel.ticket_id.in_([t_amit_id, t_iyer_id])).delete(synchronize_session=False)
+            now = datetime.utcnow()
+            db.add(TicketModel(
+                ticket_id=t_amit_id,
+                token_number="GEN-901",
+                department_id="dep_gen",
+                department_name="General Medicine",
+                doctor_id="doc_1",
+                doctor_name="Dr. Amit Sharma",
+                room_number="Room 101",
+                patient_name="Amit Assigned",
+                patient_phone="9876500001",
+                status="WAITING",
+                priority_level="URGENT",
+                triage_score=500,
+                rss_rank=2,
+                rss_score=5000.0,
+                total_fee=35.0,
+                created_at=now,
+            ))
+            db.add(TicketModel(
+                ticket_id=t_iyer_id,
+                token_number="GEN-902",
+                department_id="dep_gen",
+                department_name="General Medicine",
+                doctor_id="doc_5",
+                doctor_name="Dr. Rajesh Iyer",
+                room_number="Room 102",
+                patient_name="Iyer Assigned",
+                patient_phone="9876500002",
+                status="WAITING",
+                priority_level="EMERGENCY",
+                triage_score=999,
+                rss_rank=1,
+                rss_score=9999.0,
+                total_fee=35.0,
+                created_at=now,
+            ))
+            db.commit()
+
+            b_amit = self.client.get("/api/v1/queue/board?doctor_id=doc_1").json()
+            waiting_ids = {t["ticket_id"] for t in (b_amit.get("waiting_queue") or [])}
+            self.assertIn(t_amit_id, waiting_ids)
+            self.assertNotIn(t_iyer_id, waiting_ids)
+            for row in b_amit.get("waiting_queue") or []:
+                self.assertEqual(row.get("doctor_id"), "doc_1")
+            if b_amit.get("now_calling"):
+                self.assertEqual(b_amit["now_calling"].get("doctor_id"), "doc_1")
+                self.assertNotEqual(b_amit["now_calling"].get("ticket_id"), t_iyer_id)
+
+            db.expire_all()
+            iyer_before_call = db.query(TicketModel).filter(TicketModel.ticket_id == t_iyer_id).first().status
+
+            called = queue_service.call_next(doctor_id="doc_1", room_number="Room 101")
+            self.assertIsNotNone(called)
+            self.assertEqual(called.doctor_id, "doc_1")
+            self.assertEqual(called.ticket_id, t_amit_id)
+
+            db.expire_all()
+            iyer_row = db.query(TicketModel).filter(TicketModel.ticket_id == t_iyer_id).first()
+            self.assertEqual(iyer_row.status, iyer_before_call)
+            self.assertNotEqual(iyer_row.status, "IN_CONSULTATION")
+
+            # Another doctor with zero assigned waiting patients must NOT pull doc_5's ticket
+            none_called = queue_service.call_next(doctor_id="doc_26", room_number="Room 404")
+            self.assertIsNone(none_called)
+            db.expire_all()
+            self.assertEqual(db.query(TicketModel).filter(TicketModel.ticket_id == t_iyer_id).first().status, iyer_before_call)
+        finally:
+            db.query(TicketModel).filter(TicketModel.ticket_id.in_([t_amit_id, t_iyer_id])).delete(synchronize_session=False)
+            for tid_p, st_p, rk_p in prev_now:
+                r = db.query(TicketModel).filter(TicketModel.ticket_id == tid_p).first()
+                if r:
+                    r.status = st_p
+                    r.rss_rank = rk_p
+                    db.add(r)
+            db.commit()
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

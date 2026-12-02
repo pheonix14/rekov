@@ -18,6 +18,7 @@ export interface Doctor {
   consultation_fee: number;
   rating: number;
   experience_years: number;
+  arrival_time?: string | null;
   shift_schedule?: string;
 }
 

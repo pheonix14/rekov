@@ -16,7 +16,9 @@ from app.services.whatsapp_service import (
     download_whatsapp_media,
     extract_wasenderapi_webhook_items,
     format_phone_number,
+    get_active_whatsapp_provider,
     get_waha_qr_png,
+    is_wasenderapi_incoming_event,
     load_wp_config,
     request_waha_pairing_code,
     send_ticket_user_pdf_whatsapp,
@@ -38,6 +40,13 @@ class SendWhatsAppDMRequest(BaseModel):
     phone_number: str
     message: str
     session: Optional[str] = None
+
+
+class SimulateWhatsAppMessageRequest(BaseModel):
+    phone_number: str = "919476495496"
+    message: str = "hi REG-WA-DEMO01"
+    sender_name: str = "WhatsApp Patient"
+    reset: bool = False
 
 
 def _extract_sender_digits(chat_id: str) -> str:
@@ -216,43 +225,52 @@ def whatsapp_qr_image(session: Optional[str] = None):
 
 @router.get("/connect", response_class=HTMLResponse)
 def whatsapp_connect_page():
-    """Simple QR-link & test-DM page served directly by MediVERSE on port 3000."""
+    """Provider-aware WhatsApp status, webhook setup, test-DM, and dry-run page served on port 3000."""
     return """<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MediVERSE WhatsApp Connect (WAHA)</title>
+  <title>MediVERSE WhatsApp Connect</title>
   <style>
     body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#0b0d12; color:#f1f5f9; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:24px; }
-    .card { width:100%; max-width:460px; background:#141821; border:1px solid #262c3a; border-radius:16px; padding:28px; box-shadow:0 20px 50px rgba(0,0,0,.5); text-align:center; }
+    .card { width:100%; max-width:520px; background:#141821; border:1px solid #262c3a; border-radius:16px; padding:26px; box-shadow:0 20px 50px rgba(0,0,0,.5); text-align:center; }
     h1 { margin:0 0 8px; font-size:22px; }
-    .badge { display:inline-block; padding:4px 12px; border-radius:999px; font-size:12px; font-weight:700; background:#1e293b; color:#94a3b8; margin-bottom:16px; }
+    .badge { display:inline-block; padding:5px 12px; border-radius:999px; font-size:12px; font-weight:700; background:#1e293b; color:#94a3b8; margin-bottom:14px; }
     .badge.ok { background:rgba(34,197,94,.16); color:#4ade80; }
     .badge.warn { background:rgba(250,204,21,.16); color:#facc15; }
+    .badge.err { background:rgba(239,68,68,.18); color:#f87171; }
+    .note { text-align:left; font-size:12px; line-height:1.5; background:#0f172a; border:1px solid #263147; border-radius:10px; padding:10px 12px; color:#cbd5e1; margin:10px 0; word-break:break-word; }
     .qr-box { background:#fff; padding:14px; border-radius:12px; display:inline-block; margin:12px 0; }
     .qr-box img { width:260px; height:260px; display:block; }
-    .row { display:flex; gap:8px; margin-top:14px; }
+    .row { display:flex; gap:8px; margin-top:12px; }
     input { flex:1; padding:10px 12px; border-radius:8px; border:1px solid #334155; background:#0f172a; color:#fff; font-size:14px; }
     button { padding:10px 16px; border:none; border-radius:8px; background:#22c55e; color:#041208; font-weight:800; cursor:pointer; }
     button.sec { background:#2563eb; color:#fff; }
-    #log { margin-top:12px; font-size:13px; color:#cbd5e1; min-height:20px; word-break:break-word; }
+    #log, pre#simOut { margin-top:12px; font-size:12px; color:#cbd5e1; min-height:20px; word-break:break-word; text-align:left; background:#0f172a; border-radius:8px; padding:10px; white-space:pre-wrap; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>Rekov MediVERSE · WhatsApp</h1>
-    <div id="badge" class="badge">Checking WAHA...</div>
-    <p style="font-size:13px;color:#94a3b8;margin:0 0 10px;">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
+    <div id="badge" class="badge">Checking WhatsApp gateway...</div>
+    <div id="providerNote" class="note" style="display:none;"></div>
+    <p id="qrHelp" style="font-size:13px;color:#94a3b8;margin:0 0 10px;display:none;">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
     <div id="qrWrap" class="qr-box" style="display:none;"><img id="qrImg" alt="WhatsApp QR" /></div>
-    <div id="controls" style="margin-top:8px;">
+    <div id="controls" style="margin-top:8px;display:none;">
       <button class="sec" onclick="startSess()">Start / Refresh QR</button>
     </div>
     <div class="row">
       <input id="phone" value="7001687569" placeholder="Phone e.g. 7001687569" />
       <button onclick="sendTest()">Send Test DM</button>
     </div>
-    <div id="log"></div>
+    <div id="log">Ready.</div>
+    <div class="row">
+      <input id="simPhone" value="919476495496" placeholder="Sim phone" />
+      <input id="simText" value="hi REG-WA-DEMO01" placeholder="Dry-run message" />
+      <button class="sec" onclick="runSim()">Simulate</button>
+    </div>
+    <pre id="simOut">Dry-run simulator output will appear here...</pre>
   </div>
   <script>
     async function startSess() {
@@ -267,21 +285,60 @@ def whatsapp_connect_page():
       const r = await fetch('/api/v1/bot/whatsapp/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone_number: phone, message: 'Hello from Rekov MediVERSE! WAHA WhatsApp integration is live.' })
+        body: JSON.stringify({ phone_number: phone, message: 'Hello from Rekov MediVERSE! WhatsApp integration check.' })
       });
       const d = await r.json();
-      log.textContent = r.ok ? ('Sent to ' + d.chat_id) : ('Error: ' + (d.detail || JSON.stringify(d)));
+      log.textContent = r.ok ? ('Sent via ' + (d.provider || 'gateway') + ' to ' + d.chat_id) : ('Error: ' + (d.detail || JSON.stringify(d)));
+      refresh();
+    }
+    async function runSim() {
+      const phone = document.getElementById('simPhone').value.trim();
+      const text = document.getElementById('simText').value;
+      const out = document.getElementById('simOut');
+      const r = await fetch('/api/v1/bot/whatsapp/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone_number: phone, message: text })
+      });
+      out.textContent = JSON.stringify(await r.json(), null, 2);
     }
     async function refresh() {
       try {
         const r = await fetch('/api/v1/bot/whatsapp/status', { cache: 'no-store' });
         const d = await r.json();
         const badge = document.getElementById('badge');
+        const note = document.getElementById('providerNote');
         const qrWrap = document.getElementById('qrWrap');
+        const qrHelp = document.getElementById('qrHelp');
+        const controls = document.getElementById('controls');
+        if (d.provider === 'wasenderapi') {
+          qrWrap.style.display = 'none';
+          qrHelp.style.display = 'none';
+          controls.style.display = 'none';
+          note.style.display = 'block';
+          if (d.outbound_blocked) {
+            badge.className = 'badge err';
+            badge.textContent = 'WASENDERAPI QUOTA CAP (HTTP 429)';
+          } else if (d.reachable) {
+            badge.className = 'badge ok';
+            badge.textContent = 'WASENDERAPI CONNECTED (' + String(d.session || 'connected').toUpperCase() + ')';
+          } else {
+            badge.className = 'badge warn';
+            badge.textContent = 'WASENDERAPI UNREACHABLE';
+          }
+          const hookUrl = d.webhook_url || (window.location.origin + (d.webhook_path || '/api/v1/bot/whatsapp/webhook'));
+          note.innerHTML =
+            `<div>${String(d.detail || '').replace(/</g, '&lt;')}</div>` +
+            `<div style="margin-top:8px;"><strong>WaSenderAPI Webhook URL:</strong><br/><code>${String(hookUrl).replace(/</g, '&lt;')}</code></div>`;
+          return;
+        }
+        note.style.display = 'none';
+        controls.style.display = 'block';
         if (!d.reachable) {
           badge.className = 'badge warn';
           badge.textContent = 'WAHA OFFLINE (:3001)';
           qrWrap.style.display = 'none';
+          qrHelp.style.display = 'none';
           return;
         }
         const sess = (d.sessions || [])[0];
@@ -290,24 +347,57 @@ def whatsapp_connect_page():
           badge.className = 'badge ok';
           badge.textContent = 'CONNECTED · WORKING' + (sess.me && sess.me.id ? ' (' + sess.me.id.split('@')[0] + ')' : '');
           qrWrap.style.display = 'none';
+          qrHelp.style.display = 'none';
         } else if (st === 'SCAN_QR_CODE') {
           badge.className = 'badge warn';
           badge.textContent = 'SCAN QR CODE TO LINK';
           document.getElementById('qrImg').src = '/api/v1/bot/whatsapp/qr?t=' + Date.now();
           qrWrap.style.display = 'inline-block';
+          qrHelp.style.display = 'block';
         } else {
           badge.className = 'badge';
           badge.textContent = 'SESSION: ' + st;
           qrWrap.style.display = 'none';
+          qrHelp.style.display = 'none';
           if (st === 'STOPPED') { startSess(); }
         }
       } catch (e) {}
     }
     refresh();
-    setInterval(refresh, 4000);
+    setInterval(refresh, 5000);
   </script>
 </body>
 </html>"""
+
+
+@router.post("/simulate")
+def simulate_whatsapp_turn(req: SimulateWhatsAppMessageRequest):
+    """
+    Exercise the full WhatsApp intake/chatbot handler locally without calling external gateways
+    (useful when testing locally without a public tunnel or during WaSenderAPI quota limits).
+    """
+    from app.services.whatsapp_manager import handle_whatsapp_bot_message, reset_whatsapp_bot_session
+
+    msg = (req.message or "").strip()
+    lower = msg.lower()
+    if req.reset or lower in ("/start", "restart", "new registration", "/register", "reset", "/menu"):
+        res = reset_whatsapp_bot_session(req.phone_number)
+    else:
+        res = handle_whatsapp_bot_message(req.phone_number, msg, sender_name=req.sender_name)
+
+    return {
+        "ok": True,
+        "provider": get_active_whatsapp_provider(load_wp_config()),
+        "chat_id": _extract_sender_digits(req.phone_number) or req.phone_number,
+        "session_id": res.get("session_id"),
+        "reg_id": res.get("reg_id"),
+        "intake_stage": res.get("intake_stage"),
+        "reply": res.get("reply"),
+        "quick_replies": res.get("quick_replies") or [],
+        "action": res.get("action"),
+        "action_data": res.get("action_data"),
+        "outbound_note": "dry-run (external WhatsApp gateway send skipped)",
+    }
 
 
 @router.post("/send")
@@ -391,8 +481,8 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
     try:
         data = await request.json()
 
-        # 0. WaSenderAPI webhook payload (`messages.received`, `messages.upsert`, etc.)
-        if isinstance(data, dict) and str(data.get("event") or "").lower().startswith("messages") and isinstance(data.get("data"), dict):
+        # 0. WaSenderAPI webhook payload (`message.received`, `messages.received`, `messages.upsert`, etc.)
+        if isinstance(data, dict) and is_wasenderapi_incoming_event(data.get("event")) and isinstance(data.get("data"), dict):
             ws_cfg = _get_wasenderapi_config(load_wp_config())
             expected_sig = ws_cfg.get("webhook_secret") or ""
             if expected_sig:
