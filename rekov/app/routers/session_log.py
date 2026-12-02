@@ -11,12 +11,17 @@ import csv
 import os
 import json
 import datetime
+import threading
+from pathlib import Path
 
 router = APIRouter(prefix="/session", tags=["Session Tracking"])
 
-# Local fallback file
-_SESSION_CSV = os.path.join(os.getcwd(), "data", "database", "session_events.csv")
+# Canonical session log file inside data/database
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+_DATA_DIR = os.getenv("DATA_DIR") or str(_BACKEND_DIR / "data" / "database")
+_SESSION_CSV = os.path.join(_DATA_DIR, "session_events.csv")
 _CSV_HEADERS = ["ts", "session_id", "event_type", "page", "element", "value", "extra"]
+_CSV_LOCK = threading.Lock()
 
 def _ensure_csv():
     os.makedirs(os.path.dirname(_SESSION_CSV), exist_ok=True)
@@ -25,20 +30,29 @@ def _ensure_csv():
             csv.writer(f).writerow(_CSV_HEADERS)
 
 def _write_csv(row: dict):
-    _ensure_csv()
-    with open(_SESSION_CSV, "a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=_CSV_HEADERS, extrasaction="ignore")
-        w.writerow(row)
+    with _CSV_LOCK:
+        _ensure_csv()
+        with open(_SESSION_CSV, "a", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=_CSV_HEADERS, extrasaction="ignore")
+            w.writerow(row)
 
 def _try_supabase(row: dict) -> bool:
-    """Attempt to write to Supabase session_events table. Returns True on success."""
+    """Attempt to write to Supabase session_events table using shared pooled client."""
     try:
-        from supabase import create_client
-        url = os.environ.get("SUPABASE_URL", "")
-        key = os.environ.get("SUPABASE_KEY", "")
-        if not url or not key:
+        from app.services.session_sync import _is_test_sandbox
+        if _is_test_sandbox():
             return False
-        client = create_client(url, key)
+        from app.services.storage_service import (
+            get_supabase_client,
+            is_supabase_reachable,
+            resolve_supabase_credentials,
+        )
+        url, key = resolve_supabase_credentials()
+        if not (url and key and is_supabase_reachable(url)):
+            return False
+        client = get_supabase_client()
+        if client is None:
+            return False
         client.table("session_events").insert({
             "ts":         row["ts"],
             "session_id": row["session_id"],
@@ -115,21 +129,25 @@ class SessionHistoryResponse(BaseModel):
 @router.get("/{session_id}", response_model=SessionHistoryResponse)
 def get_session_history(session_id: str):
     """Retrieve all events for a session from Supabase (if connected) or local CSV."""
-    # Try Supabase first
+    # Try Supabase first (using shared cached client + reachability check)
     try:
-        from supabase import create_client
-        url = os.environ.get("SUPABASE_URL", "")
-        key = os.environ.get("SUPABASE_KEY", "")
-        if url and key:
-            client = create_client(url, key)
-            res = client.table("session_events").select("*").eq("session_id", session_id).order("ts").execute()
-            if res.data:
-                return SessionHistoryResponse(
-                    session_id=session_id,
-                    events=res.data,
-                    total=len(res.data),
-                    supabase_source=True,
-                )
+        from app.services.storage_service import (
+            get_supabase_client,
+            is_supabase_reachable,
+            resolve_supabase_credentials,
+        )
+        url, key = resolve_supabase_credentials()
+        if url and key and is_supabase_reachable(url):
+            client = get_supabase_client()
+            if client is not None:
+                res = client.table("session_events").select("*").eq("session_id", session_id).order("ts").execute()
+                if res.data:
+                    return SessionHistoryResponse(
+                        session_id=session_id,
+                        events=res.data,
+                        total=len(res.data),
+                        supabase_source=True,
+                    )
     except Exception:
         pass
 

@@ -141,62 +141,37 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             self.assertEqual(r1.json()["status"], "queued")
             self.assertIn("name", mock_post.call_args[1]["json"]["text"].lower())
 
-            # Name -> asks confirmation
+            # Name -> directly asks age (no per-field confirmation)
             r2 = self.client.post(
                 "/api/v1/bot/whatsapp/webhook",
                 json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "Aarav Sharma"}},
             )
             self.assertEqual(r2.status_code, 200)
             self.assertIn("aarav sharma", mock_post.call_args[1]["json"]["text"].lower())
-
-            # Confirm name ('yes') -> asks age
-            r2_confirm = self.client.post(
-                "/api/v1/bot/whatsapp/webhook",
-                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
-            )
-            self.assertEqual(r2_confirm.status_code, 200)
             self.assertIn("age", mock_post.call_args[1]["json"]["text"].lower())
 
-            # Age -> asks confirmation
+            # Age -> directly offers WhatsApp detected phone or add another
             r_age = self.client.post(
                 "/api/v1/bot/whatsapp/webhook",
                 json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "28"}},
             )
             self.assertEqual(r_age.status_code, 200)
-            self.assertIn("28", mock_post.call_args[1]["json"]["text"].lower())
-
-            # Confirm age ('yes') -> offers WhatsApp detected phone or add another
-            r_age_ok = self.client.post(
-                "/api/v1/bot/whatsapp/webhook",
-                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
-            )
-            self.assertEqual(r_age_ok.status_code, 200)
             self.assertIn("9876543210", mock_post.call_args[1]["json"]["text"].lower())
 
-            # Provide 10-digit Phone -> asks phone confirmation -> confirm 'yes' -> asks gender
+            # Provide 10-digit Phone -> directly asks gender
             r3 = self.client.post(
                 "/api/v1/bot/whatsapp/webhook",
                 json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "9876543210"}},
             )
             self.assertEqual(r3.status_code, 200)
-            r3_ok = self.client.post(
-                "/api/v1/bot/whatsapp/webhook",
-                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
-            )
-            self.assertEqual(r3_ok.status_code, 200)
             self.assertIn("gender", mock_post.call_args[1]["json"]["text"].lower())
 
-            # Gender -> confirm -> shows doctors list
+            # Gender -> directly shows doctors list
             r_g = self.client.post(
                 "/api/v1/bot/whatsapp/webhook",
                 json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "Male"}},
             )
             self.assertEqual(r_g.status_code, 200)
-            r6 = self.client.post(
-                "/api/v1/bot/whatsapp/webhook",
-                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
-            )
-            self.assertEqual(r6.status_code, 200)
             self.assertIn("doctor", mock_post.call_args[1]["json"]["text"].lower())
 
             # Select first doctor ('1') -> asks document upload -> skip ('no') -> review details

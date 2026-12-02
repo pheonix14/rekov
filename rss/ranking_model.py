@@ -70,6 +70,56 @@ class RSSRankingModel:
         self._lock = threading.RLock()
         self.last_promotion_event: Optional[str] = None
         self.last_call_event: Optional[Dict[str, Any]] = None
+        self._load_state()
+
+    @staticmethod
+    def _state_file_path() -> str:
+        from app.core import database as db_mod
+        abs_dir = os.path.abspath(db_mod.DATA_DIR)
+        data_parent = os.path.dirname(abs_dir) if os.path.basename(abs_dir).lower() == "database" else abs_dir
+        return os.path.join(data_parent, "rss_state.json")
+
+    def _load_state(self) -> None:
+        try:
+            fp = self._state_file_path()
+            if os.path.isfile(fp):
+                with open(fp, "r", encoding="utf-8") as rf:
+                    state = json.load(rf)
+                if isinstance(state, dict):
+                    self.last_promotion_event = state.get("last_promotion_event")
+                    self.last_call_event = state.get("last_call_event")
+        except Exception:
+            pass
+
+    def _save_state(self) -> None:
+        try:
+            fp = self._state_file_path()
+            os.makedirs(os.path.dirname(fp), exist_ok=True)
+            tmp_fp = f"{fp}.tmp.{os.getpid()}.{threading.get_ident()}"
+            with open(tmp_fp, "w", encoding="utf-8") as wf:
+                json.dump(
+                    {
+                        "last_promotion_event": self.last_promotion_event,
+                        "last_call_event": self.last_call_event,
+                    },
+                    wf,
+                    indent=2,
+                    ensure_ascii=False,
+                )
+                wf.flush()
+            os.replace(tmp_fp, fp)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _sync_ticket_archives(tickets: List[TicketModel]) -> None:
+        try:
+            from app.services.queue_service import queue_service
+            for tm in tickets:
+                if tm is not None:
+                    queue_service._sync_archive_snapshot(queue_service._model_to_schema(tm))
+        except Exception:
+            pass
 
     def score_ticket(self, ticket: TicketModel, now_utc: Optional[datetime] = None) -> float:
         """Compute deterministic RSS composite priority score for a ticket."""
@@ -391,6 +441,14 @@ class RSSRankingModel:
 
                 if changed:
                     db.commit()
+                    sync_targets = [
+                        t_item
+                        for t_item in (current, stepped_back_ticket, skipped_ticket)
+                        if t_item is not None
+                    ]
+                    if sync_targets:
+                        self._sync_ticket_archives(sync_targets)
+                    self._save_state()
                     for t_notif, swapped_to in called_tickets_to_notify:
                         self._trigger_whatsapp_async(t_notif, stepped_back_promoted_token=swapped_to)
 
@@ -431,6 +489,8 @@ class RSSRankingModel:
                 db.commit()
                 db.refresh(t)
                 self.last_promotion_event = f"{t.token_number} ({t.patient_name}) arrived for consultation"
+                self._sync_ticket_archives([t])
+                self._save_state()
                 return t
             finally:
                 db.close()
@@ -469,6 +529,8 @@ class RSSRankingModel:
                         "max_calls": self.config.max_calls,
                         "timestamp": now.isoformat(),
                     }
+                    self._sync_ticket_archives([t])
+                    self._save_state()
                     self._trigger_whatsapp_async(t)
                     return {
                         "status": "recalled",
@@ -513,6 +575,8 @@ class RSSRankingModel:
                     t.synced = False
                     db.add(t)
                     db.commit()
+                    db.refresh(t)
+                    self._sync_ticket_archives([t])
             finally:
                 db.close()
 
@@ -523,6 +587,7 @@ class RSSRankingModel:
 
             if not self.last_promotion_event:
                 self.last_promotion_event = f"{target_token} updated — next ranked patient promoted to #1"
+            self._save_state()
             return {
                 "status": "swapped" if cycle.get("stepped_back_token") else "promoted",
                 "skipped_token": cycle.get("skipped_token"),

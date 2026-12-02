@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime
 import json
 import mimetypes
+import os
 import re
 import threading
 import time
@@ -92,8 +93,16 @@ def get_or_create_active_telegram_session(
             curr["telegram_name"] = telegram_name
         curr["updated_at"] = now_str
         users[key] = curr
-        USERS_FILE.write_text(json.dumps(users, indent=2, ensure_ascii=False), encoding="utf-8")
+        _write_users(users)
         return sid, reg_id, dict(curr)
+
+
+def _write_users(users: Dict[str, Dict[str, Any]]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(users, indent=2, ensure_ascii=False)
+    tmp_path = USERS_FILE.with_name(f".{USERS_FILE.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    tmp_path.write_text(payload, encoding="utf-8")
+    os.replace(tmp_path, USERS_FILE)
 
 
 def _read_users() -> Dict[str, Dict[str, Any]]:
@@ -132,7 +141,7 @@ def upsert_user_profile(chat_id: str | int, **fields: Any) -> Dict[str, Any]:
                 curr[k] = v
         curr["updated_at"] = now_str
         users[key] = curr
-        USERS_FILE.write_text(json.dumps(users, indent=2, ensure_ascii=False), encoding="utf-8")
+        _write_users(users)
         return dict(curr)
 
 
@@ -222,6 +231,18 @@ def sync_bot_session_db(
         rec.state = json.dumps(state, ensure_ascii=False)
         rec.updated_at = now
         db.commit()
+        try:
+            from app.services.session_sync import sync_bot_session_async
+            sync_bot_session_async(
+                session_id=rec.session_id,
+                platform="telegram",
+                chat_id=cid,
+                state=state,
+                created_at=rec.created_at,
+                updated_at=now,
+            )
+        except Exception:
+            pass
     except Exception:
         pass
     finally:

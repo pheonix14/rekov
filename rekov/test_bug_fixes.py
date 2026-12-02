@@ -183,6 +183,36 @@ class TestLogBugFixes(unittest.TestCase):
                 except Exception:
                     pass
 
+    def test_session_sync_payload_builders_and_sandbox_guard(self):
+        from app.services import session_sync
+
+        self.assertTrue(session_sync._is_test_sandbox())
+
+        bot_p = session_sync.build_bot_session_payload(
+            session_id="tg_12345_tg11",
+            platform="telegram",
+            chat_id="12345",
+            state={"reg_id": "TG-11", "name": "Rohan", "phone": "9876543210", "step": "DONE", "pdf_sent": True},
+        )
+        self.assertEqual(bot_p["platform"], "telegram")
+        self.assertEqual(bot_p["patient_name"], "Rohan")
+        self.assertTrue(bot_p["pdf_sent"])
+
+        mob_p = session_sync.build_mobile_session_payload({
+            "session_id": "mob-1",
+            "status": "SUBMITTED",
+            "documents": '[{"name":"rx.pdf","type":"prescription"}]',
+        })
+        self.assertEqual(mob_p["documents"][0]["name"], "rx.pdf")
+
+        ai_p = session_sync.build_ai_session_payload(
+            "wa_9876543210",
+            {"intake": {"stage": "COMPLETED", "name": "Asha", "age": "30", "gender": "F"}, "last_ticket": {"token_number": "GEN-101"}},
+        )
+        self.assertEqual(ai_p["channel"], "whatsapp")
+        self.assertEqual(ai_p["patient_age"], 30)
+        self.assertEqual(ai_p["token_number"], "GEN-101")
+
 
 if __name__ == "__main__":
     unittest.main()

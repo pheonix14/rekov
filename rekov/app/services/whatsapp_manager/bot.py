@@ -166,6 +166,18 @@ def _upsert_wa_bot_session(
         rec.state = json.dumps(state, ensure_ascii=False)
         rec.updated_at = now
         db.commit()
+        try:
+            from app.services.session_sync import sync_bot_session_async
+            sync_bot_session_async(
+                session_id=session_id,
+                platform="whatsapp",
+                chat_id=chat_key,
+                state=state,
+                created_at=rec.created_at,
+                updated_at=now,
+            )
+        except Exception:
+            pass
         return state
     except Exception:
         return {"reg_id": reg_id, "session_id": session_id, "step": step or "ask_name"}

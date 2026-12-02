@@ -81,6 +81,11 @@ def _save_whatsapp_kiosk_session(phone: str) -> None:
     try:
         db.add(WhatsappSession(phone_number=normalized, status="pending"))
         db.commit()
+        try:
+            from app.services.session_sync import sync_whatsapp_session_async
+            sync_whatsapp_session_async(normalized, "pending")
+        except Exception:
+            pass
     except Exception as exc:
         print(f"[WAHA] Failed saving WhatsappSession: {exc}")
     finally:

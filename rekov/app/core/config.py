@@ -67,11 +67,11 @@ def _load_config():
                 os.environ.get("SUPABASE_KEY"),
                 sb.get("key"),
                 data.get("SUPABASE_KEY"),
-                "sb_publishable_0fnAT-XgDdYG8yMax3_rSw__ejXc1WX",
+                "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRxb2ttdXFxeHlwYXR3aG1nemd4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNDU2MDksImV4cCI6MjExMTcyMTYwOX0.Bzaisbwjk2SrElha9B8cD8mjedma43dPoDM5MfNBdrA",
             )
             if not _is_placeholder(cand)
         ),
-        "sb_publishable_0fnAT-XgDdYG8yMax3_rSw__ejXc1WX",
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRxb2ttdXFxeHlwYXR3aG1nemd4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNDU2MDksImV4cCI6MjExMTcyMTYwOX0.Bzaisbwjk2SrElha9B8cD8mjedma43dPoDM5MfNBdrA",
     )
 
     # Extract Hugging Face token (from config.json with fallback)

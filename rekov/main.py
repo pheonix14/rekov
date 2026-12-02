@@ -86,6 +86,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[WARN] Telegram bot startup skipped: {e}")
 
+    # Pre-warm Qwen in background cleanly after FastAPI binds
+    try:
+        import os
+        os.environ.setdefault("REKOV_NONBLOCKING_COLD_LLM", "1")
+        from app.services.ai_voice.llm_brain import warm_llm_async
+        warm_llm_async(delay_s=1.5)
+    except Exception:
+        pass
+
     print("--------------------------------------\n")
     yield
     # Shutdown

@@ -33,9 +33,18 @@ try:
 except ImportError:
     pass
 
-DATA_DIR = ROOT_DIR / "data" / "tgbot"
-if not DATA_DIR.parent.exists():
-    DATA_DIR = REKOV_DIR / "data" / "tgbot"
+_env_tgbot_dir = os.getenv("TGBOT_DATA_DIR")
+_env_data_dir = os.getenv("DATA_DIR")
+if _env_tgbot_dir:
+    DATA_DIR = Path(_env_tgbot_dir).resolve()
+elif _env_data_dir:
+    _abs_env_dd = Path(_env_data_dir).resolve()
+    _base_dd = _abs_env_dd.parent if _abs_env_dd.name.lower() == "database" else _abs_env_dd
+    DATA_DIR = _base_dd / "tgbot"
+else:
+    DATA_DIR = ROOT_DIR / "data" / "tgbot"
+    if not DATA_DIR.parent.exists():
+        DATA_DIR = REKOV_DIR / "data" / "tgbot"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 TG_CONFIG_FILE = Path(__file__).resolve().parent / "tg_config.json"

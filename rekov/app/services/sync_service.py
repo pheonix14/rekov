@@ -5,8 +5,20 @@ import socket
 import threading
 import urllib.parse
 from dotenv import load_dotenv
-from supabase import create_client, Client
-from app.core.database import SessionLocal, TicketModel
+from supabase import Client
+from app.core.database import (
+    BotSession,
+    MobileSession,
+    SessionLocal,
+    TicketModel,
+    WhatsappSession,
+)
+from app.services.session_sync import sync_all_sessions_to_supabase
+from app.services.storage_service import (
+    get_supabase_client,
+    is_supabase_reachable,
+    resolve_supabase_credentials,
+)
 
 # Go up from rekov/app/services to find root
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -24,55 +36,36 @@ _REACHABILITY_CACHE = {"url": "", "ok": False, "ts": 0.0}
 
 def _is_supabase_reachable(url: str | None, timeout: float = 2.0, force: bool = False) -> bool:
     """Verify actual DNS + TCP:443 reachability for SUPABASE_URL (with 10s cache)."""
-    if not url or _is_placeholder(url):
-        return False
-    now = time.monotonic()
-    if not force and _REACHABILITY_CACHE["url"] == url and (now - _REACHABILITY_CACHE["ts"]) < 10.0:
-        return bool(_REACHABILITY_CACHE["ok"])
-    parsed = urllib.parse.urlparse(url)
-    host = parsed.hostname
-    port = parsed.port or (80 if parsed.scheme == "http" else 443)
-    ok = False
-    if host:
-        try:
-            with socket.create_connection((host, port), timeout=timeout):
-                ok = True
-        except Exception:
-            ok = False
-    _REACHABILITY_CACHE.update({"url": url, "ok": ok, "ts": now})
-    return ok
+    return is_supabase_reachable(url, timeout=timeout, force=force)
 
 SUPABASE_URL = settings.SUPABASE_URL
 SUPABASE_KEY = settings.SUPABASE_KEY
 
 supabase: Client | None = None
-if SUPABASE_URL and SUPABASE_KEY:
-    try:
-        supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
-    except Exception as e:
-        print(f"Failed to initialize Supabase client: {e}")
+if SUPABASE_URL and SUPABASE_KEY and not _is_placeholder(SUPABASE_URL) and not _is_placeholder(SUPABASE_KEY):
+    supabase = get_supabase_client()
 
 
 def reload_cloud_client() -> bool:
-    """Refresh Cloud DB URL/Key and re-initialize client without requiring server restart."""
+    """Refresh Cloud DB URL/Key and re-initialize shared client without requiring server restart."""
     global SUPABASE_URL, SUPABASE_KEY, supabase
-    SUPABASE_URL = settings.SUPABASE_URL
-    SUPABASE_KEY = settings.SUPABASE_KEY
+    SUPABASE_URL, SUPABASE_KEY = resolve_supabase_credentials()
     _REACHABILITY_CACHE.update({"url": "", "ok": False, "ts": 0.0})
-    if SUPABASE_URL and SUPABASE_KEY and not _is_placeholder(SUPABASE_URL) and not _is_placeholder(SUPABASE_KEY):
-        try:
-            supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
-            return True
-        except Exception as e:
-            print(f"Failed to reload cloud client: {e}")
+    if SUPABASE_URL and SUPABASE_KEY:
+        supabase = get_supabase_client(force_new=True)
+        return supabase is not None
     supabase = None
     return False
 
 def _backup_locally(ticket: dict):
-    """Save an offline backup JSON."""
+    """Save an offline backup JSON atomically."""
+    os.makedirs(BACKUP_DIR, exist_ok=True)
     backup_file = os.path.join(BACKUP_DIR, f"{ticket['ticket_id']}.json")
-    with open(backup_file, "w") as f:
-        json.dump(ticket, f)
+    tmp_file = f"{backup_file}.tmp.{os.getpid()}.{threading.get_ident()}"
+    with open(tmp_file, "w", encoding="utf-8") as f:
+        json.dump(ticket, f, indent=2, ensure_ascii=False)
+        f.flush()
+    os.replace(tmp_file, backup_file)
 
 def _map_priority_level(val) -> int:
     if isinstance(val, int):
@@ -86,7 +79,12 @@ def _map_priority_level(val) -> int:
 
 def _get_supabase_config():
     url = os.environ.get("SUPABASE_URL") or settings.SUPABASE_URL
-    key = os.environ.get("SUPABASE_KEY") or settings.SUPABASE_KEY
+    key = (
+        os.environ.get("SUPABASE_SERVICE_KEY")
+        or getattr(settings, "SUPABASE_SERVICE_KEY", "")
+        or os.environ.get("SUPABASE_KEY")
+        or settings.SUPABASE_KEY
+    )
     if _is_placeholder(url):
         url = ""
     if _is_placeholder(key):
@@ -99,14 +97,19 @@ def _get_supabase_config():
                         cfg_data = json.load(f)
                         sb = cfg_data.get("supabase", {}) if isinstance(cfg_data.get("supabase"), dict) else {}
                         cand_url = sb.get("url") or cfg_data.get("SUPABASE_URL")
-                        cand_key = sb.get("key") or cfg_data.get("SUPABASE_KEY")
+                        cand_key = (
+                            sb.get("service_key")
+                            or cfg_data.get("SUPABASE_SERVICE_KEY")
+                            or sb.get("key")
+                            or cfg_data.get("SUPABASE_KEY")
+                        )
                         if not url and not _is_placeholder(cand_url):
                             url = str(cand_url).strip()
                         if not key and not _is_placeholder(cand_key):
                             key = str(cand_key).strip()
                         if url and key:
                             os.environ["SUPABASE_URL"] = url
-                            os.environ["SUPABASE_KEY"] = key
+                            os.environ["SUPABASE_KEY"] = str(sb.get("key") or cfg_data.get("SUPABASE_KEY") or key).strip()
                             break
                 except Exception:
                     pass
@@ -115,18 +118,76 @@ def _get_supabase_config():
         key = key or (settings.SUPABASE_KEY if not _is_placeholder(settings.SUPABASE_KEY) else "")
     return url, key
 
+def _build_ticket_sync_payload(record: TicketModel, url: str) -> dict:
+    pdf_url = record.receipt_pdf_url
+    if not pdf_url and url:
+        pdf_url = f"{url}/storage/v1/object/public/receipts/user/{record.ticket_id}_user.pdf"
+
+    try:
+        docs_json = json.loads(getattr(record, "attached_docs", None) or "[]")
+        if not isinstance(docs_json, list):
+            docs_json = []
+    except Exception:
+        docs_json = []
+
+    created_iso = record.created_at.isoformat() if record.created_at else ""
+    if created_iso and "Z" not in created_iso and "+" not in created_iso:
+        created_iso += "Z"
+
+    return {
+        "ticket_id": record.ticket_id,
+        "token_number": record.token_number,
+        "department_id": record.department_id,
+        "doctor_id": record.doctor_id,
+        "patient_name": record.patient_name,
+        "patient_phone": record.patient_phone,
+        "patient_age": getattr(record, "patient_age", None),
+        "patient_gender": getattr(record, "patient_gender", None),
+        "session_id": getattr(record, "session_id", None),
+        "attached_docs": docs_json,
+        "status": record.status,
+        "priority_level": _map_priority_level(record.priority_level),
+        "triage_score": record.triage_score or 1,
+        "total_fee": float(record.total_fee or 0.0),
+        "receipt_pdf_url": pdf_url or "",
+        "created_at": created_iso,
+    }
+
+
+def _upsert_ticket_record(client, db, record: TicketModel, payload: dict) -> bool:
+    try:
+        client.table("tickets").upsert(payload, on_conflict="ticket_id").execute()
+        record.synced = True
+        db.add(record)
+        print(f"[SUPABASE] PUSH OK     {record.token_number} | {record.patient_name}")
+        return True
+    except Exception as e:
+        err_str = str(e)
+        try:
+            safe_payload = dict(payload)
+            for opt_col in ("receipt_pdf_url", "session_id", "patient_age", "patient_gender", "attached_docs"):
+                safe_payload.pop(opt_col, None)
+            if "foreign key constraint" in err_str or "23503" in err_str:
+                safe_payload["department_id"] = None
+                safe_payload["doctor_id"] = None
+            client.table("tickets").upsert(safe_payload, on_conflict="ticket_id").execute()
+            record.synced = True
+            db.add(record)
+            print(f"[SUPABASE] PUSH OK(FB) {record.token_number} | {record.patient_name}")
+            return True
+        except Exception as err2:
+            print(f"[SUPABASE] PUSH FAIL   {record.ticket_id}: {err2}")
+            return False
+
+
 def sync_worker():
-    """Background thread that runs every 30s to sync unsynced records to Supabase when reachable."""
+    """Background thread that runs every 30s to sync unsynced records & sessions to Supabase when reachable."""
+    first_cycle = True
     while True:
         try:
             url, key = _get_supabase_config()
             reachable = bool(url and key and _is_supabase_reachable(url, force=True))
-            client = None
-            if reachable:
-                try:
-                    client = create_client(url, key)
-                except Exception:
-                    client = None
+            client = get_supabase_client() if reachable else None
 
             db = SessionLocal()
             try:
@@ -138,55 +199,20 @@ def sync_worker():
                     print(f"[SUPABASE] OFFLINE     {len(unsynced)} ticket(s) backed up locally — cloud unreachable")
 
                 for record in unsynced:
-                    # Use environment config url instead of hardcoded
-                    pdf_url = record.receipt_pdf_url
-                    if not pdf_url and url:
-                        pdf_url = f"{url}/storage/v1/object/public/receipts/user/{record.ticket_id}_user.pdf"
-                    
-                    payload = {
-                        "ticket_id": record.ticket_id,
-                        "token_number": record.token_number,
-                        "department_id": record.department_id,
-                        "doctor_id": record.doctor_id,
-                        "patient_name": record.patient_name,
-                        "patient_phone": record.patient_phone,
-                        "status": record.status,
-                        "priority_level": _map_priority_level(record.priority_level),
-                        "triage_score": record.triage_score or 1,
-                        "total_fee": float(record.total_fee or 0.0),
-                        "receipt_pdf_url": pdf_url or "",
-                        "created_at": record.created_at.isoformat() if record.created_at else ""
-                    }
-                    
-                    # Always create local offline backup
+                    payload = _build_ticket_sync_payload(record, url)
                     _backup_locally(payload)
-                    
-                    # Attempt Supabase sync only when reachable
                     if client:
-                        try:
-                            client.table('tickets').upsert(payload, on_conflict='ticket_id').execute()
-                            record.synced = True
-                            db.add(record)
-                            print(f"[SUPABASE] PUSH OK     {record.token_number} | {record.patient_name}")
-                        except Exception as e:
-                            err_str = str(e)
-                            # Fallback: remove unknown columns (like receipt_pdf_url or FKs) and retry
-                            try:
-                                safe_payload = dict(payload)
-                                safe_payload.pop("receipt_pdf_url", None)
-                                if "foreign key constraint" in err_str or "23503" in err_str:
-                                    safe_payload["department_id"] = None
-                                    safe_payload["doctor_id"] = None
-                                client.table('tickets').upsert(safe_payload, on_conflict='ticket_id').execute()
-                                record.synced = True
-                                db.add(record)
-                                print(f"[SUPABASE] PUSH OK(FB) {record.token_number} | {record.patient_name}")
-                            except Exception as err2:
-                                print(f"[SUPABASE] PUSH FAIL   {record.ticket_id}: {err2}")
-                        
+                        _upsert_ticket_record(client, db, record, payload)
+
                 db.commit()
             finally:
                 db.close()
+
+            if client:
+                sess_res = sync_all_sessions_to_supabase(include_csv_events=first_cycle)
+                if first_cycle:
+                    print(f"[SUPABASE] SESSION SYNC INIT -> {sess_res}")
+                first_cycle = False
         except Exception as ex:
             print(f"[SUPABASE] SYNC ERROR  {ex}")
             
@@ -196,90 +222,36 @@ def run_sync_cycle() -> dict:
     """Forces an immediate sync cycle and offline JSON backup."""
     url, key = _get_supabase_config()
 
-    client = None
-    if url and key and _is_supabase_reachable(url, force=True):
-        try:
-            client = create_client(url, key)
-        except Exception:
-            client = None
+    client = get_supabase_client() if (url and key and _is_supabase_reachable(url, force=True)) else None
 
     db = SessionLocal()
     try:
         unsynced = db.query(TicketModel).filter(TicketModel.synced == False).all()
         all_tickets = db.query(TicketModel).all()
         
-        # Ensure all existing tickets have local offline backup JSON
         for record in all_tickets:
-            _backup_locally({
-                "ticket_id": record.ticket_id,
-                "token_number": record.token_number,
-                "department_id": record.department_id,
-                "doctor_id": record.doctor_id,
-                "patient_name": record.patient_name,
-                "patient_phone": record.patient_phone,
-                "status": record.status,
-                "priority_level": _map_priority_level(record.priority_level),
-                "triage_score": record.triage_score or 1,
-                "total_fee": float(record.total_fee or 0.0),
-                "created_at": record.created_at.isoformat() if record.created_at else ""
-            })
+            _backup_locally(_build_ticket_sync_payload(record, url))
 
         synced_in_this_run = 0
         for record in unsynced:
-            pdf_url = record.receipt_pdf_url
-            if not pdf_url and url:
-                pdf_url = f"{url}/storage/v1/object/public/receipts/user/{record.ticket_id}_user.pdf"
-                
-            payload = {
-                "ticket_id": record.ticket_id,
-                "token_number": record.token_number,
-                "department_id": record.department_id,
-                "doctor_id": record.doctor_id,
-                "patient_name": record.patient_name,
-                "patient_phone": record.patient_phone,
-                "status": record.status,
-                "priority_level": _map_priority_level(record.priority_level),
-                "triage_score": record.triage_score or 1,
-                "total_fee": float(record.total_fee or 0.0),
-                "receipt_pdf_url": pdf_url or "",
-                "created_at": record.created_at.isoformat() if record.created_at else ""
-            }
-            
             if client:
-                try:
-                    client.table('tickets').upsert(payload, on_conflict='ticket_id').execute()
-                    record.synced = True
-                    db.add(record)
+                payload = _build_ticket_sync_payload(record, url)
+                if _upsert_ticket_record(client, db, record, payload):
                     synced_in_this_run += 1
-                except Exception as e:
-                    err_str = str(e)
-                    try:
-                        safe_payload = dict(payload)
-                        safe_payload.pop("receipt_pdf_url", None)
-                        if "foreign key constraint" in err_str or "23503" in err_str:
-                            safe_payload["department_id"] = None
-                            safe_payload["doctor_id"] = None
-                        client.table('tickets').upsert(safe_payload, on_conflict='ticket_id').execute()
-                        record.synced = True
-                        db.add(record)
-                        synced_in_this_run += 1
-                    except Exception:
-                        pass
-            else:
-                # Keep unsynced if we couldn't connect
-                pass
 
         db.commit()
     finally:
         db.close()
 
+    session_summary = sync_all_sessions_to_supabase(include_csv_events=True) if client else {"connected": False}
     backup_count = len([f for f in os.listdir(BACKUP_DIR) if f.endswith(".json")]) if os.path.exists(BACKUP_DIR) else 0
 
     return {
         "status": "success",
         "synced_in_run": synced_in_this_run,
         "supabase_connected": bool(client),
-        "total_offline_backups": backup_count
+        "total_offline_backups": backup_count,
+        "session_sync": session_summary,
     }
 
 def get_sync_status() -> dict:
@@ -294,6 +266,9 @@ def get_sync_status() -> dict:
         total_local = db.query(TicketModel).count()
         unsynced_count = db.query(TicketModel).filter(TicketModel.synced == False).count()
         synced_count = db.query(TicketModel).filter(TicketModel.synced == True).count()
+        local_bot_sessions = db.query(BotSession).count()
+        local_mobile_sessions = db.query(MobileSession).count()
+        local_whatsapp_sessions = db.query(WhatsappSession).count()
         
         # Also fetch recent 20 tickets for reception dashboard display
         recent_records = db.query(TicketModel).order_by(TicketModel.id.desc()).limit(20).all()
@@ -332,6 +307,11 @@ def get_sync_status() -> dict:
         "unsynced_count": unsynced_count,
         "offline_backups_count": backup_count,
         "backup_directory": BACKUP_DIR,
+        "local_sessions": {
+            "bot_sessions": local_bot_sessions,
+            "mobile_sessions": local_mobile_sessions,
+            "whatsapp_sessions": local_whatsapp_sessions,
+        },
         "recent_tickets": recent_list
     }
 

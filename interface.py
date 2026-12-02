@@ -21,6 +21,8 @@ import time
 import socket
 import urllib.request
 import json
+from collections import deque
+from datetime import datetime
 
 if sys.stdout.encoding.lower() != 'utf-8' and hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
@@ -172,16 +174,99 @@ def _kill_port(port: int):
         pass
 
 
+_PROC_LOGS: dict = {}
+_LOG_WRITE_LOCK = threading.Lock()
+_OUTPUT_LOG_PATH = os.path.join(BACKEND_DIR, "server_output.log")
+_FAULT_LOG_PATH = os.path.join(BACKEND_DIR, "server_fault.log")
+
+
+def _wait_port_free(port: int, timeout_s: float = 4.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not _port_in_use(port):
+            return
+        time.sleep(0.2)
+
+
+def _tee_process_output(proc: subprocess.Popen, name: str) -> None:
+    tail_buf: deque = deque(maxlen=40)
+    _PROC_LOGS[proc.pid] = tail_buf
+    stdout_pipe = proc.stdout
+    if stdout_pipe is None:
+        return
+    try:
+        os.makedirs(BACKEND_DIR, exist_ok=True)
+        # Rotate output log if > 5 MB
+        try:
+            if os.path.isfile(_OUTPUT_LOG_PATH) and os.path.getsize(_OUTPUT_LOG_PATH) > 5 * 1024 * 1024:
+                prev_log = _OUTPUT_LOG_PATH + ".1"
+                if os.path.isfile(prev_log):
+                    os.remove(prev_log)
+                os.replace(_OUTPUT_LOG_PATH, prev_log)
+        except Exception:
+            pass
+
+        while True:
+            line = stdout_pipe.readline()
+            if not line:
+                break
+            text = line.decode("utf-8", errors="replace")
+            tail_buf.append(text.rstrip("\r\n"))
+            try:
+                if hasattr(sys.stdout, "buffer"):
+                    sys.stdout.buffer.write(line)
+                    sys.stdout.buffer.flush()
+                else:
+                    sys.stdout.write(text)
+                    sys.stdout.flush()
+            except Exception:
+                pass
+            try:
+                with _LOG_WRITE_LOCK:
+                    with open(_OUTPUT_LOG_PATH, "a", encoding="utf-8") as lf:
+                        lf.write(text)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _record_crash_diagnostics(proc: subprocess.Popen, rc: int) -> None:
+    tail = list(_PROC_LOGS.pop(proc.pid, deque()))[-15:]
+    try:
+        os.makedirs(BACKEND_DIR, exist_ok=True)
+        with open(_FAULT_LOG_PATH, "a", encoding="utf-8") as ff:
+            ff.write(f"\n[{datetime.now().isoformat()}] SUBPROCESS CRASH PID={proc.pid} rc={rc} (0x{rc & 0xFFFFFFFF:08X})\n")
+            if tail:
+                ff.write("--- LAST OUTPUT LINES ---\n")
+                for ln in tail:
+                    ff.write(ln + "\n")
+    except Exception:
+        pass
+    if tail:
+        print(_dim("  --- Last server lines before exit ---"))
+        for ln in tail[-8:]:
+            print(_dim(f"    {ln}"))
+
+
 def _spawn(cmd, cwd: str, name: str):
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"]        = "1"
     env["NEXT_TELEMETRY_DISABLED"] = "1"
+    env["KMP_DUPLICATE_LIB_OK"]    = "TRUE"
+    env.setdefault("OMP_NUM_THREADS", "1")
+    use_shell = IS_WIN and (
+        isinstance(cmd, str)
+        or (isinstance(cmd, (list, tuple)) and len(cmd) > 0 and str(cmd[0]).lower().endswith((".cmd", ".bat")))
+    )
     print(_dim(f"  [*] Starting {name}..."))
     proc = subprocess.Popen(
         cmd, cwd=cwd,
         env=env, stdin=subprocess.DEVNULL,
-        shell=IS_WIN
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        shell=use_shell,
     )
+    threading.Thread(target=_tee_process_output, args=(proc, name), name=f"Tee-{name}", daemon=True).start()
     return proc
 
 
@@ -450,14 +535,15 @@ def launch_webui():
                 rc = api_proc.returncode
                 if rc != 0:
                     print(_red(f"  [ERR] Server crashed (code {rc} / 0x{rc & 0xFFFFFFFF:08X}) - check rekov/server_fault.log - restarting in 3s..."))
+                    _record_crash_diagnostics(api_proc, rc)
                     time.sleep(3)
                     if conn_server and os.path.isfile(conn_server):
                         _kill_port(3000)
-                        time.sleep(1)
+                        _wait_port_free(3000, timeout_s=4.0)
                         api_proc = _spawn(backend_cmd, CONN_DIR, "SERVER")
                     else:
                         _kill_port(4040)
-                        time.sleep(1)
+                        _wait_port_free(4040, timeout_s=4.0)
                         api_proc = _spawn(backend_cmd, BACKEND_DIR, "API")
 
             if ui_proc and ui_proc.poll() is not None:

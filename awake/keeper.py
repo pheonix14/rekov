@@ -119,7 +119,7 @@ def _ping_supabase(url: str, key: str) -> tuple[bool, int, str]:
         except urllib.error.HTTPError as e:
             if e.code in ok_codes:
                 return True, 0, f"HTTP {e.code} (alive)"
-            if ping_url.endswith("/rest/v1/") and e.code == 401 and str(key).startswith("sb_publishable_"):
+            if ping_url.endswith("/rest/v1/") and e.code == 401:
                 continue
             if ping_url.endswith("limit=1") and e.code == 404:
                 return True, 0, "REST alive (schema tables pending SQL setup)"

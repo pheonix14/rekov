@@ -1143,6 +1143,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     if (typeof window !== 'undefined' && sessionId) {
       sessionStorage.removeItem(`rekov_kiosk_state_${sessionId}`);
       sessionStorage.removeItem('rekov_active_kiosk_session');
+      sessionStorage.removeItem(KIOSK_NAV_HANDOFF_KEY);
     }
     hydratedRef.current = false;
     setSessionId(newId);

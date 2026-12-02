@@ -68,7 +68,11 @@ load_dotenv(os.path.join(ROOT_DIR, "rekov", ".env"))
 from app.core.config import settings
 
 SUPABASE_URL = settings.SUPABASE_URL
-SUPABASE_KEY = settings.SUPABASE_KEY
+SUPABASE_KEY = (
+    os.environ.get("SUPABASE_SERVICE_KEY")
+    or getattr(settings, "SUPABASE_SERVICE_KEY", "")
+    or settings.SUPABASE_KEY
+)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -88,7 +92,14 @@ def _is_online() -> bool:
 
 
 def _get_supabase_client():
-    """Return a Supabase client or None if not configured / offline."""
+    """Return shared cached Supabase client or None if not configured / offline."""
+    try:
+        from app.services.storage_service import get_supabase_client
+        cli = get_supabase_client()
+        if cli is not None:
+            return cli
+    except Exception:
+        pass
     if not SUPABASE_URL or not SUPABASE_KEY:
         return None
     try:
@@ -119,8 +130,12 @@ def _load_state() -> dict:
 
 def _save_state(state: dict):
     try:
-        with open(STATE_FILE, "w") as f:
+        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+        tmp_path = f"{STATE_FILE}.tmp.{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
+            f.flush()
+        os.replace(tmp_path, STATE_FILE)
     except Exception as e:
         logger.warning(f"Could not save state: {e}")
 
@@ -143,10 +158,13 @@ def _write_csv(csv_path: str, rows: list[dict], fieldnames: Optional[list] = Non
         return
     try:
         headers = fieldnames or list(rows[0].keys())
-        with open(csv_path, "w", newline="", encoding="utf-8") as f:
+        tmp_path = f"{csv_path}.tmp.{os.getpid()}"
+        with open(tmp_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=headers, extrasaction="ignore")
             writer.writeheader()
             writer.writerows(rows)
+            f.flush()
+        os.replace(tmp_path, csv_path)
         logger.info(f"Updated local CSV: {os.path.basename(csv_path)} ({len(rows)} rows)")
     except Exception as e:
         logger.error(f"Failed to write {csv_path}: {e}")
@@ -311,9 +329,12 @@ class BackupVerifier:
         if not rows:
             return
         backup_path = os.path.join(BACKUP_DIR, f"{table}_backup.json")
+        tmp_path = f"{backup_path}.tmp.{os.getpid()}"
         try:
-            with open(backup_path, "w", encoding="utf-8") as f:
+            with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump({"table": table, "backed_up_at": datetime.now(timezone.utc).isoformat(), "rows": rows}, f, indent=2)
+                f.flush()
+            os.replace(tmp_path, backup_path)
         except Exception as e:
             logger.warning(f"Could not write offline backup for {table}: {e}")
 

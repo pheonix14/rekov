@@ -138,11 +138,12 @@ class SBLogger:
 def _load_credentials() -> dict:
     """Load Supabase URL + key from config.json or environment."""
     result = {
-        "url":       "",
-        "key":       "",
-        "source":    "none",
+        "url":         "",
+        "key":         "",
+        "service_key": "",
+        "source":      "none",
         "config_path": None,
-        "hf_token":  "",
+        "hf_token":    "",
     }
 
     # Try config.json first
@@ -153,6 +154,7 @@ def _load_credentials() -> dict:
                 sb   = data.get("supabase", {}) if isinstance(data.get("supabase"), dict) else {}
                 result["url"]         = sb.get("url") or data.get("SUPABASE_URL", "")
                 result["key"]         = sb.get("key") or data.get("SUPABASE_KEY", "")
+                result["service_key"] = sb.get("service_key") or data.get("SUPABASE_SERVICE_KEY", "")
                 result["hf_token"]    = (data.get("hf_token") or data.get("HF_TOKEN", ""))
                 result["source"]      = f"config.json ({p})"
                 result["config_path"] = str(p)
@@ -259,8 +261,9 @@ def check_reachability(creds: dict, log: SBLogger) -> dict:
             r["latency_ms"] = 0
             log.ok("REST endpoint alive (406 = expected)", url=url)
             print(ok(f"REST endpoint alive  (HTTP {e.code} = normal Supabase response)"))
-        elif e.code == 401 and str(creds["key"]).startswith("sb_publishable_"):
-            # Publishable keys disallow root OpenAPI schema listing (/rest/v1/); test table route instead
+        elif e.code == 401:
+            # New/hardened Supabase projects restrict root OpenAPI schema listing (/rest/v1/) for anon/publishable keys;
+            # probe an actual public table endpoint before concluding the key is rejected.
             probe_url = base_url + "/rest/v1/departments?select=id&limit=1"
             try:
                 t1 = time.time()
@@ -269,8 +272,8 @@ def check_reachability(creds: dict, log: SBLogger) -> dict:
                     r["passed"] = True
                     r["latency_ms"] = ms
                     r["http_status"] = p_resp.status
-                    log.ok("REST table endpoint reachable (publishable key)", url=probe_url, status=p_resp.status, ms=ms)
-                    print(ok(f"REST endpoint alive  (publishable key HTTP {p_resp.status})  {ms}ms"))
+                    log.ok("REST table endpoint reachable", url=probe_url, status=p_resp.status, ms=ms)
+                    print(ok(f"REST endpoint alive  (HTTP {p_resp.status})  {ms}ms"))
             except urllib.error.HTTPError as pe:
                 if pe.code == 404:
                     r["passed"] = True
@@ -282,11 +285,7 @@ def check_reachability(creds: dict, log: SBLogger) -> dict:
                     r["issue"] = "invalid_key"
                     log.fail(f"REST {pe.code} Unauthorized — key rejected", url=probe_url)
                     print(err(f"{pe.code} Unauthorized — key is WRONG or EXPIRED"))
-        elif e.code == 401:
-            r["issue"] = "invalid_key"
-            log.fail("REST 401 Unauthorized — key is wrong or expired", url=url)
-            print(err("401 Unauthorized — key is WRONG or EXPIRED"))
-            print(warn("Fix: regenerate anon key in Supabase dashboard → Project Settings → API"))
+                    print(warn("Fix: regenerate anon key in Supabase dashboard → Project Settings → API"))
         elif e.code == 403:
             r["issue"] = "forbidden"
             log.fail("REST 403 Forbidden — key rejected", url=url)
@@ -374,8 +373,9 @@ def check_table_write(creds: dict, log: SBLogger) -> dict:
     # We use the tickets table with a obviously-fake test row
     canary_id = f"SBCHECK-CANARY-{str(uuid.uuid4())[:8].upper()}"
     payload   = json.dumps({
-        "ticket_number": canary_id,
-        "status":        "cancelled",
+        "ticket_id":     canary_id,
+        "token_number":  canary_id,
+        "status":        "CANCELLED",
         "patient_name":  "__sbcheck_probe__",
     }).encode()
 
@@ -418,7 +418,7 @@ def check_table_write(creds: dict, log: SBLogger) -> dict:
         return r
 
     # DELETE canary row
-    del_url = f"{base_url}/tickets?ticket_number=eq.{canary_id}"
+    del_url = f"{base_url}/tickets?ticket_id=eq.{canary_id}"
     try:
         req = urllib.request.Request(del_url, headers=headers, method="DELETE")
         with urllib.request.urlopen(req, timeout=10):
@@ -439,9 +439,10 @@ def check_storage(creds: dict, log: SBLogger) -> dict:
     """Check 5 — can we list the Supabase Storage bucket for PDF receipts?"""
     r = {"passed": False}
     base_url = creds["url"].rstrip("/")
+    storage_key = creds.get("service_key") or creds["key"]
     headers  = {
-        "apikey":        creds["key"],
-        "Authorization": f"Bearer {creds['key']}",
+        "apikey":        storage_key,
+        "Authorization": f"Bearer {storage_key}",
         "User-Agent":    "REKOV-SBCheck/1.0",
     }
     # Try common bucket names

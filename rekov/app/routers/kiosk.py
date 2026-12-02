@@ -195,6 +195,11 @@ async def receive_whatsapp_message(request: Request, background_tasks: Backgroun
                 new_session = WhatsappSession(phone_number=phone_number, status="pending")
                 db.add(new_session)
                 db.commit()
+                try:
+                    from app.services.session_sync import sync_whatsapp_session_async
+                    sync_whatsapp_session_async(phone_number, "pending")
+                except Exception:
+                    pass
             finally:
                 db.close()
             if body_text:

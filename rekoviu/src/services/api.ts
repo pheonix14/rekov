@@ -14,6 +14,32 @@ export function getApiBase(): string {
 const getBaseUrl = () => getApiBase();
 const API_BASE = getApiBase();
 
+async function fetchWithRetry(
+  url: string,
+  options: RequestInit = {},
+  retries = 2,
+  retryDelayMs = 800,
+): Promise<Response> {
+  const method = (options.method || 'GET').toUpperCase();
+  const canRetry = method === 'GET' || method === 'HEAD';
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= (canRetry ? retries : 0); attempt++) {
+    try {
+      const res = await fetch(url, options);
+      if (canRetry && (res.status === 502 || res.status === 503 || res.status === 504) && attempt < retries) {
+        await new Promise((r) => setTimeout(r, retryDelayMs));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (!canRetry || attempt >= retries) throw err;
+      await new Promise((r) => setTimeout(r, retryDelayMs));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Network request failed');
+}
+
 function readCachedJson<T>(key: string): T | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -34,7 +60,7 @@ function writeCachedJson(key: string, data: unknown): void {
 export async function fetchDepartments(): Promise<Department[]> {
   const baseUrl = getApiBase();
   try {
-    const res = await fetch(`${baseUrl}/kiosk/departments`, { cache: 'no-store' });
+    const res = await fetchWithRetry(`${baseUrl}/kiosk/departments`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`Failed to fetch departments (${res.status})`);
     const data: Department[] = await res.json();
     if (Array.isArray(data) && data.length > 0) writeCachedJson('rekov_cached_departments', data);
@@ -63,7 +89,7 @@ export async function fetchDoctors(departmentId?: string): Promise<Doctor[]> {
     const url = departmentId
       ? `${baseUrl}/kiosk/doctors?department_id=${encodeURIComponent(departmentId)}`
       : `${baseUrl}/kiosk/doctors`;
-    const res = await fetch(url, { cache: 'no-store' });
+    const res = await fetchWithRetry(url, { cache: 'no-store' });
     if (!res.ok) throw new Error(`Failed to fetch doctors (${res.status})`);
     const data: Doctor[] = await res.json();
     if (!departmentId && Array.isArray(data)) writeCachedJson('rekov_cached_doctors', data);
@@ -88,7 +114,7 @@ export async function fetchDoctors(departmentId?: string): Promise<Doctor[]> {
 export async function fetchHealthCombos(): Promise<HealthComboPackage[]> {
   const baseUrl = getApiBase();
   try {
-    const res = await fetch(`${baseUrl}/kiosk/combos`, { cache: 'no-store' });
+    const res = await fetchWithRetry(`${baseUrl}/kiosk/combos`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`Failed to fetch combos (${res.status})`);
     const data: HealthComboPackage[] = await res.json();
     if (Array.isArray(data)) writeCachedJson('rekov_cached_combos', data);
@@ -132,13 +158,13 @@ export async function createTicket(payload: TicketCreateRequest): Promise<QueueT
 export async function getTicketStatus(ticketId: string): Promise<QueueTicket> {
   const baseUrl = getApiBase();
   try {
-    const directRes = await fetch(`${baseUrl}/queue/ticket/${encodeURIComponent(ticketId)}`, { cache: 'no-store' });
+    const directRes = await fetchWithRetry(`${baseUrl}/queue/ticket/${encodeURIComponent(ticketId)}`, { cache: 'no-store' });
     if (directRes.ok) {
       return await directRes.json();
     }
   } catch {}
   try {
-    const res = await fetch(`${baseUrl}/receptionist/tickets/search?query=${encodeURIComponent(ticketId)}`, { cache: 'no-store' });
+    const res = await fetchWithRetry(`${baseUrl}/receptionist/tickets/search?query=${encodeURIComponent(ticketId)}`, { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       const tickets: QueueTicket[] = data.tickets ?? data ?? [];
@@ -276,7 +302,7 @@ export interface BotRegistrationsResponse {
 }
 
 export async function getBotChannels(): Promise<BotChannelsResponse> {
-  const res = await fetch(`${getApiBase()}/bot/channels`, { cache: 'no-store' });
+  const res = await fetchWithRetry(`${getApiBase()}/bot/channels`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Failed to load chat channels (${res.status})`);
   return res.json();
 }
@@ -304,7 +330,7 @@ export function getQueueStreamUrl(): string {
 }
 
 export async function fetchQueueBoard(): Promise<QueueBoardResponse> {
-  const res = await fetch(`${getApiBase()}/queue/board`, { cache: 'no-store' });
+  const res = await fetchWithRetry(`${getApiBase()}/queue/board`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Failed to fetch queue board (${res.status})`);
   return await res.json();
 }
@@ -471,7 +497,7 @@ export async function synthesizeTTSAudio(
 export async function fetchSyncStatus(): Promise<any> {
   try {
     const baseUrl = getApiBase();
-    const res = await fetch(`${baseUrl}/sync/status`, { cache: 'no-store' });
+    const res = await fetchWithRetry(`${baseUrl}/sync/status`, { cache: 'no-store' });
     if (!res.ok) throw new Error('Failed to fetch sync status');
     return await res.json();
   } catch (err) {
@@ -514,7 +540,7 @@ function getStaffHeaders(extra?: Record<string, string>): Record<string, string>
 export const api = {
   get: async (path: string) => {
     const baseUrl = getApiBase();
-    const res = await fetch(`${baseUrl}${path}`, {
+    const res = await fetchWithRetry(`${baseUrl}${path}`, {
       cache: 'no-store',
       headers: getStaffHeaders(),
     });

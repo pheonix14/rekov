@@ -47,6 +47,7 @@ export interface AttachedDocument {
   type: string;
   scan_meta?: {
     document_type?: string;
+    category?: string;
     clinic_name?: string;
     doctor_name?: string;
     department_name?: string;
@@ -54,8 +55,11 @@ export interface AttachedDocument {
     doc_age?: number;
     doc_gender?: string;
     vitals?: Record<string, any>;
+    medications?: string[];
     symptoms?: string[];
     needs_review?: boolean;
+    ocr_engine?: string;
+    confidence?: number;
     ocr_excerpt?: string;
   };
 }

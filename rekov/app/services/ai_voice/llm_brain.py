@@ -121,6 +121,9 @@ def _sanitize_messages_no_pii(messages: List[dict], extra_names: Optional[List[s
 
 _llm_lock = threading.Lock()
 _gen_lock = threading.Lock()
+_warm_guard = threading.Lock()
+_warm_started = False
+_warm_in_progress = False
 _local_tokenizer = None
 _local_model = None
 _local_load_attempted = False
@@ -203,6 +206,7 @@ def _ensure_local_qwen() -> Tuple[Any, Any]:
 
         _local_load_attempted = True
         try:
+            t0 = time.monotonic()
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -210,7 +214,6 @@ def _ensure_local_qwen() -> Tuple[Any, Any]:
             cpu_cnt = os.cpu_count() or 8
             torch.set_num_threads(min(8, max(4, cpu_cnt // 2)))
 
-            t0 = time.monotonic()
             tok = AutoTokenizer.from_pretrained(_LOCAL_MODEL_ID, local_files_only=True)
             mod = AutoModelForCausalLM.from_pretrained(
                 _LOCAL_MODEL_ID,
@@ -230,21 +233,36 @@ def _ensure_local_qwen() -> Tuple[Any, Any]:
             return None, None
 
 
-def warm_llm_async() -> None:
+def warm_llm_async(delay_s: float = 2.0) -> None:
     """Delay local neural warmup slightly so HTTP routes bind & respond instantly at boot."""
-    def _warm():
-        time.sleep(2.0)
-        _ensure_local_qwen()
+    global _warm_started, _warm_in_progress
+    if _local_model is not None or _local_load_error is not None:
+        return
+    with _warm_guard:
+        if _warm_started or _local_model is not None:
+            return
+        _warm_started = True
+        _warm_in_progress = True
 
-    threading.Thread(target=_warm, daemon=True).start()
+    def _warm():
+        global _warm_in_progress
+        try:
+            if delay_s > 0:
+                time.sleep(delay_s)
+            _ensure_local_qwen()
+        finally:
+            _warm_in_progress = False
+
+    threading.Thread(target=_warm, name="QwenWarm", daemon=True).start()
 
 
 def get_llm_status() -> dict:
     return {
         "local_model_id": _LOCAL_MODEL_ID,
         "local_ready": _local_model is not None,
+        "local_warming": _warm_in_progress,
         "local_error": _local_load_error,
-        "active_backend": _active_backend_name if _local_model is not None else "fallback",
+        "active_backend": _active_backend_name if _local_model is not None else ("warming" if _warm_in_progress else "fallback"),
     }
 
 
@@ -465,7 +483,7 @@ def _call_cloud_openai_compatible(messages: List[dict], hf_token: str = "") -> O
     return None
 
 
-def _call_local_qwen(messages: List[dict], max_new_tokens: int = 64, max_time: float = 22.0) -> Optional[str]:
+def _call_local_qwen(messages: List[dict], max_new_tokens: int = 64, max_time: float = 12.0) -> Optional[str]:
     tok, mod = _ensure_local_qwen()
     if tok is None or mod is None:
         return None
@@ -545,6 +563,11 @@ def generate_llm_reply(
         return None
 
     def _try_local() -> Optional[Tuple[str, str]]:
+        # Never block active HTTP/chat turns for 50-70s on cold PyTorch/transformers import;
+        # warm asynchronously in background and respond immediately with cloud/deterministic fallback.
+        if _local_model is None and (_warm_in_progress or os.getenv("REKOV_NONBLOCKING_COLD_LLM", "0") == "1"):
+            warm_llm_async(delay_s=0.0)
+            return None
         raw = _call_local_qwen(messages, max_new_tokens=max_new_tokens)
         if raw:
             return clean_reply_text(raw, finish_sentence=True), f"offline:{_LOCAL_MODEL_ID}"

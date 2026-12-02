@@ -196,6 +196,8 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
     sendFileInChat,
     speechLang,
     setSpeechLang,
+    intakeStage,
+    flushSpeech,
     processingText,
     processingElapsed,
     clearChat,
@@ -687,10 +689,33 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
               : isHearingUser
               ? liveTranscript
                 ? `"${liveTranscript}"`
+                : intakeStage === 'ASK_NAME'
+                ? 'listening patiently — speak slowly or spell (D A L...)'
                 : 'hearing you . (speak clearly)'
               : statusText}
           </span>
         </button>
+
+        {isHearingUser && ['ASK_NAME', 'ASK_PHONE', 'ASK_AGE'].includes(intakeStage) && (
+          <div style={{ marginTop: 6, display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              onClick={flushSpeech}
+              style={{
+                background: 'rgba(48, 209, 88, 0.2)',
+                border: '1px solid rgba(48, 209, 88, 0.65)',
+                color: '#86efac',
+                borderRadius: 8,
+                padding: '3px 10px',
+                fontSize: 10,
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              Done Speaking ✓
+            </button>
+          </div>
+        )}
 
         {/* Live RMS Audio Level Bar / Animated Processing Progress + Active Engine */}
         <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -950,7 +975,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                           AVAILABLE NOW
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          {m.actionData.available.slice(0, 6).map((d: any) => (
+                          {m.actionData.available.slice(0, 8).map((d: any) => (
                             <button
                               key={d.id}
                               type="button"
@@ -979,7 +1004,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                           BUSY (ACTIVE QUEUE)
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          {m.actionData.busy.slice(0, 6).map((d: any) => (
+                          {m.actionData.busy.slice(0, 8).map((d: any) => (
                             <button
                               key={d.id}
                               type="button"

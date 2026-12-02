@@ -89,14 +89,20 @@ def _patch_vosk_destructors() -> None:
                         pass
 
         def _safe_model_del(mod_obj) -> None:
-            # Keep singleton Model handle alive until OS teardown to avoid libvosk.dll_unloaded access violations
-            if _vosk_shutting_down or sys.is_finalizing():
-                return
-            mod_obj._handle = _v_ffi.NULL
+            # Keep singleton/native model handles from running C++ destructors during DLL unload
+            try:
+                if hasattr(mod_obj, "_handle"):
+                    mod_obj._handle = _v_ffi.NULL
+            except Exception:
+                pass
 
         vosk.KaldiRecognizer.__del__ = _safe_rec_free
         vosk.KaldiRecognizer.close = _safe_rec_free
         vosk.Model.__del__ = _safe_model_del
+        for cls_name in ("SpkModel", "BatchModel", "BatchRecognizer"):
+            cls_obj = getattr(vosk, cls_name, None)
+            if cls_obj is not None and hasattr(cls_obj, "__del__"):
+                cls_obj.__del__ = _safe_model_del
         _vosk_patched = True
     except Exception:
         pass
@@ -224,9 +230,225 @@ def delete_learned_correction(heard: str) -> dict:
 _FILLER_NOISE_WORDS = {
     "and", "if", "the", "a", "an", "in", "on", "at", "of", "to", "for", "from",
     "is", "it", "or", "but", "so", "as", "be", "by", "this", "that", "they",
-    "we", "he", "she", "you", "your", "our", "uh", "um", "er", "erm", "ah", "oh",
-    "eh", "hm", "hmm", "huh", "mhm", "uhh", "umm", "hah", "haha", "fart", "blah",
+    "we", "he", "she", "you", "your", "our", "will", "win", "though", "although",
+    "there", "here", "then", "now", "well", "just", "uh", "um", "er", "erm", "ah",
+    "oh", "eh", "hm", "hmm", "huh", "mhm", "uhh", "umm", "hah", "haha", "fart", "blah",
 }
+
+_COMMON_ASR_GARBAGE_PHRASES = {
+    "they will win", "it will win", "the will win", "though", "although",
+    "thank you", "you know", "what is", "there is",
+}
+
+_DEVANAGARI_EXACT_NAMES: Dict[str, str] = {
+    "दलविंदर": "Dalwinder",
+    "दलविन्दर": "Dalwinder",
+    "दिलविंदर": "Dalwinder",
+    "बलविंदर": "Balwinder",
+    "कुलविंदर": "Kulwinder",
+    "राजिंदर": "Rajinder",
+    "सुरिंदर": "Surinder",
+    "देविंदर": "Devinder",
+    "रविंदर": "Ravinder",
+    "सतिंदर": "Satinder",
+    "परमिंदर": "Parminder",
+    "महिंदर": "Mahender",
+    "नरिंदर": "Narender",
+    "जोगिंदर": "Joginder",
+    "मोहिंदर": "Mohinder",
+    "लखविंदर": "Lakhwinder",
+    "हरजिंदर": "Harjinder",
+    "अमरिंदर": "Amrinder",
+    "हरप्रीत": "Harpreet",
+    "गुरप्रीत": "Gurpreet",
+    "जसप्रीत": "Jaspreet",
+    "मनप्रीत": "Manpreet",
+    "तरनप्रीत": "Taranpreet",
+    "सिमरनजीत": "Simranjeet",
+    "रणजीत": "Ranjit",
+    "चरनजीत": "Charanjit",
+    "अमरजीत": "Amarjit",
+    "इंदरजीत": "Inderjit",
+    "परमजीत": "Paramjit",
+    "सुखदेव": "Sukhdev",
+    "हरदीप": "Hardeep",
+    "मनदीप": "Mandeep",
+    "संदीप": "Sandeep",
+    "कुलदीप": "Kuldeep",
+    "प्रदीप": "Pradeep",
+    "जयदीप": "Jaideep",
+    "गगनदीप": "Gagandeep",
+    "सिंह": "Singh",
+    "सिंघ": "Singh",
+    "कौर": "Kaur",
+    "गिल": "Gill",
+    "संधू": "Sandhu",
+    "सिद्धू": "Sidhu",
+    "ढिल्लों": "Dhillon",
+    "शर्मा": "Sharma",
+    "वर्मा": "Verma",
+    "गुप्ता": "Gupta",
+    "पटेल": "Patel",
+    "खान": "Khan",
+    "कुमार": "Kumar",
+    "यादव": "Yadav",
+    "जोशी": "Joshi",
+    "मिश्रा": "Mishra",
+    "तिवारी": "Tiwari",
+    "पांडे": "Pandey",
+    "जैन": "Jain",
+    "अग्रवाल": "Agarwal",
+    "कपूर": "Kapoor",
+    "मल्होत्रा": "Malhotra",
+    "चोपड़ा": "Chopra",
+    "भाटिया": "Bhatia",
+    "नायर": "Nair",
+    "अय्यर": "Iyer",
+    "मेनन": "Menon",
+    "रेड्डी": "Reddy",
+    "राव": "Rao",
+    "सेन": "Sen",
+    "दास": "Das",
+    "रॉय": "Roy",
+    "राजू": "Raju",
+    "काजू": "Kaju",
+    "अमित": "Amit",
+    "राहुल": "Rahul",
+    "रोहन": "Rohan",
+    "राजेश": "Rajesh",
+    "सुरेश": "Suresh",
+    "महेश": "Mahesh",
+    "रमेश": "Ramesh",
+    "दिनेश": "Dinesh",
+    "आरव": "Aarav",
+    "करण": "Karan",
+    "वकार": "Waqar",
+    "रदर": "Rader",
+    "चौधरी": "Choudhary",
+    "ठाकुर": "Thakur",
+    "चौहान": "Chauhan",
+    "राठौड़": "Rathore",
+    "देशमुख": "Deshmukh",
+    "कुलकर्णी": "Kulkarni",
+}
+
+_DEV_INDEP_VOWELS = {
+    "\u0905": "a", "\u0906": "aa", "\u0907": "i", "\u0908": "ee",
+    "\u0909": "u", "\u090a": "oo", "\u090b": "ri", "\u090f": "e",
+    "\u0910": "ai", "\u0913": "o", "\u0914": "au", "\u0911": "o",
+}
+
+_DEV_CONSONANTS = {
+    "\u0915": "k", "\u0916": "kh", "\u0917": "g", "\u0918": "gh", "\u0919": "ng",
+    "\u091a": "ch", "\u091b": "chh", "\u091c": "j", "\u091d": "jh", "\u091e": "ny",
+    "\u091f": "t", "\u0920": "th", "\u0921": "d", "\u0922": "dh", "\u0923": "n",
+    "\u0924": "t", "\u0925": "th", "\u0926": "d", "\u0927": "dh", "\u0928": "n",
+    "\u092a": "p", "\u092b": "ph", "\u092c": "b", "\u092d": "bh", "\u092e": "m",
+    "\u092f": "y", "\u0930": "r", "\u0932": "l", "\u0935": "v",
+    "\u0936": "sh", "\u0937": "sh", "\u0938": "s", "\u0939": "h",
+    "\u0958": "q", "\u0959": "kh", "\u095a": "gh", "\u095b": "z",
+    "\u095c": "d", "\u095d": "dh", "\u095e": "f", "\u095f": "y",
+}
+
+_DEV_MATRAS = {
+    "\u093e": "a", "\u093f": "i", "\u0940": "i", "\u0941": "u", "\u0942": "u",
+    "\u0943": "ri", "\u0947": "e", "\u0948": "ai", "\u094b": "o", "\u094c": "au",
+    "\u0945": "e", "\u0949": "o",
+}
+
+
+def _transliterate_devanagari_word(word: str) -> str:
+    clean = re.sub(r"[^\u0900-\u097F]", "", word or "")
+    if not clean:
+        return word
+    if clean in _DEVANAGARI_EXACT_NAMES:
+        return _DEVANAGARI_EXACT_NAMES[clean]
+
+    out: List[str] = []
+    n = len(clean)
+    i = 0
+    while i < n:
+        ch = clean[i]
+        nxt = clean[i + 1] if i + 1 < n else ""
+        if ch in _DEV_INDEP_VOWELS:
+            out.append(_DEV_INDEP_VOWELS[ch])
+            i += 1
+            continue
+        if ch in _DEV_CONSONANTS:
+            base = _DEV_CONSONANTS[ch]
+            if nxt == "\u093c":  # nukta
+                nukta_map = {"k": "q", "kh": "kh", "g": "gh", "j": "z", "ph": "f", "d": "d", "dh": "dh"}
+                base = nukta_map.get(base, base)
+                i += 1
+                nxt = clean[i + 1] if i + 1 < n else ""
+            out.append(base)
+            if nxt == "\u094d":  # virama/halant
+                i += 2
+            elif nxt in _DEV_MATRAS:
+                out.append(_DEV_MATRAS[nxt])
+                i += 2
+            else:
+                # Apply inherent 'a' unless final consonant of word
+                if i < n - 1 and nxt not in ("\u0902", "\u0901", "\u0903"):
+                    out.append("a")
+                elif nxt in ("\u0902", "\u0901"):
+                    out.append("a")
+                i += 1
+            continue
+        if ch in ("\u0902", "\u0901"):  # anusvara / chandrabindu
+            out.append("n")
+        elif ch == "\u0903":  # visarga
+            out.append("h")
+        i += 1
+
+    joined = "".join(out).strip()
+    if not joined:
+        return word
+    return joined[:1].upper() + joined[1:]
+
+
+def transliterate_devanagari_to_roman(text: str) -> str:
+    """Convert Devanagari Indian names cleanly into Roman script while leaving Latin words intact."""
+    raw = (text or "").strip()
+    if not raw or not any("\u0900" <= c <= "\u097F" for c in raw):
+        return raw
+    parts = re.split(r"(\s+)", raw)
+    converted: List[str] = []
+    for p in parts:
+        if not p or p.isspace():
+            converted.append(p)
+        elif any("\u0900" <= c <= "\u097F" for c in p):
+            converted.append(_transliterate_devanagari_word(p))
+        else:
+            converted.append(p)
+    return "".join(converted).strip()
+
+
+def _is_noise_or_filler_phrase(txt: str) -> bool:
+    low = _normalize_phrase(txt)
+    if not low:
+        return True
+    if low in _COMMON_ASR_GARBAGE_PHRASES:
+        return True
+    toks = low.split()
+    return all(t in _FILLER_NOISE_WORDS for t in toks)
+
+
+def _looks_like_spelled_letters(txt: str) -> bool:
+    raw = (txt or "").strip()
+    if not raw:
+        return False
+    toks = re.findall(r"[A-Za-z]+", raw)
+    if not toks:
+        return False
+    single_alpha = sum(1 for t in toks if len(t) == 1)
+    if single_alpha >= 2:
+        return True
+    if re.search(r"\b[A-Za-z]\s+(?:for|as\s+in|like)\s+", raw, re.IGNORECASE):
+        return True
+    if toks[-1].lower() in {"for", "double"} or (len(toks) == 1 and len(toks[0]) == 1):
+        return True
+    return False
 
 _STRIPPABLE_FILLERS = {
     "uh", "um", "uhh", "umm", "er", "erm", "ah", "oh", "eh", "hm", "hmm",
@@ -248,13 +470,17 @@ _CLINICAL_OR_INTENT_HINTS = {
 }
 
 
-def is_meaningful_utterance(text: str) -> bool:
-    """Return True if utterance contains at least one meaningful word beyond pure noise/filler."""
+def is_meaningful_utterance(text: str, intake_stage: str = "") -> bool:
+    """Return True if utterance contains meaningful content (allowing single spelled letters in ASK_NAME)."""
     tokens = re.findall(r"[a-z0-9\u0900-\u097f']+", (text or "").lower())
     if not tokens:
         return False
     if any(t.isdigit() for t in tokens):
         return True
+    st_up = str(intake_stage or "").upper()
+    if st_up in ("ASK_NAME", "CONFIRM_NAME"):
+        if any(len(t) == 1 and t.isalpha() for t in tokens):
+            return True
     if all(t in _FILLER_NOISE_WORDS for t in tokens):
         return False
     if len(tokens) == 1 and len(tokens[0]) <= 1:
@@ -330,13 +556,12 @@ def get_vosk_model():
     global _vosk_model, _vosk_checked
     if _vosk_shutting_down or sys.is_finalizing():
         return None
-    if _vosk_checked:
-        return _vosk_model
 
     with _vosk_lock:
+        if _vosk_shutting_down or sys.is_finalizing():
+            return None
         if _vosk_checked:
             return _vosk_model
-        _vosk_checked = True
         try:
             import vosk
             _patch_vosk_destructors()
@@ -350,6 +575,8 @@ def get_vosk_model():
             logger.warning("[STT] Vosk model directory not found; using Google STT only.")
         except Exception as e:
             logger.warning("[STT] Could not load Vosk model: %s", e)
+        finally:
+            _vosk_checked = True
         return _vosk_model
 
 
@@ -457,19 +684,51 @@ def _google_recognize_sync(pcm_bytes: bytes, lang: str = "en-IN") -> str:
         return ""
 
 
+def _score_name_stt_candidate(
+    text: str,
+    engine: str,
+    *,
+    prefer_roman: bool = True,
+) -> tuple[float, str]:
+    """Rank ASR hypotheses during ASK_NAME to resist filler glitches on Indian accents & names."""
+    clean = (text or "").strip()
+    if not clean:
+        return -100.0, ""
+    if _is_noise_or_filler_phrase(clean):
+        return -10.0, clean
+    has_dev = any("\u0900" <= c <= "\u097F" for c in clean)
+    display = transliterate_devanagari_to_roman(clean) if (has_dev and prefer_roman) else clean
+    score = 10.0
+    toks = [t for t in re.split(r"\s+", display) if t]
+    if _looks_like_spelled_letters(display):
+        score += 18.0
+    if len(toks) >= 2:
+        score += 8.0
+    # Slight priority boost when Scribe / Google en-IN produce multi-letter non-filler names
+    if engine.startswith("elevenlabs"):
+        score += 3.0
+    elif "en-IN" in engine:
+        score += 2.5
+    elif has_dev:
+        score += 2.0
+    # Penalize isolated ultra-short 2-3 char common words unless spelled
+    if len(toks) == 1 and len(toks[0]) <= 3 and not _looks_like_spelled_letters(display):
+        score -= 4.0
+    return score, display
+
+
 async def transcribe_pcm_hybrid(
     pcm_bytes: bytes,
     vosk_hint: str = "",
     lang: str = "auto",
     use_google: bool = True,
+    intake_stage: str = "START",
 ) -> Tuple[str, str]:
     """
     Transcribe buffered 16kHz 16-bit mono PCM speech into text.
-    Priority for active chat speech:
-      1. ElevenLabs Scribe v2 (high accuracy on Indian names, accents, Hindi & clinical terms)
-      2. Google STT dual Indian English (en-IN) + Hindi (hi-IN)
-      3. Local Vosk Indian English (en-IN) offline fallback
-    Automatically applies learned user accent corrections.
+    During active chat, runs ElevenLabs Scribe v2 + Google en-IN/hi-IN in parallel (<4.2s max),
+    prefers Indian accents / spelled names over stray filler words in ASK_NAME, and automatically
+    transliterates Devanagari names to Roman script when the UI session is in English/Auto.
     """
     if not pcm_bytes or len(pcm_bytes) < 3200:
         clean_hint, fixed = apply_learned_correction(vosk_hint.strip())
@@ -497,14 +756,20 @@ async def transcribe_pcm_hybrid(
     if req_lang.lower() in ("en-us", "en", ""):
         req_lang = "en-IN"
 
+    stage_up = str(intake_stage or "START").upper()
+    is_name_stage = stage_up in ("ASK_NAME", "CONFIRM_NAME")
+    is_digit_or_form_stage = is_name_stage or stage_up in ("ASK_PHONE", "CONFIRM_PHONE", "ASK_AGE", "CONFIRM_AGE")
+
     samples = np.frombuffer(pcm_bytes[: (len(pcm_bytes) // 2) * 2], dtype=np.int16)
     pcm_rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2))) if samples.size else 0.0
-    has_audible_speech = pcm_rms >= 32.0 or len(resolved_vosk) > 0
+    has_audible_speech = pcm_rms >= 26.0 or len(resolved_vosk) > 0
 
-    if use_google and len(pcm_bytes) >= 5200 and has_audible_speech:
-        if req_lang == "auto":
+    candidates: List[Tuple[str, str]] = []
+    if use_google and len(pcm_bytes) >= 4800 and has_audible_speech:
+        if req_lang == "auto" or is_name_stage:
+            # Query BOTH Indian English and Hindi endpoints in parallel during Indian name capture
             google_specs = [("google-en-IN", "en-IN"), ("google-hi-IN", "hi-IN")]
-            el_lang = "auto"
+            el_lang = "auto" if req_lang == "auto" else req_lang
         elif req_lang.startswith("hi"):
             google_specs = [("google-hi-IN", "hi-IN"), ("google-en-IN", "en-IN")]
             el_lang = "hi"
@@ -512,48 +777,58 @@ async def transcribe_pcm_hybrid(
             google_specs = [(f"google-{req_lang}", req_lang)]
             el_lang = req_lang
 
-        # 1. Primary cloud ASR: ElevenLabs Scribe v2 (never discarded if Google stalls)
+        coros = []
+        eng_names: List[str] = []
         if is_elevenlabs_stt_ready():
+            coros.append(asyncio.wait_for(asyncio.to_thread(_elevenlabs_scribe_sync, pcm_bytes, el_lang), timeout=4.2))
+            eng_names.append("elevenlabs-scribe-v2")
+        for g_eng, glang in google_specs:
+            coros.append(asyncio.wait_for(asyncio.to_thread(_google_recognize_sync, pcm_bytes, glang), timeout=4.0))
+            eng_names.append(g_eng)
+
+        if coros:
             try:
-                el_text = await asyncio.wait_for(
-                    asyncio.to_thread(_elevenlabs_scribe_sync, pcm_bytes, el_lang),
-                    timeout=8.0,
-                )
-                if el_text:
-                    corr, was_fixed = apply_learned_correction(el_text)
-                    if was_fixed:
-                        return (corr, "learned+elevenlabs-scribe-v2")
-                    return (el_text, "elevenlabs-scribe-v2")
-            except asyncio.TimeoutError:
-                pass
+                results = await asyncio.gather(*coros, return_exceptions=True)
+                for idx, eng_name in enumerate(eng_names):
+                    res = results[idx]
+                    if isinstance(res, str) and res.strip():
+                        candidates.append((eng_name, res.strip()))
             except Exception:
                 pass
 
-        # 2. Fallback cloud ASR: Google STT
-        try:
-            tasks = [asyncio.to_thread(_google_recognize_sync, pcm_bytes, glang) for _, glang in google_specs]
-            results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=4.0)
-            google_candidates = [
-                (eng_name, results[idx] if isinstance(results[idx], str) else "")
-                for idx, (eng_name, _) in enumerate(google_specs)
-            ]
-            for eng_name, cand_txt in google_candidates:
-                if cand_txt:
-                    corr, was_fixed = apply_learned_correction(cand_txt)
-                    if was_fixed:
-                        return (corr, f"learned+{eng_name}")
-            for eng_name, cand_txt in google_candidates:
-                if cand_txt:
-                    return (cand_txt, eng_name)
-        except asyncio.TimeoutError:
-            pass
-        except Exception:
-            pass
-
     if resolved_vosk:
-        fixed_txt, was_fixed = apply_learned_correction(resolved_vosk)
-        return (fixed_txt, "learned+vosk" if was_fixed else "vosk")
-    return ("", "none")
+        candidates.append(("vosk", resolved_vosk))
+
+    if not candidates:
+        return ("", "none")
+
+    # Prioritize explicitly learned user overrides across any engine
+    for eng_name, raw_txt in candidates:
+        corr, was_fixed = apply_learned_correction(raw_txt)
+        if was_fixed and corr:
+            return (corr, f"learned+{eng_name}")
+
+    # Name / Indian-accent ranking: avoid returning filler garbage when another engine decoded the name
+    if is_name_stage or req_lang == "auto" or is_digit_or_form_stage:
+        prefer_roman = not req_lang.lower().startswith("hi")
+        best_score = -999.0
+        best_val = ""
+        best_eng = "none"
+        for eng_name, raw_txt in candidates:
+            sc, normalized = _score_name_stt_candidate(raw_txt, eng_name, prefer_roman=prefer_roman)
+            if sc > best_score and normalized:
+                best_score = sc
+                best_val = normalized
+                best_eng = (
+                    f"{eng_name}+translit"
+                    if any("\u0900" <= c <= "\u097F" for c in raw_txt) and normalized != raw_txt
+                    else eng_name
+                )
+        if best_val:
+            return (best_val, best_eng)
+
+    first_eng, first_txt = candidates[0]
+    return (first_txt, first_eng)
 
 
 def decode_audio_to_pcm16k(raw_bytes: bytes, filename: str = "audio.webm") -> bytes:
@@ -595,21 +870,24 @@ _CMD_GRAMMAR = json.dumps([
 class SpeechStreamSession:
     """
     Stateful streaming STT processor for a continuous 16kHz 16-bit mono PCM stream.
-    Performs adaptive RMS VAD + Vosk command-grammar boost + Indian-English/Hindi Google STT
-    + self-learning phrase correction.
+    Performs adaptive RMS VAD + stage-aware silence patience (slow/spelled Indian names) +
+    Vosk command-grammar boost + parallel Indian-English/Hindi STT + correction memory.
     """
 
-    def __init__(self, lang: str = "en-IN", use_google: bool = True):
+    def __init__(self, lang: str = "en-IN", use_google: bool = True, intake_stage: str = "START"):
         self.lang = lang or "en-IN"
         self.use_google = use_google
-        self.model = get_vosk_model()
+        self.intake_stage = str(intake_stage or "START").upper()
+        self._closed = False
+        self.model = None if (_vosk_shutting_down or sys.is_finalizing()) else get_vosk_model()
         self.rec = None
         self.cmd_rec = None
-        if self.model is not None:
+        if self.model is not None and not _vosk_shutting_down and not sys.is_finalizing():
             import vosk
             with _vosk_call_lock:
-                self.rec = vosk.KaldiRecognizer(self.model, 16000)
-                self.cmd_rec = vosk.KaldiRecognizer(self.model, 16000, _CMD_GRAMMAR)
+                if not _vosk_shutting_down and not sys.is_finalizing():
+                    self.rec = vosk.KaldiRecognizer(self.model, 16000)
+                    self.cmd_rec = vosk.KaldiRecognizer(self.model, 16000, _CMD_GRAMMAR)
 
         self.noise_floor: float = 28.0
         self.speech_buffer = bytearray()
@@ -622,6 +900,7 @@ class SpeechStreamSession:
 
     def close(self) -> None:
         """Deterministically free Vosk C++ recognizers under lock."""
+        self._closed = True
         with _vosk_call_lock:
             for attr in ("rec", "cmd_rec"):
                 r = getattr(self, attr, None)
@@ -640,6 +919,10 @@ class SpeechStreamSession:
         """Switch between lightweight offline wake-word standby and full hybrid chat STT."""
         self.use_google = (mode != "wake")
 
+    def set_intake_stage(self, stage: str):
+        if stage and str(stage).strip():
+            self.intake_stage = str(stage).strip().upper()
+
     def _compute_rms(self, pcm_bytes: bytes) -> float:
         if len(pcm_bytes) < 2:
             return 0.0
@@ -648,13 +931,60 @@ class SpeechStreamSession:
             return 0.0
         return float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
 
+    async def flush_utterance(self, on_processing=None) -> dict:
+        """Force-flush accumulated buffered speech immediately (e.g., user tapped Done Speaking)."""
+        if self._closed or _vosk_shutting_down or sys.is_finalizing():
+            return {}
+        if not self.speech_buffer and not self.current_vosk_text:
+            return {}
+
+        tail_vosk = ""
+        try:
+            with _vosk_call_lock:
+                rec = self.rec
+                if rec is not None and not self._closed and not _vosk_shutting_down and not sys.is_finalizing():
+                    tail_vosk = (json.loads(rec.FinalResult()).get("text") or "").strip()
+        except Exception:
+            tail_vosk = ""
+
+        combined_vosk = f"{self.current_vosk_text} {tail_vosk}".strip()
+        buf = bytes(self.speech_buffer)
+        had_enough_voice = self.voice_bytes >= 1800 or len(combined_vosk) > 0
+
+        self.speech_buffer.clear()
+        self.is_speech_active = False
+        self.voice_bytes = 0
+        self.silence_ms = 0.0
+        self.last_partial = ""
+        self.current_vosk_text = ""
+
+        events: dict = {}
+        if had_enough_voice:
+            if on_processing is not None:
+                try:
+                    await on_processing(combined_vosk)
+                except Exception:
+                    pass
+            final_text, engine = await transcribe_pcm_hybrid(
+                buf,
+                vosk_hint=combined_vosk,
+                lang=self.lang,
+                use_google=self.use_google,
+                intake_stage=self.intake_stage,
+            )
+            events["utterance_done"] = True
+            events["engine"] = engine
+            if final_text and len(final_text.strip()) >= 1:
+                events["final"] = final_text.strip()
+        return events
+
     async def feed_pcm(self, pcm_bytes: bytes, on_processing=None) -> dict:
-        if not pcm_bytes:
+        if not pcm_bytes or self._closed or _vosk_shutting_down or sys.is_finalizing():
             return {}
 
         chunk_ms = (len(pcm_bytes) / 2.0) / 16.0
         rms = self._compute_rms(pcm_bytes)
-        threshold = max(40.0, self.noise_floor * 1.75)
+        threshold = max(36.0, self.noise_floor * 1.65)
         speaking_now = rms > threshold
 
         if not speaking_now and not self.is_speech_active:
@@ -666,53 +996,59 @@ class SpeechStreamSession:
         }
 
         # Grammar-boosted command spotter catches "yes yes yes" / "stop stop stop" / "start chat" cleanly even offline
-        if self.cmd_rec is not None:
-            try:
-                with _vosk_call_lock:
-                    if self.cmd_rec.AcceptWaveform(pcm_bytes):
-                        cmd_txt = (json.loads(self.cmd_rec.Result()).get("text") or "").strip()
+        try:
+            cmd_txt = ""
+            with _vosk_call_lock:
+                cmd_rec = self.cmd_rec
+                if cmd_rec is not None and not self._closed and not _vosk_shutting_down and not sys.is_finalizing():
+                    if cmd_rec.AcceptWaveform(pcm_bytes):
+                        cmd_txt = (json.loads(cmd_rec.Result()).get("text") or "").strip()
                     else:
-                        cmd_txt = (json.loads(self.cmd_rec.PartialResult()).get("partial") or "").strip()
-                if cmd_txt and cmd_txt != "[unk]" and any(
-                    c in cmd_txt for c in (
-                        "yes yes", "ok ok", "stop stop",
-                        "start chat", "open chat", "begin chat",
-                        "cancel chat", "stop chat", "close chat", "end chat",
-                    )
-                ):
-                    events["partial"] = cmd_txt
-            except Exception:
-                pass
+                        cmd_txt = (json.loads(cmd_rec.PartialResult()).get("partial") or "").strip()
+            if cmd_txt and cmd_txt != "[unk]" and any(
+                c in cmd_txt for c in (
+                    "yes yes", "ok ok", "stop stop",
+                    "start chat", "open chat", "begin chat",
+                    "cancel chat", "stop chat", "close chat", "end chat",
+                )
+            ):
+                events["partial"] = cmd_txt
+        except Exception:
+            pass
 
         vosk_utterance_finished = False
-        if self.rec is not None:
-            try:
-                with _vosk_call_lock:
-                    accepted = self.rec.AcceptWaveform(pcm_bytes)
+        try:
+            accepted = False
+            phrase = ""
+            partial = ""
+            with _vosk_call_lock:
+                rec = self.rec
+                if rec is not None and not self._closed and not _vosk_shutting_down and not sys.is_finalizing():
+                    accepted = rec.AcceptWaveform(pcm_bytes)
                     if accepted:
-                        res = json.loads(self.rec.Result())
+                        res = json.loads(rec.Result())
                         phrase = (res.get("text") or "").strip()
                     else:
-                        partial = (json.loads(self.rec.PartialResult()).get("partial") or "").strip()
-                if accepted:
-                    if phrase:
-                        self.current_vosk_text = f"{self.current_vosk_text} {phrase}".strip()
-                        vosk_utterance_finished = True
-                elif partial and partial != self.last_partial:
-                    self.last_partial = partial
-                    combined_p = f"{self.current_vosk_text} {partial}".strip()
-                    fixed_p, was_fixed_p = apply_learned_correction(combined_p)
-                    if "partial" not in events or was_fixed_p:
-                        events["partial"] = fixed_p
-                    if not speaking_now:
-                        speaking_now = True
-                        events["speaking"] = True
-            except Exception:
-                pass
+                        partial = (json.loads(rec.PartialResult()).get("partial") or "").strip()
+            if accepted:
+                if phrase:
+                    self.current_vosk_text = f"{self.current_vosk_text} {phrase}".strip()
+                    vosk_utterance_finished = True
+            elif partial and partial != self.last_partial:
+                self.last_partial = partial
+                combined_p = f"{self.current_vosk_text} {partial}".strip()
+                fixed_p, was_fixed_p = apply_learned_correction(combined_p)
+                if "partial" not in events or was_fixed_p:
+                    events["partial"] = fixed_p
+                if not speaking_now:
+                    speaking_now = True
+                    events["speaking"] = True
+        except Exception:
+            pass
 
         self.pre_roll.extend(pcm_bytes)
-        if len(self.pre_roll) > 7680:
-            del self.pre_roll[: len(self.pre_roll) - 7680]
+        if len(self.pre_roll) > 9600:
+            del self.pre_roll[: len(self.pre_roll) - 9600]
 
         if speaking_now:
             if not self.is_speech_active:
@@ -727,43 +1063,33 @@ class SpeechStreamSession:
             self.speech_buffer.extend(pcm_bytes)
             self.silence_ms += chunk_ms
 
-        utterance_too_long = len(self.speech_buffer) >= (16000 * 2 * 14)
-        silence_ended = self.is_speech_active and self.silence_ms >= 880.0
+        live_text_hint = f"{self.current_vosk_text} {self.last_partial}".strip()
+        is_name_patience = self.use_google and (
+            self.intake_stage in ("ASK_NAME", "CONFIRM_NAME")
+            or _looks_like_spelled_letters(live_text_hint)
+        )
+        is_form_patience = self.use_google and self.intake_stage in (
+            "ASK_PHONE", "CONFIRM_PHONE", "ASK_AGE", "CONFIRM_AGE",
+        )
 
-        if (vosk_utterance_finished and self.silence_ms >= 420.0) or silence_ended or utterance_too_long:
-            tail_vosk = ""
-            if self.rec is not None:
-                try:
-                    with _vosk_call_lock:
-                        tail_vosk = (json.loads(self.rec.FinalResult()).get("text") or "").strip()
-                except Exception:
-                    tail_vosk = ""
+        if is_name_patience:
+            silence_limit_ms = 3100.0 if _looks_like_spelled_letters(live_text_hint) else 2500.0
+            max_buffer_bytes = 16000 * 2 * 28
+            allow_fast_vosk_cut = False
+        elif is_form_patience:
+            silence_limit_ms = 2100.0
+            max_buffer_bytes = 16000 * 2 * 20
+            allow_fast_vosk_cut = False
+        else:
+            silence_limit_ms = 1150.0
+            max_buffer_bytes = 16000 * 2 * 16
+            allow_fast_vosk_cut = vosk_utterance_finished and self.silence_ms >= 680.0
 
-            combined_vosk = f"{self.current_vosk_text} {tail_vosk}".strip()
-            buf = bytes(self.speech_buffer)
-            had_enough_voice = self.voice_bytes >= 2200 or len(combined_vosk) > 0
+        utterance_too_long = len(self.speech_buffer) >= max_buffer_bytes
+        silence_ended = self.is_speech_active and self.silence_ms >= silence_limit_ms
 
-            self.speech_buffer.clear()
-            self.is_speech_active = False
-            self.voice_bytes = 0
-            self.silence_ms = 0.0
-            self.last_partial = ""
-            self.current_vosk_text = ""
-
-            if had_enough_voice:
-                if on_processing is not None:
-                    try:
-                        await on_processing(combined_vosk)
-                    except Exception:
-                        pass
-                final_text, engine = await transcribe_pcm_hybrid(
-                    buf,
-                    vosk_hint=combined_vosk,
-                    lang=self.lang,
-                    use_google=self.use_google,
-                )
-                if final_text and len(final_text.strip()) >= 1:
-                    events["final"] = final_text.strip()
-                    events["engine"] = engine
+        if allow_fast_vosk_cut or silence_ended or utterance_too_long:
+            flushed = await self.flush_utterance(on_processing=on_processing)
+            events.update(flushed)
 
         return events

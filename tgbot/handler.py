@@ -349,7 +349,8 @@ def _run_text_through_assistant(
         if before_stage == "ASK_PHONE" and intake_stage != "ASK_PHONE" and markup is None:
             markup = {"remove_keyboard": True}
         elif before_stage == "ASK_PHONE" and intake_stage != "ASK_PHONE" and isinstance(markup, dict) and "inline_keyboard" in markup:
-            tg.send_message(chat_id, "Phone received cleanly.", reply_markup={"remove_keyboard": True})
+            note = "Phone number saved." if intake_stage in ("ASK_GENDER", "REVIEW_DETAILS") else "Returning..."
+            tg.send_message(chat_id, note, reply_markup={"remove_keyboard": True})
         tg.send_message(chat_id, reply_text, reply_markup=markup)
 
     return {

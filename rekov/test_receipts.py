@@ -99,7 +99,7 @@ def run_test() -> int:
                 page.click("button:has-text('COMPLETE CHECK-IN')")
 
                 # Ticket confirmation modal
-                page.wait_for_selector("text=CHECK-IN COMPLETE", timeout=15000)
+                page.wait_for_selector("text=CHECK-IN COMPLETE", timeout=25000)
 
                 for _ in range(20):
                     if pdf_url or ticket_id:

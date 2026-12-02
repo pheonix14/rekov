@@ -17,6 +17,7 @@ import {
 } from '@/services/api';
 import { QueueBoardResponse, Doctor, QueueTicket, AttachedDocument } from '@/types';
 import { DoctorReceiptScannerPanel } from './DoctorReceiptScannerPanel';
+import { DoctorStarMenu } from './DoctorStarMenu';
 
 export function DoctorDeskView() {
   const router = useRouter();
@@ -377,7 +378,33 @@ export function DoctorDeskView() {
             display: 'flex', flexDirection: 'column', alignItems: 'center',
             justifyContent: 'center', padding: 32, textAlign: 'center',
             background: 'var(--bg-card)',
+            position: 'relative',
           }}>
+            <DoctorStarMenu
+              doctor={doctor}
+              isPresent={isPresent}
+              waitingCount={(boardData.waiting_queue || []).length}
+              currentPatient={currentPatient}
+              supabaseConnected={Boolean(syncStatus.supabase_connected)}
+              isSyncing={isSyncing}
+              loadingAction={loading}
+              onCallNext={handleCallNext}
+              onMarkPresent={handleMarkPresent}
+              onMarkCompleted={handleMarkCompleted}
+              onSendWhatsAppAlert={handleSendNotification}
+              onTogglePresence={togglePresence}
+              onManualSync={handleManualSync}
+              onRefreshBoard={loadBoard}
+              onJumpToQrScanner={() => {
+                const sec = document.getElementById('doctor-receipt-scanner-panel');
+                sec?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                setTimeout(() => {
+                  const inp = document.getElementById('doctor-receipt-qr-input') as HTMLInputElement | null;
+                  inp?.focus();
+                }, 250);
+              }}
+              onSignOut={handleSignOut}
+            />
             <div style={{
               width: 80, height: 80, borderRadius: '50%',
               background: 'rgba(255,45,85,.1)', border: '2px solid rgba(255,45,85,.2)',
@@ -407,7 +434,7 @@ export function DoctorDeskView() {
           {/* Right: Current + Queue */}
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
             {/* Current Patient */}
-            <div style={{ padding: 28, borderBottom: '1px solid var(--border-color)', background: 'var(--bg-card)' }}>
+            <div style={{ padding: 28, borderBottom: '1px solid var(--border-color)', background: 'var(--bg-card)', maxHeight: '60%', overflowY: 'auto' }}>
               {currentPatient ? (
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', flexWrap: 'wrap', gap: 16 }}>
@@ -538,11 +565,177 @@ export function DoctorDeskView() {
                       AI Medical Summary
                     </h4>
                     {loadingSummary ? (
-                      <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(16px, 1.7vw, 20px)', color: 'var(--text-secondary)' }}>Generating via HuggingFace...</p>
+                      <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(16px, 1.7vw, 20px)', color: 'var(--text-secondary)' }}>Analyzing patient clinical context...</p>
                     ) : (
                       <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(18px, 1.9vw, 22px)', lineHeight: 1.5 }}>{aiSummary}</p>
                     )}
                   </div>
+
+                  {/* Attached Patient Documents */}
+                  {Array.isArray(currentPatient.attached_docs) && currentPatient.attached_docs.length > 0 && (
+                    <div style={{ marginTop: 16, padding: 14, background: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: 8 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                        <h4 style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: '#7cc4ff', textTransform: 'uppercase', letterSpacing: '.1em' }}>
+                          Attached Patient Documents ({currentPatient.attached_docs.length})
+                        </h4>
+                        <span style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: 'var(--text-secondary)' }}>
+                          Click any file to inspect scanned clinical details
+                        </span>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
+                        {currentPatient.attached_docs.map((doc, idx) => {
+                          const docUrl = resolveDocUrl(doc);
+                          const isImg = isImageDoc(doc);
+                          const meta = doc.scan_meta;
+                          const vitalsPairs = meta?.vitals
+                            ? Object.entries(meta.vitals).filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '').slice(0, 4)
+                            : [];
+                          return (
+                            <div
+                              key={`${doc.name}-${idx}`}
+                              style={{
+                                display: 'flex',
+                                gap: 10,
+                                padding: 10,
+                                background: 'var(--bg-card)',
+                                border: '1px solid var(--border-color)',
+                                borderRadius: 6,
+                                alignItems: 'flex-start',
+                              }}
+                            >
+                              {isImg && docUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewDoc({ name: doc.name, src: docUrl, meta })}
+                                  style={{
+                                    width: 60,
+                                    height: 60,
+                                    flexShrink: 0,
+                                    padding: 0,
+                                    borderRadius: 4,
+                                    overflow: 'hidden',
+                                    border: '1px solid var(--border-color)',
+                                    background: '#000',
+                                    cursor: 'pointer',
+                                  }}
+                                  title="Inspect uploaded document"
+                                >
+                                  <img
+                                    src={docUrl}
+                                    alt={doc.name}
+                                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                                  />
+                                </button>
+                              ) : (
+                                <div style={{
+                                  width: 60,
+                                  height: 60,
+                                  flexShrink: 0,
+                                  borderRadius: 4,
+                                  border: '1px solid var(--border-color)',
+                                  background: 'rgba(56, 151, 255, 0.12)',
+                                  color: '#7cc4ff',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  fontFamily: "'Space Grotesk'",
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  textTransform: 'uppercase',
+                                }}>
+                                  {/\.pdf$/i.test(doc.name) ? 'PDF' : 'DOC'}
+                                </div>
+                              )}
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <p style={{
+                                  fontFamily: "'Space Grotesk'",
+                                  fontSize: 13,
+                                  fontWeight: 700,
+                                  color: 'var(--text-primary)',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}>
+                                  {doc.name}
+                                </p>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                                  {meta?.document_type && (
+                                    <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: 'rgba(255,255,255,0.08)', color: '#e5e7eb' }}>
+                                      {meta.document_type}
+                                    </span>
+                                  )}
+                                  {meta?.doctor_name && (
+                                    <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: 'rgba(52,199,89,0.14)', color: '#34c759' }}>
+                                      {meta.doctor_name}
+                                    </span>
+                                  )}
+                                  {meta?.department_name && (
+                                    <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: 'rgba(56,151,255,0.14)', color: '#7cc4ff' }}>
+                                      {meta.department_name}
+                                    </span>
+                                  )}
+                                  {vitalsPairs.map(([vk, vv]) => (
+                                    <span key={vk} style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: 'rgba(251,191,36,0.14)', color: '#fbbf24' }}>
+                                      {vk.toUpperCase()}: {String(vv)}
+                                    </span>
+                                  ))}
+                                  {meta?.needs_review && (
+                                    <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: 'rgba(255,159,10,0.18)', color: '#ff9f0a' }}>
+                                      Needs Review
+                                    </span>
+                                  )}
+                                </div>
+                                {meta?.symptoms && meta.symptoms.length > 0 && (
+                                  <p style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    Symptoms: {meta.symptoms.slice(0, 3).join(', ')}
+                                  </p>
+                                )}
+                                <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                                  {docUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewDoc({ name: doc.name, src: docUrl, meta })}
+                                      style={{
+                                        padding: '3px 8px',
+                                        borderRadius: 4,
+                                        border: '1px solid rgba(56,151,255,0.5)',
+                                        background: 'rgba(56,151,255,0.14)',
+                                        color: '#7cc4ff',
+                                        fontSize: 11,
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      INSPECT
+                                    </button>
+                                  )}
+                                  {docUrl && (
+                                    <a
+                                      href={docUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      style={{
+                                        padding: '3px 8px',
+                                        borderRadius: 4,
+                                        border: '1px solid var(--border-color)',
+                                        background: 'var(--bg-input)',
+                                        color: 'var(--text-primary)',
+                                        fontSize: 11,
+                                        fontWeight: 700,
+                                        textDecoration: 'none',
+                                      }}
+                                    >
+                                      OPEN FILE
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(15px, 1.6vw, 19px)', color: 'var(--text-secondary)', textAlign: 'center', padding: 16 }}>
@@ -580,13 +773,25 @@ export function DoctorDeskView() {
                       <td style={{ padding: '12px', fontFamily: "'Space Grotesk'", fontSize: 'clamp(15px, 1.6vw, 19px)', color: 'var(--text-secondary)' }}>{t.patient_name}</td>
                       <td style={{ padding: '12px', fontFamily: "'Space Grotesk'", fontSize: 'clamp(14px, 1.4vw, 18px)', color: 'var(--text-secondary)' }}>{t.estimated_call_time}</td>
                       <td style={{ padding: '12px' }}>
-                        <span style={{
-                          display: 'inline-flex', alignItems: 'center', gap: 4,
-                          padding: '2px 8px', borderRadius: 4, fontSize: 11, fontWeight: 700,
-                          background: 'rgba(52, 199, 89, 0.15)', color: '#34c759',
-                        }}>
-                          [CLOUD] Synced
-                        </span>
+                        {(() => {
+                          const syncedOk = Boolean(t.synced) && Boolean(syncStatus.supabase_connected);
+                          const label = !syncStatus.supabase_connected
+                            ? '[LOCAL] Offline'
+                            : syncedOk
+                            ? '[CLOUD] Synced'
+                            : '[SYNC] Pending';
+                          const color = syncedOk ? '#34c759' : '#ff9f0a';
+                          const bg = syncedOk ? 'rgba(52, 199, 89, 0.15)' : 'rgba(255, 159, 10, 0.15)';
+                          return (
+                            <span style={{
+                              display: 'inline-flex', alignItems: 'center', gap: 4,
+                              padding: '2px 8px', borderRadius: 4, fontSize: 11, fontWeight: 700,
+                              background: bg, color, border: `1px solid ${color}`,
+                            }}>
+                              {label}
+                            </span>
+                          );
+                        })()}
                       </td>
                     </tr>
                   ))}
@@ -605,6 +810,136 @@ export function DoctorDeskView() {
           }}
         />
       </main>
+
+      {previewDoc && (
+        <div
+          onClick={() => setPreviewDoc(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(0, 0, 0, 0.82)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: 'min(960px, 95vw)',
+              maxHeight: '90vh',
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-color)',
+              borderRadius: 10,
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              padding: '12px 18px',
+              borderBottom: '1px solid var(--border-color)',
+              gap: 12,
+            }}>
+              <div style={{ minWidth: 0 }}>
+                <h3 style={{ fontFamily: "'Space Grotesk'", fontSize: 16, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {previewDoc.name}
+                </h3>
+                {previewDoc.meta?.document_type && (
+                  <p style={{ fontSize: 12, color: '#7cc4ff' }}>{previewDoc.meta.document_type}</p>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                <a
+                  href={previewDoc.src}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 6,
+                    background: 'rgba(56,151,255,0.16)',
+                    border: '1px solid rgba(56,151,255,0.5)',
+                    color: '#7cc4ff',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    textDecoration: 'none',
+                  }}
+                >
+                  OPEN NEW TAB
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDoc(null)}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 6,
+                    background: '#D91636',
+                    border: 'none',
+                    color: '#fff',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  CLOSE
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'auto', flexWrap: 'wrap' }}>
+              <div style={{ flex: '1 1 520px', minHeight: 360, background: '#0b0b0f', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}>
+                {/\.pdf(\?|$)/i.test(previewDoc.name) ? (
+                  <iframe
+                    src={previewDoc.src}
+                    title={previewDoc.name}
+                    style={{ width: '100%', height: '65vh', border: 'none', borderRadius: 6, background: '#fff' }}
+                  />
+                ) : (
+                  <img
+                    src={previewDoc.src}
+                    alt={previewDoc.name}
+                    style={{ maxWidth: '100%', maxHeight: '70vh', objectFit: 'contain', borderRadius: 6 }}
+                  />
+                )}
+              </div>
+              {previewDoc.meta && (
+                <div style={{ width: 300, maxWidth: '100%', padding: 16, borderLeft: '1px solid var(--border-color)', fontFamily: "'Space Grotesk'", fontSize: 13 }}>
+                  <h4 style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: '.08em', color: '#D91636', marginBottom: 10 }}>
+                    Extracted Scan Metadata
+                  </h4>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {previewDoc.meta.clinic_name && <p><strong>Clinic:</strong> {previewDoc.meta.clinic_name}</p>}
+                    {previewDoc.meta.doctor_name && <p><strong>Doctor:</strong> {previewDoc.meta.doctor_name}</p>}
+                    {previewDoc.meta.department_name && <p><strong>Department:</strong> {previewDoc.meta.department_name}</p>}
+                    {previewDoc.meta.doc_patient_name && <p><strong>Doc Patient:</strong> {previewDoc.meta.doc_patient_name}</p>}
+                    {previewDoc.meta.symptoms && previewDoc.meta.symptoms.length > 0 && (
+                      <p><strong>Symptoms:</strong> {previewDoc.meta.symptoms.join(', ')}</p>
+                    )}
+                    {previewDoc.meta.medications && previewDoc.meta.medications.length > 0 && (
+                      <p><strong>Medications:</strong> {previewDoc.meta.medications.join(', ')}</p>
+                    )}
+                    {previewDoc.meta.vitals && Object.keys(previewDoc.meta.vitals).length > 0 && (
+                      <p><strong>Vitals:</strong> {Object.entries(previewDoc.meta.vitals).map(([k, v]) => `${k}=${v}`).join(', ')}</p>
+                    )}
+                    {previewDoc.meta.ocr_engine && <p style={{ fontSize: 11, color: 'var(--text-secondary)' }}>OCR Engine: {previewDoc.meta.ocr_engine}</p>}
+                    {previewDoc.meta.ocr_excerpt && (
+                      <div style={{ marginTop: 6, padding: 8, borderRadius: 6, background: 'var(--bg-main)', border: '1px solid var(--border-color)', fontSize: 11, whiteSpace: 'pre-wrap', maxHeight: 200, overflowY: 'auto' }}>
+                        {previewDoc.meta.ocr_excerpt}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

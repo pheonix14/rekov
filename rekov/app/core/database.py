@@ -1,7 +1,7 @@
 import os
-from sqlalchemy import create_engine, Column, Integer, String, Float, Boolean, DateTime
+from sqlalchemy import create_engine, event, Column, Integer, String, Float, Boolean, DateTime
 from sqlalchemy.orm import declarative_base, sessionmaker
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 
 # Canonical database directory: always rekov/data/database
@@ -13,13 +13,28 @@ DB_PATH = os.path.join(DATA_DIR, "local.db")
 SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
 
 engine = create_engine(
-    SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
+    SQLALCHEMY_DATABASE_URL,
+    connect_args={"check_same_thread": False, "timeout": 15},
+    pool_pre_ping=True,
 )
+
+
+@event.listens_for(engine, "connect")
+def _set_sqlite_pragmas(dbapi_connection, connection_record):
+    try:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=15000")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+    except Exception:
+        pass
+
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
-
-from datetime import datetime, timedelta
 
 class TicketModel(Base):
     __tablename__ = "tickets"
@@ -131,6 +146,120 @@ def seed_doctors(db):
     db.commit()
 
 
+def _parse_archive_dt(raw_val, fallback_mtime: float) -> datetime:
+    if isinstance(raw_val, str) and raw_val.strip():
+        txt = raw_val.strip()
+        try:
+            return datetime.fromisoformat(txt.replace("Z", "+00:00")).replace(tzinfo=None)
+        except Exception:
+            pass
+        try:
+            t_part = datetime.strptime(txt, "%H:%M:%S").time()
+            base_date = datetime.utcfromtimestamp(fallback_mtime).date()
+            return datetime.combine(base_date, t_part)
+        except Exception:
+            pass
+    return datetime.utcfromtimestamp(fallback_mtime)
+
+
+def _resolve_storage_root(data_dir: str) -> str:
+    abs_dir = os.path.abspath(data_dir)
+    if os.path.basename(abs_dir).lower() == "database":
+        return os.path.dirname(abs_dir)
+    return abs_dir
+
+
+def _rehydrate_tickets_from_archives(db) -> int:
+    """Restore any tickets missing from local.db using atomic disk archives (receptionist + offline backups)."""
+    data_parent = _resolve_storage_root(DATA_DIR)
+    archive_dirs = [
+        os.path.join(data_parent, "receptionist", "tickets"),
+        os.path.join(data_parent, "backup_offline"),
+    ]
+    existing_ids = {r[0] for r in db.query(TicketModel.ticket_id).all() if r and r[0]}
+    restored = 0
+    pri_map = {
+        3: "EMERGENCY", "3": "EMERGENCY", "EMERGENCY": "EMERGENCY",
+        2: "URGENT", "2": "URGENT", "URGENT": "URGENT",
+        1: "STANDARD", "1": "STANDARD", "STANDARD": "STANDARD",
+    }
+
+    for adir in archive_dirs:
+        if not os.path.isdir(adir):
+            continue
+        try:
+            entries = sorted(os.listdir(adir))
+        except Exception:
+            continue
+        for fname in entries:
+            if not fname.endswith(".json") or fname.endswith("_backup.json"):
+                continue
+            fpath = os.path.join(adir, fname)
+            if not os.path.isfile(fpath):
+                continue
+            try:
+                with open(fpath, "r", encoding="utf-8") as rf:
+                    data = json.load(rf)
+                if not isinstance(data, dict):
+                    continue
+                tid = str(data.get("ticket_id") or "").strip()
+                tok = str(data.get("token_number") or "").strip()
+                if not tid or not tok or tid in existing_ids:
+                    continue
+                mtime = os.path.getmtime(fpath)
+                created_dt = _parse_archive_dt(data.get("created_at"), mtime)
+                last_called_dt = (
+                    _parse_archive_dt(data.get("last_called_at"), mtime)
+                    if data.get("last_called_at")
+                    else None
+                )
+                pri_raw = data.get("priority_level", "STANDARD")
+                pri_str = pri_map.get(pri_raw, pri_map.get(str(pri_raw).upper(), "STANDARD"))
+
+                docs_val = data.get("attached_docs") or []
+                combos_val = data.get("combos_selected") or []
+                row = TicketModel(
+                    ticket_id=tid,
+                    token_number=tok,
+                    department_id=data.get("department_id") or "dep_gen",
+                    department_name=data.get("department_name") or "General Medicine",
+                    doctor_id=data.get("doctor_id"),
+                    doctor_name=data.get("doctor_name") or "Duty Specialist",
+                    room_number=data.get("room_number") or "Desk A",
+                    patient_name=data.get("patient_name") or "Patient",
+                    patient_phone=data.get("patient_phone"),
+                    patient_age=data.get("patient_age"),
+                    patient_gender=data.get("patient_gender"),
+                    session_id=data.get("session_id"),
+                    attached_docs=docs_val if isinstance(docs_val, str) else json.dumps(docs_val),
+                    status=data.get("status") or "WAITING",
+                    priority_level=pri_str,
+                    triage_score=int(data.get("triage_score") or 1),
+                    combos_selected=combos_val if isinstance(combos_val, str) else json.dumps(combos_val),
+                    total_fee=float(data.get("total_fee") or 0.0),
+                    created_at=created_dt,
+                    expires_at=created_dt + timedelta(hours=24),
+                    estimated_call_time=data.get("estimated_call_time") or "~5-10 mins",
+                    synced=bool(data.get("synced", False)),
+                    receipt_pdf_url=data.get("receipt_pdf_url"),
+                    call_attempts=int(data.get("call_attempts") or 0),
+                    last_called_at=last_called_dt,
+                    rss_score=float(data.get("rss_score") or 0.0),
+                    rss_rank=int(data.get("rss_rank") or 0),
+                    no_show_count=int(data.get("no_show_count") or 0),
+                    promotion_note=data.get("promotion_note"),
+                )
+                db.add(row)
+                existing_ids.add(tid)
+                restored += 1
+            except Exception as exc:
+                print(f"Rehydrate warning for {fname}: {exc}")
+    if restored:
+        db.commit()
+        print(f"[DB REHYDRATE] Restored {restored} ticket(s) from disk archives into local.db")
+    return restored
+
+
 def init_db():
     Base.metadata.create_all(bind=engine)
     from sqlalchemy import inspect, text
@@ -169,10 +298,17 @@ def init_db():
                     conn.execute(text("ALTER TABLE tickets ADD COLUMN attached_docs VARCHAR DEFAULT '[]'"))
                 conn.commit()
             
-            # Clean up expired receipts older than 24 hours
+            # Clean up ONLY finished expired receipts older than 24h (never wipe active waiting/calling tickets on restart)
             now_iso = datetime.utcnow().isoformat()
             with engine.connect() as conn:
-                conn.execute(text("DELETE FROM tickets WHERE expires_at IS NOT NULL AND expires_at < :now"), {"now": now_iso})
+                conn.execute(
+                    text(
+                        "DELETE FROM tickets "
+                        "WHERE status IN ('COMPLETED', 'CANCELLED', 'SKIPPED') "
+                        "AND expires_at IS NOT NULL AND expires_at < :now"
+                    ),
+                    {"now": now_iso},
+                )
                 conn.commit()
     except Exception as e:
         print(f"Migration check warning: {e}")
@@ -180,6 +316,7 @@ def init_db():
     db = SessionLocal()
     try:
         seed_doctors(db)
+        _rehydrate_tickets_from_archives(db)
     finally:
         db.close()
 

@@ -2,9 +2,8 @@
 Comprehensive tests for the upgraded omnichannel assistant across Web UI, Telegram, and WhatsApp:
   - Main menu (1. Booking, 2. See Existing Status, 3. Check Doctors) + clickable quick_replies
   - Strictly ZERO Qwen execution inside Booking steps
-  - Booking steps: Name (confirm) -> Age (confirm) -> Phone (WhatsApp add-another check) -> Gender (confirm)
-    -> Doctor list & select -> Add Documents (PDF saved on server across Web/TG/WA)
-    -> "We are almost done" review & Change field loop (1..6) -> Register + embedded-QR PDF receipt
+  - Booking steps: Name -> Age -> Phone (WhatsApp add-another check) -> Gender -> Doctors -> Upload Docs
+    -> "We are almost done" Confirm / Edit Details review (ONLY confirmation step!) -> Edit loop (1..6) -> Receipt PDF/QR
   - Status flow: Upload PDF receipt (or QR photo) -> PyMuPDF/OpenCV QR decode -> Qwen status reply
   - Check Doctors flow: Live hospital catalog -> Qwen assistant reply
   - Turn alerts sent over both WhatsApp and Telegram
@@ -84,23 +83,24 @@ class TestOmnichannelFlows(unittest.TestCase):
 
             self.assertEqual(_chat("1")["intake_stage"], "ASK_NAME")
             r_nm = _chat("Dalwinder Singh")
-            self.assertEqual(r_nm["intake_stage"], "CONFIRM_NAME")
+            self.assertEqual(r_nm["intake_stage"], "ASK_AGE")
             self.assertIn("Dalwinder Singh", r_nm["reply"])
-            self.assertEqual([b["value"] for b in r_nm["quick_replies"]], ["Yes", "No"])
+            self.assertNotIn("is that correct", r_nm["reply"].lower())
 
-            self.assertEqual(_chat("Yes")["intake_stage"], "ASK_AGE")
-            self.assertEqual(_chat("31")["intake_stage"], "CONFIRM_AGE")
-            self.assertEqual(_chat("Yes")["intake_stage"], "ASK_PHONE")
+            r_age = _chat("31")
+            self.assertEqual(r_age["intake_stage"], "ASK_PHONE")
+            self.assertNotIn("is that correct", r_age["reply"].lower())
 
             # Reject short/dummy phone
             self.assertEqual(_chat("12345")["intake_stage"], "ASK_PHONE")
             self.assertEqual(_chat("9999999999")["intake_stage"], "ASK_PHONE")
-            self.assertEqual(_chat("9876543210")["intake_stage"], "CONFIRM_PHONE")
+            r_ph = _chat("9876543210")
+            self.assertEqual(r_ph["intake_stage"], "ASK_GENDER")
+            self.assertEqual([b["value"] for b in r_ph["quick_replies"][:3]], ["Male", "Female", "Other"])
 
-            self.assertEqual(_chat("Yes")["intake_stage"], "ASK_GENDER")
             r_gen = _chat("Male")
-            self.assertEqual(r_gen["intake_stage"], "CONFIRM_GENDER")
-            self.assertEqual(_chat("Yes")["intake_stage"], "CHOOSE_DOCTOR")
+            self.assertEqual(r_gen["intake_stage"], "CHOOSE_DOCTOR")
+            self.assertNotIn("is that correct", r_gen["reply"].lower())
 
             # Pick Doctor #1 -> ASK_UPLOAD_DOCS
             r_doc = _chat("1")
@@ -118,18 +118,18 @@ class TestOmnichannelFlows(unittest.TestCase):
             self.assertEqual(up_j["intake_stage"], "UPLOAD_DOCS_QR")
             self.assertGreaterEqual(len(up_j["action_data"]["docs"]), 1)
 
-            # Done Uploading -> REVIEW_DETAILS ("We are almost done")
+            # Done Uploading -> REVIEW_DETAILS ("We are almost done" — ONLY Confirm or Edit Details step!)
             r_rev = _chat("Done")
             self.assertEqual(r_rev["intake_stage"], "REVIEW_DETAILS")
             self.assertIn("almost done", r_rev["reply"].lower())
             self.assertIn("31", r_rev["reply"])
+            self.assertEqual([b["label"] for b in r_rev["quick_replies"]], ["Confirm & Register", "Edit Details"])
 
-            # Click Change -> asks 1..6 -> Change Age (2) -> 32 -> Yes -> straight back to REVIEW_DETAILS!
-            r_chg = _chat("Change")
+            # Click Edit Details -> asks 1..6 -> Edit Age (2) -> 32 -> straight back to REVIEW_DETAILS (no Yes/No)!
+            r_chg = _chat("Edit Details")
             self.assertEqual(r_chg["intake_stage"], "CHANGE_FIELD_PICK")
             self.assertEqual(_chat("2")["intake_stage"], "ASK_AGE")
-            self.assertEqual(_chat("32")["intake_stage"], "CONFIRM_AGE")
-            r_rev2 = _chat("Yes")
+            r_rev2 = _chat("32")
             self.assertEqual(r_rev2["intake_stage"], "REVIEW_DETAILS")
             self.assertIn("32", r_rev2["reply"])
 
@@ -179,9 +179,13 @@ class TestOmnichannelFlows(unittest.TestCase):
                 self.assertIn(tid, png_qr or "")
                 self.assertEqual(png_method, "image_qr")
 
-                # Check Doctors flow (Menu '3') -> calls Qwen!
+                # Check Doctors flow (Menu '3' returns instant catalog; specific doctor Q&A calls Qwen!)
                 _chat("main menu")
-                r_docs_ai = _chat("3")
+                r_docs_list = _chat("3")
+                self.assertEqual(r_docs_list["intake_stage"], "CHECK_DOCTORS_AI")
+                self.assertEqual(r_docs_list["action"], "SHOW_DOCTORS_LIST")
+
+                r_docs_ai = _chat("Which cardiology doctor has the lowest wait?")
                 self.assertEqual(r_docs_ai["intake_stage"], "CHECK_DOCTORS_AI")
                 self.assertGreaterEqual(mock_qwen.call_count, 2)
             finally:
@@ -241,15 +245,21 @@ class TestOmnichannelFlows(unittest.TestCase):
             )
             self.assertEqual(r1["intake_stage"], "ASK_NAME")
 
-            handle_telegram_update({"message": {"chat": {"id": 888111, "type": "private"}, "from": {"id": 888111}, "text": "Karan Gill"}}, client=mock_tg, send_reply=True)
-            handle_telegram_update({"callback_query": {"id": "cb2", "data": "intake:val:Yes", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
-            handle_telegram_update({"message": {"chat": {"id": 888111, "type": "private"}, "from": {"id": 888111}, "text": "40"}}, client=mock_tg, send_reply=True)
-            handle_telegram_update({"callback_query": {"id": "cb3", "data": "intake:val:Yes", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
-            handle_telegram_update({"message": {"chat": {"id": 888111, "type": "private"}, "from": {"id": 888111}, "text": "9811223344"}}, client=mock_tg, send_reply=True)
-            handle_telegram_update({"callback_query": {"id": "cb4", "data": "intake:val:Yes", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
-            handle_telegram_update({"callback_query": {"id": "cb5", "data": "intake:val:Male", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
-            handle_telegram_update({"callback_query": {"id": "cb6", "data": "intake:val:Yes", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
-            handle_telegram_update({"callback_query": {"id": "cb7", "data": "intake:pick:1", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
+            r_nm_tg = handle_telegram_update({"message": {"chat": {"id": 888111, "type": "private"}, "from": {"id": 888111}, "text": "Karan Gill"}}, client=mock_tg, send_reply=True)
+            self.assertEqual(r_nm_tg["intake_stage"], "ASK_AGE")
+            self.assertIn("inline_keyboard", r_nm_tg["reply_markup"])
+            r_age_tg = handle_telegram_update({"message": {"chat": {"id": 888111, "type": "private"}, "from": {"id": 888111}, "text": "40"}}, client=mock_tg, send_reply=True)
+            self.assertEqual(r_age_tg["intake_stage"], "ASK_PHONE")
+            self.assertIn("keyboard", r_age_tg["reply_markup"])
+            r_ph_tg = handle_telegram_update({"message": {"chat": {"id": 888111, "type": "private"}, "from": {"id": 888111}, "text": "9811223344"}}, client=mock_tg, send_reply=True)
+            self.assertEqual(r_ph_tg["intake_stage"], "ASK_GENDER")
+            self.assertIn("inline_keyboard", r_ph_tg["reply_markup"])
+            r_gen_tg = handle_telegram_update({"callback_query": {"id": "cb5", "data": "intake:val:Male", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
+            self.assertEqual(r_gen_tg["intake_stage"], "CHOOSE_DOCTOR")
+            self.assertIn("inline_keyboard", r_gen_tg["reply_markup"])
+            r_doc_tg = handle_telegram_update({"callback_query": {"id": "cb7", "data": "intake:pick:1", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
+            self.assertEqual(r_doc_tg["intake_stage"], "ASK_UPLOAD_DOCS")
+            self.assertIn("inline_keyboard", r_doc_tg["reply_markup"])
             handle_telegram_update({"callback_query": {"id": "cb8", "data": "intake:val:Yes", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
 
             # Send PDF document in Telegram chat
@@ -291,6 +301,89 @@ class TestOmnichannelFlows(unittest.TestCase):
                     db.commit()
                 finally:
                     db.close()
+
+    def test_indian_names_spelling_accents_and_stt_patience(self):
+        import asyncio
+        import numpy as np
+        from app.services.ai_voice import stt_service
+        from app.services.ai_voice.intake_flow import _clean_candidate_name
+
+        # 1. Letter-by-letter spelling & Indian accent homophone recovery
+        self.assertEqual(_clean_candidate_name("D A L W I N D E R S I N G H"), "Dalwinder Singh")
+        self.assertEqual(_clean_candidate_name("D.A.L.W.I.N.D.E.R. S.I.N.G.H."), "Dalwinder Singh")
+        self.assertEqual(_clean_candidate_name("dal window sing"), "Dalwinder Singh")
+        self.assertEqual(_clean_candidate_name("dal vendor singh"), "Dalwinder Singh")
+        self.assertEqual(_clean_candidate_name("they will win"), "")
+        self.assertEqual(_clean_candidate_name("though"), "")
+        self.assertEqual(stt_service.transliterate_devanagari_to_roman("दलविंदर सिंह"), "Dalwinder Singh")
+
+        # 2. Multi-pause word-by-word & chunked letter-by-letter ASK_NAME accumulation
+        tmp_sess = Path(_TMP_DIR.name) / "ai_sessions_names"
+        tmp_sess.mkdir(parents=True, exist_ok=True)
+        with (
+            patch.object(voice_service_module, "AI_SESSIONS_DIR", tmp_sess),
+            patch.dict(voice_service_module._sessions, {}, clear=True),
+        ):
+            sid = "test-indian-name-chunks"
+            self.client.post("/api/v1/ai_voice/greet", json={"session_id": sid, "lang": "en-IN", "reset": True})
+            self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "1"})
+
+            # Noise glitches ('though', 'they will win') are ignored safely without polluting chunks
+            r_g1 = self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "though"}).json()
+            self.assertEqual(r_g1["intake_stage"], "ASK_NAME")
+            r_g2 = self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "they will win"}).json()
+            self.assertEqual(r_g2["intake_stage"], "ASK_NAME")
+
+            # Spell letter-by-letter across pauses: 'D A L' -> 'W I N D E R' -> 'S I N G H'
+            p1 = self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "D A L"}).json()
+            self.assertEqual(p1["intake_stage"], "ASK_NAME")
+            self.assertIn("dal", p1["reply"].lower())
+            p2 = self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "W I N D E R"}).json()
+            self.assertEqual(p2["intake_stage"], "ASK_NAME")
+            p3 = self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "S I N G H"}).json()
+            self.assertEqual(p3["intake_stage"], "ASK_AGE")
+            self.assertIn("Dalwinder Singh", p3["reply"])
+
+            # Clear & test slow word-by-word ('Harpreet' -> 'Kaur')
+            self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "main menu"})
+            self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "1"})
+            w1 = self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "Harpreet"}).json()
+            self.assertEqual(w1["intake_stage"], "ASK_NAME")
+            self.assertTrue(any("Harpreet" in (b.get("label") or "") for b in (w1.get("quick_replies") or [])))
+            w2 = self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "Kaur"}).json()
+            self.assertEqual(w2["intake_stage"], "ASK_AGE")
+            self.assertIn("Harpreet Kaur", w2["reply"])
+
+        # 3. Parallel STT ranking picks Devanagari Indian name over 'though' / 'they will win' + patient silence
+        pcm_tone = (np.sin(np.linspace(0, 60, 16000)) * 3000).astype(np.int16).tobytes()
+        with (
+            patch.object(stt_service, "is_elevenlabs_stt_ready", return_value=True),
+            patch.object(stt_service, "_elevenlabs_scribe_sync", return_value="though"),
+            patch.object(
+                stt_service,
+                "_google_recognize_sync",
+                side_effect=lambda _b, lang="en-IN": "दलविंदर सिंह" if "hi" in lang else "they will win",
+            ),
+        ):
+            txt, eng = asyncio.run(
+                stt_service.transcribe_pcm_hybrid(pcm_tone, lang="en-IN", use_google=True, intake_stage="ASK_NAME")
+            )
+            self.assertEqual(txt, "Dalwinder Singh")
+            self.assertIn("translit", eng)
+
+        # Verify SpeechStreamSession does NOT prematurely cut off after 1.5s silence during ASK_NAME
+        with patch.object(stt_service, "get_vosk_model", return_value=None):
+            sess = stt_service.SpeechStreamSession(lang="en-IN", use_google=True, intake_stage="ASK_NAME")
+            loud = (np.sin(np.linspace(0, 20, 4096)) * 2500).astype(np.int16).tobytes()
+            quiet = b"\x00\x00" * 4096  # ~256ms per block
+            asyncio.run(sess.feed_pcm(loud))
+            for _ in range(6):  # ~1.53s silence
+                ev_mid = asyncio.run(sess.feed_pcm(quiet))
+                self.assertFalse(ev_mid.get("utterance_done"))
+            with patch.object(stt_service, "transcribe_pcm_hybrid", return_value=("Dalwinder Singh", "test")):
+                ev_flush = asyncio.run(sess.flush_utterance())
+                self.assertTrue(ev_flush.get("utterance_done"))
+                self.assertEqual(ev_flush.get("final"), "Dalwinder Singh")
 
 
 if __name__ == "__main__":

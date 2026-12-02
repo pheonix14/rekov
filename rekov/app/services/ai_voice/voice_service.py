@@ -3,6 +3,7 @@ import csv
 import json
 import uuid
 import re
+import threading
 import requests
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -143,6 +144,7 @@ if not AI_SESSIONS_DIR.parent.exists():
 AI_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
 _sessions: Dict[str, dict] = {}
+_sessions_lock = threading.RLock()
 
 
 def _safe_sid(session_id: str) -> str:
@@ -166,60 +168,77 @@ def _load_session_disk(session_id: str) -> Optional[dict]:
 
 
 def _save_session_disk(session_id: str) -> None:
-    sess = _sessions.get(session_id)
-    if not isinstance(sess, dict):
-        return
-    fp = AI_SESSIONS_DIR / f"{_safe_sid(session_id)}.json"
-    try:
-        snapshot = {
-            "history": (sess.get("history") or [])[-40:],
-            "pending_action": sess.get("pending_action"),
-            "last_suggestion": sess.get("last_suggestion"),
-            "post_booking": sess.get("post_booking"),
-            "last_ticket_id": sess.get("last_ticket_id"),
-            "last_ticket": sess.get("last_ticket"),
-            "offline_step": sess.get("offline_step"),
-            "dept_id": sess.get("dept_id"),
-            "doctor": sess.get("doctor"),
-            "patient_name": sess.get("patient_name"),
-            "preferred_lang": sess.get("preferred_lang"),
-            "intake": sess.get("intake"),
-            "booked_tickets": (sess.get("booked_tickets") or [])[-10:],
-        }
-        fp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+    with _sessions_lock:
+        sess = _sessions.get(session_id)
+        if not isinstance(sess, dict):
+            return
+        fp = AI_SESSIONS_DIR / f"{_safe_sid(session_id)}.json"
+        try:
+            AI_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+            snapshot = {
+                "history": list(sess.get("history") or [])[-40:],
+                "pending_action": sess.get("pending_action"),
+                "last_suggestion": sess.get("last_suggestion"),
+                "last_clinical_context": sess.get("last_clinical_context"),
+                "post_booking": sess.get("post_booking"),
+                "last_ticket_id": sess.get("last_ticket_id"),
+                "last_ticket": sess.get("last_ticket"),
+                "offline_step": sess.get("offline_step"),
+                "step": sess.get("step"),
+                "lang": sess.get("lang"),
+                "dept_id": sess.get("dept_id"),
+                "doctor": sess.get("doctor"),
+                "patient_name": sess.get("patient_name"),
+                "patient_phone": sess.get("patient_phone"),
+                "preferred_lang": sess.get("preferred_lang"),
+                "intake": sess.get("intake"),
+                "booked_tickets": list(sess.get("booked_tickets") or [])[-10:],
+            }
+            payload = json.dumps(snapshot, ensure_ascii=False, indent=2)
+            tmp_fp = fp.with_name(f".{fp.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+            tmp_fp.write_text(payload, encoding="utf-8")
+            tmp_fp.replace(fp)
+            try:
+                from app.services.session_sync import sync_ai_session_async
+                sync_ai_session_async(session_id, snapshot)
+            except Exception:
+                pass
+        except Exception:
+            pass
 
 
 def get_or_create_session(session_id: str | None) -> tuple:
     """Return (session_id, history_list), restoring from disk if needed."""
     if not session_id:
         session_id = str(uuid.uuid4())
-    if session_id not in _sessions:
-        loaded = _load_session_disk(session_id)
-        _sessions[session_id] = loaded or {
-            "history": [],
-            "pending_action": None,
-            "last_suggestion": None,
-            "post_booking": None,
-            "last_ticket_id": None,
-            "last_ticket": None,
-            "offline_step": "greeting",
-        }
-    return session_id, _sessions[session_id]["history"]
+    with _sessions_lock:
+        if session_id not in _sessions:
+            loaded = _load_session_disk(session_id)
+            _sessions[session_id] = loaded or {
+                "history": [],
+                "pending_action": None,
+                "last_suggestion": None,
+                "post_booking": None,
+                "last_ticket_id": None,
+                "last_ticket": None,
+                "offline_step": "greeting",
+            }
+        return session_id, _sessions[session_id]["history"]
 
 
 def get_session_data(session_id: str) -> dict:
-    get_or_create_session(session_id)
-    return _sessions[session_id]
+    with _sessions_lock:
+        get_or_create_session(session_id)
+        return _sessions[session_id]
 
 
 def get_session_history(session_id: str) -> List[dict]:
-    get_or_create_session(session_id)
-    sess = _sessions.get(session_id)
-    if isinstance(sess, dict):
-        return sess.get("history", [])
-    return []
+    with _sessions_lock:
+        get_or_create_session(session_id)
+        sess = _sessions.get(session_id)
+        if isinstance(sess, dict):
+            return sess.get("history", [])
+        return []
 
 def _detect_language(text: str) -> str:
     """Detect script/language from text, including Romanized Hinglish."""
@@ -1453,14 +1472,12 @@ def generate_voice_response(
                 reply = f"Ji haan, main aapka kiosk screen dekh raha hoon. Abhi aap {sc_step} par hain — aap apna naam ya number type kar sakte hain ya mujhe bol sakte hain."
             else:
                 reply = f"Yes, I can see your kiosk screen live — you are currently on {sc_step}. You can type your details there or just tell me what you need."
-        history.append({"role": "assistant", "content": reply})
-        return {"session_id": sid, "reply": reply, "action": None, "action_data": None, "is_ivr_mode": False}
+        return _reply_and_save(sid, history, reply, backend="fast:screen-context")
 
     # 2. Handle Off-Topic / Abusive Guardrail
     if is_nonsense and any(aw in user_lower for aw in ["fuck", "chutiya", "madarchod", "bhosdike", "gandu"]):
         reply = "Main RITMO hospital assistant hoon. Kripya apni sehat ya doctor ke bare mein poochein." if lang in ["hi", "hinglish"] else "I am the RITMO hospital assistant. Please let me know how I can help with your visit or symptoms."
-        history.append({"role": "assistant", "content": reply})
-        return {"session_id": sid, "reply": reply, "action": None, "action_data": None, "is_ivr_mode": False}
+        return _reply_and_save(sid, history, reply, backend="fast:guardrail")
 
     # 2.5 Handle Post-Booking & Direct Memory Recall (so token/booking/last message is never forgotten!)
     last_ticket = sess_data.get("last_ticket")
@@ -1671,14 +1688,14 @@ def generate_voice_response(
                 from app.schemas.kiosk_schemas import validate_patient_identity
                 validate_patient_identity(lt.get("patient_name", ""), lt.get("patient_phone", ""))
                 reply = "I am pulling up your digital receipt right now."
-                history.append({"role": "assistant", "content": reply})
-                return {
-                    "session_id": sid,
-                    "reply": reply,
-                    "action": "GENERATE_RECEIPT",
-                    "action_data": {"ticket_id": lt["ticket_id"]},
-                    "is_ivr_mode": False,
-                }
+                return _reply_and_save(
+                    sid,
+                    history,
+                    reply,
+                    action="GENERATE_RECEIPT",
+                    action_data={"ticket_id": lt["ticket_id"]},
+                    backend="fast:receipt",
+                )
             except ValueError:
                 pass
         return _reply_and_save(
@@ -1690,14 +1707,14 @@ def generate_voice_response(
 
     if any(w in user_lower for w in ["abha", "upload document", "medical report", "abha card"]):
         reply = "Please scan the ABHA QR code on screen to securely upload your health card or medical records."
-        history.append({"role": "assistant", "content": reply})
-        return {
-            "session_id": sid,
-            "reply": reply,
-            "action": "UPLOAD_ABHA_DOCUMENTS",
-            "action_data": {"ref_id": sid},
-            "is_ivr_mode": False,
-        }
+        return _reply_and_save(
+            sid,
+            history,
+            reply,
+            action="UPLOAD_ABHA_DOCUMENTS",
+            action_data={"ref_id": sid},
+            backend="fast:abha-qr",
+        )
 
     # 4. REAL HYBRID NEURAL LLM (Ollama / Cloud API / Local Qwen2.5 + Live Hospital RAG)
     departments, doctors, combos = _get_live_catalog()
@@ -1748,8 +1765,7 @@ def generate_voice_response(
             reply = f"Yeh emergency lag rahi hai — kripya turant Emergency Triage ({room_lbl}) mein {doc_name} ke paas pahuchein. Kya main aapka emergency token abhi book kar doon?"
         else:
             reply = f"This sounds urgent — please head immediately to Emergency Triage ({room_lbl}) where {doc_name} is on duty. Shall I generate an emergency priority token right now?"
-        history.append({"role": "assistant", "content": reply})
-        return {"session_id": sid, "reply": reply, "action": None, "action_data": None, "is_ivr_mode": False}
+        return _reply_and_save(sid, history, reply, backend="fast:emergency-triage")
 
     # Transition to scripted registration questions once the user knows what they're dealing with & wants to book (Zero AI)
     if _wants_scripted_booking(
@@ -2041,9 +2057,6 @@ def generate_voice_response(
     )
 
 
-# ---- Offline session state ----
-_offline_state: Dict[str, dict] = {}
-
 def _offline_flow(sid: str, history: List[dict], user_message: str, screen_context: dict | None = None) -> dict:
     """
     Rule-based offline fallback unified with `sess_data` and `history` so it NEVER
@@ -2066,23 +2079,30 @@ def _offline_flow(sid: str, history: List[dict], user_message: str, screen_conte
     # Handle Back / Main Menu Intent
     back_words = ["back", "peeche", "wapas", "cancel", "main menu", "home", "start over"]
     if any(bw in lower for bw in back_words):
-        _offline_state[sid] = {"step": "greeting", "dept_id": None, "doctor": None, "lang": lang}
-        return {
-            "session_id": sid,
-            "reply": "Returned to main menu. How can I help you today?",
-            "action": "GO_BACK",
-            "action_data": None
-        }
+        state["step"] = "greeting"
+        state["offline_step"] = "greeting"
+        state["dept_id"] = None
+        state["doctor"] = None
+        state["lang"] = lang
+        return _reply_and_save(
+            sid,
+            history,
+            "Returned to main menu. How can I help you today?",
+            action="GO_BACK",
+            backend="offline:rule-fallback",
+        )
 
     # Handle ABHA & Medical Document Upload Intent
     abha_words = ["abha", "document", "upload", "record", "report", "abha card", "card"]
     if any(aw in lower for aw in abha_words):
-        return {
-            "session_id": sid,
-            "reply": "Please scan the QR code to upload your ABHA card or medical documents. It will auto-fill your details instantly.",
-            "action": "UPLOAD_ABHA_DOCUMENTS",
-            "action_data": {"ref_id": sid}
-        }
+        return _reply_and_save(
+            sid,
+            history,
+            "Please scan the QR code to upload your ABHA card or medical documents. It will auto-fill your details instantly.",
+            action="UPLOAD_ABHA_DOCUMENTS",
+            action_data={"ref_id": sid},
+            backend="offline:rule-fallback",
+        )
 
     # Run medical classifier on every input for smart routing
     classification = medical_classify(user_message)

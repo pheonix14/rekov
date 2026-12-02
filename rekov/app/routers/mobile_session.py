@@ -268,6 +268,11 @@ def create_session():
         )
         db.add(session)
         db.commit()
+        try:
+            from app.services.session_sync import sync_mobile_session_async
+            sync_mobile_session_async(session)
+        except Exception:
+            pass
         return SessionCreateResponse(
             session_id=sid,
             expires_at=session.expires_at.isoformat(),
@@ -295,10 +300,20 @@ def get_session(session_id: str):
             db.add(s)
             db.commit()
             db.refresh(s)
+            try:
+                from app.services.session_sync import sync_mobile_session_async
+                sync_mobile_session_async(s)
+            except Exception:
+                pass
 
         if s.status == "PENDING" and s.expires_at and datetime.utcnow() > s.expires_at:
             s.status = "EXPIRED"
             db.commit()
+            try:
+                from app.services.session_sync import sync_mobile_session_async
+                sync_mobile_session_async(s)
+            except Exception:
+                pass
 
         return _session_to_response(s)
     finally:
@@ -348,6 +363,11 @@ def submit_session(session_id: str, payload: SessionSubmitRequest):
         s.expires_at = datetime.utcnow() + timedelta(hours=2)
 
         db.commit()
+        try:
+            from app.services.session_sync import sync_mobile_session_async
+            sync_mobile_session_async(s)
+        except Exception:
+            pass
 
         _save_session_meta(
             session_id,
@@ -518,6 +538,11 @@ def persist_session_document(
 
         s.documents = json.dumps(docs)
         db.commit()
+        try:
+            from app.services.session_sync import sync_mobile_session_async
+            sync_mobile_session_async(s)
+        except Exception:
+            pass
 
         base_resolved = local_dir.resolve()
         for old_name in names_to_unlink:
@@ -644,6 +669,11 @@ def delete_session_document(session_id: str, filename: str):
                 docs = []
             s.documents = json.dumps(docs)
             db.commit()
+            try:
+                from app.services.session_sync import sync_mobile_session_async
+                sync_mobile_session_async(s)
+            except Exception:
+                pass
 
         base_dir = (Path(__file__).resolve().parents[2] / "data" / "patient_docs" / safe_sid).resolve()
         target = (base_dir / safe_name).resolve()

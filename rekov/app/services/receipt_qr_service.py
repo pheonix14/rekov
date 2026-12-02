@@ -289,7 +289,7 @@ def answer_status_with_qwen(
             history=history or [],
             user_message=user_query or f"Explain status and next steps for token {ticket.token_number}",
             hf_token=hf_api_token or "",
-            max_new_tokens=96,
+            max_new_tokens=56,
             max_history=4,
             force_qwen=True,
             extra_pii_names=[ticket.patient_name],

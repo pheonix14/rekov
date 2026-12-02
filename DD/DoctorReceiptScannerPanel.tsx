@@ -246,6 +246,7 @@ export function DoctorReceiptScannerPanel({
 
   return (
     <section
+      id="doctor-receipt-scanner-panel"
       style={{
         marginTop: 22,
         padding: 20,
@@ -359,6 +360,7 @@ export function DoctorReceiptScannerPanel({
         }}
       >
         <input
+          id="doctor-receipt-qr-input"
           type="text"
           value={qrInput}
           onChange={(e) => setQrInput(e.target.value)}

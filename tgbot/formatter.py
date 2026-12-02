@@ -97,26 +97,51 @@ def build_reply_markup(
     base_https = (public_url or "").strip().rstrip("/")
     has_https_origin = base_https.startswith("https://")
 
+    if stage == "ASK_PHONE":
+        nav_row: List[Dict[str, str]] = []
+        if isinstance(quick_replies, list):
+            for qr in quick_replies:
+                if isinstance(qr, dict):
+                    lbl = str(qr.get("label") or qr.get("value") or "").strip()
+                    if lbl:
+                        nav_row.append({"text": lbl[:32]})
+        if not nav_row:
+            nav_row = [{"text": "Main Menu"}]
+        return {
+            "keyboard": [
+                [{"text": "Share My Phone Number", "request_contact": True}],
+                nav_row[:2],
+            ],
+            "resize_keyboard": True,
+            "one_time_keyboard": True,
+        }
+
     if stage == "CHOOSE_DOCTOR" or act == "SHOW_DOCTORS_LIST":
         roster = action_data if isinstance(action_data, dict) else {}
-        selectable = (roster.get("available") or []) + (roster.get("busy") or [])
+        selectable = list((roster.get("available") or [])[:8]) + list((roster.get("busy") or [])[:8])
         rows: List[List[Dict[str, str]]] = []
-        row_buf: List[Dict[str, str]] = []
-        for doc in selectable[:12]:
-            idx = doc.get("option_index") or (len(rows) * 2 + len(row_buf) + 1)
-            label = f"{idx}. {doc.get('name', 'Doctor')} (Rs.{_format_fee(doc.get('fee'))})"
-            row_buf.append({"text": label[:36], "callback_data": f"intake:pick:{idx}"})
-            if len(row_buf) == 2:
-                rows.append(row_buf)
-                row_buf = []
-        if row_buf:
-            rows.append(row_buf)
+        for pos, doc in enumerate(selectable, start=1):
+            idx = doc.get("option_index") or pos
+            room_short = str(doc.get("room_number") or "").strip()
+            room_bit = f"{room_short} · " if room_short else ""
+            label = f"{idx}. {doc.get('name', 'Doctor')} ({room_bit}Rs.{_format_fee(doc.get('fee'))})"
+            rows.append([{"text": label[:52], "callback_data": f"intake:pick:{idx}"}])
         if stage == "CHECK_DOCTORS_AI":
             rows.append([
                 {"text": "Book Appointment", "callback_data": "intake:val:1"},
                 {"text": "See Existing Status", "callback_data": "intake:val:2"},
             ])
-        rows.append([{"text": "Main Menu", "callback_data": "cmd:menu"}])
+        nav_btns: List[Dict[str, str]] = []
+        if isinstance(quick_replies, list):
+            for qr in quick_replies:
+                if isinstance(qr, dict):
+                    val = str(qr.get("value") or "").strip()
+                    lbl = str(qr.get("label") or val).strip()
+                    if val and lbl and not val.startswith("__UPLOAD_"):
+                        nav_btns.append({"text": lbl[:36], "callback_data": f"intake:val:{val}"[:64]})
+        if not nav_btns:
+            nav_btns = [{"text": "Main Menu", "callback_data": "cmd:menu"}]
+        rows.append(nav_btns[:2])
         return {"inline_keyboard": rows}
 
     if stage == "COMPLETED" or act == "BOOK_TICKET":
@@ -135,8 +160,7 @@ def build_reply_markup(
         return {"inline_keyboard": rows}
 
     if isinstance(quick_replies, list) and quick_replies:
-        rows = []
-        buf: List[Dict[str, str]] = []
+        visible_buttons: List[Dict[str, str]] = []
         for qr in quick_replies:
             if not isinstance(qr, dict):
                 continue
@@ -144,15 +168,40 @@ def build_reply_markup(
             lbl = str(qr.get("label") or val).strip()
             if not val or not lbl or val.startswith("__UPLOAD_"):
                 continue
-            cb = f"intake:val:{val}"[:64]
-            buf.append({"text": lbl[:40], "callback_data": cb})
-            max_per_row = 3 if stage in ("ASK_GENDER", "MAIN_MENU") else 2
-            if len(buf) >= max_per_row:
+            visible_buttons.append({"text": lbl[:48], "callback_data": f"intake:val:{val}"[:64]})
+
+        if visible_buttons:
+            if stage == "ASK_GENDER":
+                gender_btns = [b for b in visible_buttons if b["callback_data"] in ("intake:val:Male", "intake:val:Female", "intake:val:Other")]
+                other_btns = [b for b in visible_buttons if b not in gender_btns]
+                rows = []
+                if gender_btns:
+                    rows.append(gender_btns)
+                if other_btns:
+                    rows.append(other_btns[:2])
+                return {"inline_keyboard": rows}
+
+            rows = []
+            buf: List[Dict[str, str]] = []
+            for btn in visible_buttons:
+                lbl_len = len(btn["text"])
+                # Wide CTAs get their own full-width row so labels never truncate on mobile
+                if stage in ("MAIN_MENU", "REVIEW_DETAILS", "CONFIRM_REGISTRATION") or lbl_len > 18:
+                    if buf:
+                        rows.append(buf)
+                        buf = []
+                    rows.append([btn])
+                    continue
+                if buf and len(buf[0]["text"]) + lbl_len > 28:
+                    rows.append(buf)
+                    buf = [btn]
+                else:
+                    buf.append(btn)
+                    if len(buf) >= 2:
+                        rows.append(buf)
+                        buf = []
+            if buf:
                 rows.append(buf)
-                buf = []
-        if buf:
-            rows.append(buf)
-        if rows:
             return {"inline_keyboard": rows}
 
     if stage == "ASK_GENDER":
@@ -162,17 +211,9 @@ def build_reply_markup(
                     {"text": "Male", "callback_data": "intake:gender:Male"},
                     {"text": "Female", "callback_data": "intake:gender:Female"},
                     {"text": "Other", "callback_data": "intake:gender:Other"},
-                ]
+                ],
+                [{"text": "Main Menu", "callback_data": "cmd:menu"}],
             ]
-        }
-
-    if stage == "ASK_PHONE":
-        return {
-            "keyboard": [
-                [{"text": "Share My Phone Number", "request_contact": True}],
-            ],
-            "resize_keyboard": True,
-            "one_time_keyboard": True,
         }
 
     return None

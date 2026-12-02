@@ -1,4 +1,5 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, UploadFile, File, Form, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from typing import List, Optional, Any
 import os
@@ -31,9 +32,6 @@ from app.services.ai_voice.stt_service import (
     get_learned_corrections,
     delete_learned_correction,
 )
-
-# Warm Vosk acoustic spotter only at boot; keep Qwen lazy-loaded on demand
-threading.Thread(target=get_vosk_model, daemon=True).start()
 
 router = APIRouter(prefix="/ai_voice", tags=["AI Voice Interface"])
 
@@ -162,7 +160,8 @@ async def upload_chat_file(
     raw_bytes = await file.read()
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Empty file uploaded")
-    res = handle_chat_file_upload(
+    res = await run_in_threadpool(
+        handle_chat_file_upload,
         session_id=session_id,
         file_bytes=raw_bytes,
         filename=file.filename or "upload.pdf",
@@ -261,6 +260,7 @@ def remove_learned_stt(heard: str):
 async def transcribe_audio_file(
     file: UploadFile = File(...),
     lang: str = Form("en-IN"),
+    intake_stage: str = Form("START"),
 ):
     """HTTP audio transcription fallback (supports WebM, WAV, OGG, MP4, raw 16k PCM)."""
     raw_bytes = await file.read()
@@ -269,7 +269,7 @@ async def transcribe_audio_file(
 
     try:
         pcm_bytes = await asyncio.to_thread(decode_audio_to_pcm16k, raw_bytes, file.filename or "audio.webm")
-        text, engine = await transcribe_pcm_hybrid(pcm_bytes, lang=lang, use_google=True)
+        text, engine = await transcribe_pcm_hybrid(pcm_bytes, lang=lang, use_google=True, intake_stage=intake_stage)
         return {"text": text, "engine": engine}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Transcription error: {e}")
@@ -279,13 +279,14 @@ async def transcribe_audio_file(
 async def websocket_browser_stt(websocket: WebSocket):
     """
     Real-time bidirectional always-on STT WebSocket.
-    Client sends raw 16kHz 16-bit mono PCM binary chunks (or JSON config messages).
+    Client sends raw 16kHz 16-bit mono PCM binary chunks (or JSON config/flush messages).
     Server streams back real-time RMS levels, Vosk partials, and Google/Vosk finals.
     """
     await websocket.accept()
     lang = websocket.query_params.get("lang", "en-IN")
     listen_mode = websocket.query_params.get("mode", "wake")
-    stream_session = SpeechStreamSession(lang=lang, use_google=(listen_mode != "wake"))
+    intake_stage = websocket.query_params.get("intake_stage", "START")
+    stream_session = SpeechStreamSession(lang=lang, use_google=(listen_mode != "wake"), intake_stage=intake_stage)
     last_vad_sent = 0.0
 
     try:
@@ -301,6 +302,9 @@ async def websocket_browser_stt(websocket: WebSocket):
             if msg["type"] == "websocket.disconnect":
                 break
 
+            async def _notify_processing(hint_txt: str):
+                await websocket.send_json({"type": "processing", "text": hint_txt})
+
             if msg.get("text"):
                 try:
                     ctrl = json.loads(msg["text"])
@@ -309,6 +313,16 @@ async def websocket_browser_stt(websocket: WebSocket):
                             stream_session.set_lang(ctrl["lang"])
                         if ctrl.get("mode") in ("wake", "chat"):
                             stream_session.set_mode(ctrl["mode"])
+                        if ctrl.get("intake_stage"):
+                            stream_session.set_intake_stage(ctrl["intake_stage"])
+                    elif ctrl.get("type") == "flush":
+                        ev_f = await stream_session.flush_utterance(on_processing=_notify_processing)
+                        if ev_f.get("utterance_done") or ev_f.get("final"):
+                            await websocket.send_json({
+                                "type": "final",
+                                "text": ev_f.get("final", ""),
+                                "engine": ev_f.get("engine", "none"),
+                            })
                 except Exception:
                     pass
                 continue
@@ -317,19 +331,16 @@ async def websocket_browser_stt(websocket: WebSocket):
             if not pcm_bytes:
                 continue
 
-            async def _notify_processing(hint_txt: str):
-                await websocket.send_json({"type": "processing", "text": hint_txt})
-
             ev = await stream_session.feed_pcm(pcm_bytes, on_processing=_notify_processing)
             now = time.monotonic()
 
             if ev.get("partial"):
                 await websocket.send_json({"type": "partial", "text": ev["partial"]})
 
-            if ev.get("final"):
+            if ev.get("utterance_done") or ev.get("final"):
                 await websocket.send_json({
                     "type": "final",
-                    "text": ev["final"],
+                    "text": ev.get("final", ""),
                     "engine": ev.get("engine", "vosk"),
                 })
 
@@ -372,7 +383,8 @@ async def websocket_host_mic_stt(websocket: WebSocket):
     await websocket.accept()
     lang = websocket.query_params.get("lang", "en-IN")
     listen_mode = websocket.query_params.get("mode", "wake")
-    stream_session = SpeechStreamSession(lang=lang, use_google=(listen_mode != "wake"))
+    intake_stage = websocket.query_params.get("intake_stage", "START")
+    stream_session = SpeechStreamSession(lang=lang, use_google=(listen_mode != "wake"), intake_stage=intake_stage)
     loop = asyncio.get_running_loop()
     audio_q: asyncio.Queue = asyncio.Queue(maxsize=64)
     stop_ev = _host_threading.Event()
@@ -423,6 +435,36 @@ async def websocket_host_mic_stt(websocket: WebSocket):
                 _host_mic_active = (sd_stream, stop_ev)
         await websocket.send_json({"type": "ready", "mode": "host_mic_ws"})
 
+        async def _notify_processing(hint_txt: str):
+            await websocket.send_json({"type": "processing", "text": hint_txt})
+
+        async def _ctrl_reader():
+            while not stop_ev.is_set() and my_gen == _host_mic_gen:
+                try:
+                    raw_msg = await websocket.receive_text()
+                    ctrl = json.loads(raw_msg)
+                    if ctrl.get("type") == "config":
+                        if ctrl.get("lang"):
+                            stream_session.set_lang(ctrl["lang"])
+                        if ctrl.get("mode") in ("wake", "chat"):
+                            stream_session.set_mode(ctrl["mode"])
+                        if ctrl.get("intake_stage"):
+                            stream_session.set_intake_stage(ctrl["intake_stage"])
+                    elif ctrl.get("type") == "flush":
+                        ev_f = await stream_session.flush_utterance(on_processing=_notify_processing)
+                        if ev_f.get("utterance_done") or ev_f.get("final"):
+                            await websocket.send_json({
+                                "type": "final",
+                                "text": ev_f.get("final", ""),
+                                "engine": ev_f.get("engine", "none"),
+                            })
+                except WebSocketDisconnect:
+                    stop_ev.set()
+                    break
+                except Exception:
+                    break
+
+        ctrl_task = asyncio.create_task(_ctrl_reader())
         last_vad_sent = 0.0
         while not stop_ev.is_set() and my_gen == _host_mic_gen:
             # Non-blocking check for PCM or disconnect timeout so dead sockets clean up promptly
@@ -431,18 +473,16 @@ async def websocket_host_mic_stt(websocket: WebSocket):
             except asyncio.TimeoutError:
                 await websocket.send_json({"type": "vad", "rms": 0.0, "speaking": False})
                 continue
-            async def _notify_processing(hint_txt: str):
-                await websocket.send_json({"type": "processing", "text": hint_txt})
 
             ev = await stream_session.feed_pcm(pcm_bytes, on_processing=_notify_processing)
             now = time.monotonic()
 
             if ev.get("partial"):
                 await websocket.send_json({"type": "partial", "text": ev["partial"]})
-            if ev.get("final"):
+            if ev.get("utterance_done") or ev.get("final"):
                 await websocket.send_json({
                     "type": "final",
-                    "text": ev["final"],
+                    "text": ev.get("final", ""),
                     "engine": ev.get("engine", "vosk"),
                 })
             if now - last_vad_sent >= 0.12:
@@ -452,6 +492,7 @@ async def websocket_host_mic_stt(websocket: WebSocket):
                     "rms": ev.get("rms", 0),
                     "speaking": ev.get("speaking", False),
                 })
+        ctrl_task.cancel()
     except WebSocketDisconnect:
         pass
     except Exception as e:

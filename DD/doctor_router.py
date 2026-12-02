@@ -69,6 +69,7 @@ def toggle_doctor_availability(doctor_id: str):
     if doctor_id in queue_service.doctors:
         doc = queue_service.doctors[doctor_id]
         doc.is_available = not doc.is_available
+        queue_service.save_data()
         return doc
     raise HTTPException(status_code=404, detail="Doctor not found")
 
@@ -194,7 +195,9 @@ def _sync_ticket_archive_and_pdfs(ticket_id: str) -> tuple[QueueTicket, Optional
                 existing = {}
         payload = ticket.model_dump() if hasattr(ticket, "model_dump") else dict(ticket.__dict__)
         merged = {**existing, **payload}
-        arch_path.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp_arch = arch_path.with_name(f".{arch_path.name}.tmp")
+        tmp_arch.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp_arch.replace(arch_path)
     except Exception:
         pass
 

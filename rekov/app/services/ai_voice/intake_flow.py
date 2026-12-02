@@ -119,6 +119,63 @@ _NON_NAME_WORDS = (
     }
 )
 
+_GARBAGE_NAME_PHRASES = {
+    "they will win", "it will win", "the will win", "though", "although",
+    "thank you", "you know", "what is", "how are you", "who are you",
+}
+
+_PHONETIC_LETTER_WORDS: Dict[str, str] = {
+    "ay": "A", "eh": "A",
+    "bee": "B",
+    "cee": "C", "sea": "C",
+    "dee": "D",
+    "ee": "E",
+    "ef": "F", "eff": "F",
+    "gee": "G", "ji": "G",
+    "aitch": "H", "etch": "H",
+    "eye": "I", "ai": "I",
+    "jay": "J",
+    "kay": "K",
+    "el": "L", "ell": "L",
+    "em": "M",
+    "en": "N",
+    "oh": "O",
+    "pee": "P",
+    "cue": "Q", "queue": "Q",
+    "ar": "R", "are": "R",
+    "ess": "S", "es": "S",
+    "tee": "T", "tea": "T",
+    "you": "U",
+    "vee": "V",
+    "double u": "W", "double you": "W", "doubleu": "W", "doubleyou": "W", "dubya": "W",
+    "ex": "X",
+    "why": "Y",
+    "zee": "Z", "zed": "Z",
+}
+
+_COMMON_INDIAN_SURNAMES = (
+    "singh", "kaur", "sharma", "verma", "gupta", "patel", "khan", "kumar",
+    "gill", "sandhu", "sidhu", "dhillon", "bhatia", "kapoor", "malhotra",
+    "chopra", "joshi", "nair", "iyer", "menon", "reddy", "rao", "yadav",
+    "mishra", "tiwari", "pandey", "jain", "agarwal", "aggarwal", "bansal",
+    "choudhary", "chaudhary", "thakur", "chauhan", "rathore", "sen", "das",
+    "roy", "bose", "dutta", "pillai", "hegde", "gowda", "shetty", "kulkarni",
+    "deshmukh", "patil", "jadhav", "pawar", "ansari", "qureshi", "sheikh",
+    "siddiqui", "ali", "mirza", "rader", "mehta", "shah", "arora", "sethi",
+)
+
+_INDIAN_ACCENT_NAME_REPAIRS: List[Tuple[re.Pattern, str]] = [
+    (re.compile(r"\b(?:dal|doll|tail|del|the\s+all)\s*(?:winder|window|vendor|vinder|wander|winter|winner)\b", re.IGNORECASE), "Dalwinder"),
+    (re.compile(r"\b(?:bal|ball|bull)\s*(?:winder|window|vendor|vinder)\b", re.IGNORECASE), "Balwinder"),
+    (re.compile(r"\b(?:kul|cool)\s*(?:winder|window|vendor|vinder)\b", re.IGNORECASE), "Kulwinder"),
+    (re.compile(r"\b(?:har|her)\s*(?:preet|prit|peet)\b", re.IGNORECASE), "Harpreet"),
+    (re.compile(r"\b(?:gur|girl)\s*(?:preet|prit|peet)\b", re.IGNORECASE), "Gurpreet"),
+    (re.compile(r"\b(?:jas|jazz|just)\s*(?:preet|prit|peet)\b", re.IGNORECASE), "Jaspreet"),
+    (re.compile(r"\b(?:man|men)\s*(?:preet|prit|peet)\b", re.IGNORECASE), "Manpreet"),
+    (re.compile(r"\b(?:sukh|suk|suck)\s*(?:dev|deve|day)\b", re.IGNORECASE), "Sukhdev"),
+    (re.compile(r"\b([A-Za-z]{3,})\s+(?:sing|sink|seeing)\b", re.IGNORECASE), r"\1 Singh"),
+]
+
 _QWEN_FIRST_AID_FALLBACK: Dict[str, str] = {
     "dep_emg": "Please seek immediate emergency care right away — stay calm, avoid exertion, keep airways clear, and ask nearby staff for urgent triage.",
     "dep_card": "Rest upright, loosen tight clothing, avoid physical exertion, and monitor breathing. If chest pain spreads to arm/jaw or causes sweating, treat as urgent emergency.",
@@ -213,19 +270,185 @@ def _wants_full_doctor_list(text: str) -> bool:
     ))
 
 
-def _clean_candidate_name(text: str) -> str:
-    """Extract a clean name during name-collection turns without accidentally eating 'yes'/'no'/digits."""
+def _split_joined_indian_surname(token: str) -> List[str]:
+    low = re.sub(r"[^a-z]", "", (token or "").lower())
+    if len(low) < 6:
+        return [token] if token else []
+    for sur in sorted(_COMMON_INDIAN_SURNAMES, key=len, reverse=True):
+        if low.endswith(sur) and len(low) - len(sur) >= 3:
+            first_part = low[: len(low) - len(sur)]
+            return [first_part.title(), sur.title()]
+    return [low.title()]
+
+
+def _repair_indian_accent_name(text: str) -> str:
+    txt = (text or "").strip()
+    if not txt:
+        return ""
+    if any("\u0900" <= c <= "\u097F" for c in txt):
+        try:
+            from app.services.ai_voice.stt_service import transliterate_devanagari_to_roman
+            txt = transliterate_devanagari_to_roman(txt)
+        except Exception:
+            pass
+    for pat, repl in _INDIAN_ACCENT_NAME_REPAIRS:
+        txt = pat.sub(repl, txt)
+    return txt
+
+
+def _assemble_spelled_name(text: str, *, allow_partial: bool = False) -> Optional[str]:
+    """
+    Assemble letter-by-letter spelling such as:
+      - 'D A L W I N D E R S I N G H' -> 'Dalwinder Singh'
+      - 'D. A. L. W. I. N. D. E. R. Singh' -> 'Dalwinder Singh'
+      - 'D for Delhi A for Apple L for Lion' -> 'DAL' / 'Dal...'
+      - 'dee ay el double u ai en dee ee ar' -> 'Dalwinder'
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None
+
+    # Normalize 'X for Word' / 'X as in Word' spelling cues into isolated letters
+    norm = re.sub(r"\b([A-Za-z])\s+(?:for|as\s+in|like)\s+[A-Za-z]+\b", r"\1", raw, flags=re.IGNORECASE)
+    norm = re.sub(r"\bdouble\s+(?:u|you)\b", "W", norm, flags=re.IGNORECASE)
+    # Normalize dotted initials without spaces: 'D.A.L.W.I.N.D.E.R' -> 'D A L W I N D E R'
+    norm = re.sub(r"(?<=\b[A-Za-z])\.(?=[A-Za-z]\b)", " ", norm)
+    norm = re.sub(r"(?<=\b[A-Za-z])-(?=[A-Za-z]\b)", " ", norm)
+
+    raw_tokens = [t.strip(".,-") for t in re.split(r"\s+", norm) if t.strip(".,-")]
+    if not raw_tokens:
+        return None
+
+    letter_or_phonetic_flags: List[bool] = []
+    mapped_tokens: List[str] = []
+    for tok in raw_tokens:
+        low = tok.lower()
+        if len(tok) == 1 and tok.isalpha():
+            letter_or_phonetic_flags.append(True)
+            mapped_tokens.append(tok.upper())
+        elif low in _PHONETIC_LETTER_WORDS and low not in ("you", "are", "see", "tea", "oh", "eye", "why"):
+            letter_or_phonetic_flags.append(True)
+            mapped_tokens.append(_PHONETIC_LETTER_WORDS[low])
+        else:
+            letter_or_phonetic_flags.append(False)
+            mapped_tokens.append(tok)
+
+    # Second pass: promote ambiguous phonetic words ('you', 'are', 'see', etc.) ONLY if already clearly spelling
+    if sum(1 for x in letter_or_phonetic_flags if x) >= 2:
+        for i, tok in enumerate(mapped_tokens):
+            low = tok.lower()
+            if not letter_or_phonetic_flags[i] and low in _PHONETIC_LETTER_WORDS:
+                letter_or_phonetic_flags[i] = True
+                mapped_tokens[i] = _PHONETIC_LETTER_WORDS[low]
+
+    letter_count = sum(1 for f in letter_or_phonetic_flags if f)
+    if letter_count < 2 and not (allow_partial and letter_count >= 1 and len(raw_tokens) <= 2):
+        return None
+
+    words_out: List[str] = []
+    cur_letters: List[str] = []
+    for is_ltr, tok in zip(letter_or_phonetic_flags, mapped_tokens):
+        if tok.lower() in ("space", "next", "surname", "last", "slash"):
+            if cur_letters:
+                words_out.append("".join(cur_letters))
+                cur_letters.clear()
+            continue
+        if is_ltr:
+            cur_letters.append(tok)
+        else:
+            if cur_letters:
+                words_out.append("".join(cur_letters))
+                cur_letters.clear()
+            w_clean = re.sub(r"[^a-zA-Z\u0900-\u097F'\-]", "", tok)
+            if w_clean and w_clean.lower() not in _NON_NAME_WORDS:
+                words_out.append(w_clean)
+    if cur_letters:
+        words_out.append("".join(cur_letters))
+
+    if not words_out:
+        return None
+    if len(words_out) == 1 and len(words_out[0]) >= 6:
+        split_parts = _split_joined_indian_surname(words_out[0])
+        if len(split_parts) >= 2:
+            return " ".join(split_parts)
+        if allow_partial:
+            return words_out[0].title()
+        return None
+
+    if len(words_out) >= 2 and all(len(w) >= 2 for w in words_out):
+        return " ".join(w.title() for w in words_out[:5])
+    if allow_partial:
+        return " ".join(w.upper() if len(w) <= 2 else w.title() for w in words_out[:5])
+    return None
+
+
+def _extract_partial_name_chunk(text: str) -> str:
+    """Extract a single clean word or partial spelled fragment for multi-pause word-by-word ASK_NAME."""
     raw = (text or "").strip()
     if not raw:
         return ""
+    norm_low = re.sub(r"[^a-z0-9\s]", " ", raw.lower()).strip()
+    norm_low = re.sub(r"\s+", " ", norm_low)
+    if norm_low in _GARBAGE_NAME_PHRASES:
+        return ""
 
-    # Strip up to two stacked conversational prefixes ("no, my name is Rahul")
-    cleaned = raw
+    repaired = _repair_indian_accent_name(raw)
+    cleaned = repaired
     for _ in range(3):
         updated = _NAME_STRIP_PREFIX.sub("", cleaned).strip(" ,.-")
         if updated == cleaned:
             break
         cleaned = updated
+    if not cleaned:
+        return ""
+
+    # Run spelling check BEFORE suffix strip so trailing spelled letter 'H' isn't eaten as Hindi 'h' ('hai')
+    spelled_partial = _assemble_spelled_name(cleaned, allow_partial=True)
+    if spelled_partial:
+        return spelled_partial
+
+    cleaned = _NAME_STRIP_SUFFIX.sub("", cleaned).strip(" ,.-")
+    if not cleaned:
+        return ""
+
+    words = [re.sub(r"[^a-zA-Z\u0900-\u097F'\-]", "", w) for w in cleaned.split()]
+    words = [w for w in words if w]
+    if not words:
+        return ""
+    kept = [w for w in words if w.lower() not in _NON_NAME_WORDS and w.lower() not in _EXTRA_GREET_WORDS]
+    # Do not extract stray 1 short word like 'win' out of garbage sentences like 'they will win'
+    if len(words) >= 2 and len(kept) == 1 and len(kept[0]) <= 3:
+        return ""
+    if len(kept) == 1 and len(kept[0]) >= 3:
+        return kept[0].title()
+    return ""
+
+
+def _clean_candidate_name(text: str, *, allow_hindi_script: bool = False) -> str:
+    """Extract a clean name during name-collection turns without accidentally eating 'yes'/'no'/digits."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+
+    norm_low = re.sub(r"[^a-z0-9\s]", " ", raw.lower()).strip()
+    norm_low = re.sub(r"\s+", " ", norm_low)
+    if norm_low in _GARBAGE_NAME_PHRASES:
+        return ""
+
+    # Strip up to two stacked conversational prefixes ("no, my name is Rahul")
+    cleaned = raw
+    if not allow_hindi_script:
+        cleaned = _repair_indian_accent_name(cleaned)
+    for _ in range(3):
+        updated = _NAME_STRIP_PREFIX.sub("", cleaned).strip(" ,.-")
+        if updated == cleaned:
+            break
+        cleaned = updated
+
+    # Run spelling assembly BEFORE suffix strip so spelled 'S I N G H' never loses trailing 'H'
+    spelled = _assemble_spelled_name(cleaned, allow_partial=False)
+    if spelled:
+        return spelled
 
     cleaned = _NAME_STRIP_SUFFIX.sub("", cleaned).strip(" ,.-")
     # Remove embedded symptom clause if user gave name + symptom in one sentence
@@ -236,6 +459,11 @@ def _clean_candidate_name(text: str) -> str:
     digits_only = re.sub(r"\D", "", cleaned)
     if len(digits_only) >= 5:
         return ""
+
+    # Handle letter-by-letter / phonetic spelling (e.g. 'D A L W I N D E R S I N G H')
+    spelled = _assemble_spelled_name(cleaned, allow_partial=False)
+    if spelled:
+        return spelled
 
     words = [w for w in re.split(r"\s+", cleaned) if w]
     filtered: List[str] = []
@@ -248,11 +476,11 @@ def _clean_candidate_name(text: str) -> str:
             continue
         filtered.append(w_clean)
 
-    # Reject single-word inputs and require at least two real name words (first + last name)
+    # Require at least two real name words (or dotted initial + surname)
     if len(filtered) < 2 or not any(len(w.replace(".", "")) >= 2 for w in filtered):
         return ""
 
-    # Support full names with surnames and multi-word names (e.g. 'Aron Smith', 'Aron Kumar Verma Gill')
+    # Prevent random non-name English fragments like 'they will win' -> 'Win' (already len<2), keep >=4 chars
     joined = " ".join(filtered[:5]).strip()
     if len(joined) < 4:
         return ""
@@ -663,14 +891,32 @@ GENDER_QUICK_REPLIES: List[dict] = [
 ]
 
 UPLOAD_ASK_QUICK_REPLIES: List[dict] = [
-    {"label": "Yes, Add Documents", "value": "Yes", "variant": "primary"},
-    {"label": "No, Skip", "value": "No", "variant": "secondary"},
+    {"label": "Add Documents (PDF / Photo)", "value": "Yes", "variant": "primary"},
+    {"label": "Skip Documents", "value": "No", "variant": "secondary"},
 ]
 
 REVIEW_QUICK_REPLIES: List[dict] = [
     {"label": "Confirm & Register", "value": "Confirm", "variant": "primary"},
-    {"label": "Change Details", "value": "Change", "variant": "danger"},
+    {"label": "Edit Details", "value": "Change", "variant": "danger"},
 ]
+
+
+def _nav_quick_replies(intake: Optional[dict] = None) -> List[dict]:
+    """Return clickable navigation buttons appropriate for standard or edit mode."""
+    if isinstance(intake, dict) and intake.get("editing_field"):
+        return [
+            {"label": "Back to Summary", "value": "back", "variant": "accent"},
+            {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+        ]
+    return [{"label": "Main Menu", "value": "main menu", "variant": "secondary"}]
+
+
+def _gender_stage_quick_replies(intake: Optional[dict] = None) -> List[dict]:
+    return [*GENDER_QUICK_REPLIES, *_nav_quick_replies(intake)]
+
+
+def _upload_ask_stage_quick_replies(intake: Optional[dict] = None) -> List[dict]:
+    return [*UPLOAD_ASK_QUICK_REPLIES, *_nav_quick_replies(intake)]
 
 CHANGE_FIELD_QUICK_REPLIES: List[dict] = [
     {"label": "1. Name", "value": "1", "variant": "secondary"},
@@ -762,6 +1008,7 @@ def _prompt_docs_upload(
         qr = [
             {"label": "Done Uploading", "value": "Done", "variant": "primary"},
             {"label": "Skip", "value": "Skip", "variant": "secondary"},
+            *_nav_quick_replies(intake),
         ]
     elif channel == "whatsapp":
         msg = (
@@ -781,6 +1028,7 @@ def _prompt_docs_upload(
             {"label": "Upload PDF / Image", "value": "__UPLOAD_DOC__", "variant": "primary"},
             {"label": "Done Uploading", "value": "Done", "variant": "accent"},
             {"label": "Skip", "value": "Skip", "variant": "secondary"},
+            *_nav_quick_replies(intake),
         ]
     return reply_and_save_cb(
         sid,
@@ -825,14 +1073,14 @@ def _render_review_response(
     fee_disp = picked.get("fee_display") or _format_fee(picked.get("fee") or 35.0)
 
     summary = (
-        f"We are almost done! Please verify all your details once:\n\n"
+        f"We are almost done! Please confirm your details once:\n\n"
         f"1. **Name**: {p_name}\n"
         f"2. **Age**: {p_age} yrs\n"
         f"3. **Phone**: {p_phone}\n"
         f"4. **Gender**: {p_gender}\n"
         f"5. **Doctor**: {doc_name} ({dept_name}, {room_lbl} — Rs. {fee_disp})\n"
         f"6. **Documents**: {len(uploaded)} attached ({doc_names})\n\n"
-        f"Select **Confirm** to register and generate your receipt, or **Change** if you want to edit anything."
+        f"Tap **Confirm & Register** to generate your receipt, or **Edit Details** if you want to change anything."
     )
     return reply_and_save_cb(
         sid,
@@ -866,19 +1114,21 @@ def _prompt_after_age_phone_step(
     channel: str,
     wa_phone: str,
     reply_and_save_cb: Callable[..., dict],
+    lead_note: str = "",
 ) -> dict:
-    """After age confirmation: use WhatsApp 'add another number?' check if available, else ask 10-digit phone."""
+    """After age entry: use WhatsApp 'add another number?' check if available, else ask 10-digit phone."""
     clean_wa = re.sub(r"\D", "", str(wa_phone or ""))[-10:]
+    prefix = f"{lead_note}\n" if lead_note else ""
     if channel == "whatsapp" and len(clean_wa) == 10 and len(set(clean_wa)) > 1:
         intake["wa_detected_phone"] = clean_wa
         intake["stage"] = "WA_PHONE_CHOICE"
         return reply_and_save_cb(
             sid,
             history,
-            f"Age confirmed!\n\nWe already have your WhatsApp number (**{clean_wa}**). Do you want to add another 10-digit phone number?",
+            f"{prefix}We already have your WhatsApp number (**{clean_wa}**). Do you want to add another 10-digit phone number?",
             quick_replies=[
-                {"label": f"No, Keep {clean_wa}", "value": "No", "variant": "primary"},
-                {"label": "Yes, Add Another Number", "value": "Yes", "variant": "secondary"},
+                {"label": f"Keep {clean_wa}", "value": "No", "variant": "primary"},
+                {"label": "Add Another Number", "value": "Yes", "variant": "secondary"},
             ],
             backend="scripted:wa-phone-choice",
             intake_stage="WA_PHONE_CHOICE",
@@ -887,9 +1137,123 @@ def _prompt_after_age_phone_step(
     return reply_and_save_cb(
         sid,
         history,
-        "Age confirmed! Please share your **10-digit mobile phone number** (10 digits only) for your receipt and turn alerts.",
+        f"{prefix}Please share your **10-digit mobile phone number** (10 digits only) for your receipt and turn alerts.",
+        quick_replies=_nav_quick_replies(intake),
         backend="scripted:ask-phone",
         intake_stage="ASK_PHONE",
+    )
+
+
+def _advance_after_name(
+    *,
+    sid: str,
+    intake: dict,
+    history: List[dict],
+    name_val: str,
+    reply_and_save_cb: Callable[..., dict],
+) -> dict:
+    """Accept patient name directly (no per-field Yes/No prompt) and proceed to Age or Review."""
+    intake.pop("partial_name_chunks", None)
+    intake["patient_name"] = name_val
+    if intake.pop("editing_field", None) == "name":
+        return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+    intake["stage"] = "ASK_AGE"
+    return reply_and_save_cb(
+        sid,
+        history,
+        f"Name noted: **{name_val}**!\nNow, please share your **age** (in years, 1–120).",
+        quick_replies=_nav_quick_replies(intake),
+        backend="scripted:ask-age",
+        intake_stage="ASK_AGE",
+    )
+
+
+def _advance_after_age(
+    *,
+    sid: str,
+    intake: dict,
+    history: List[dict],
+    age_val: int,
+    channel: str,
+    wa_phone: str,
+    reply_and_save_cb: Callable[..., dict],
+) -> dict:
+    """Accept patient age directly and proceed to Phone (or back to Review when editing)."""
+    intake["patient_age"] = age_val
+    if intake.pop("editing_field", None) == "age":
+        return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+    return _prompt_after_age_phone_step(
+        sid=sid,
+        intake=intake,
+        history=history,
+        channel=channel,
+        wa_phone=wa_phone,
+        reply_and_save_cb=reply_and_save_cb,
+        lead_note=f"Age noted: **{age_val} years**!",
+    )
+
+
+def _advance_after_phone(
+    *,
+    sid: str,
+    intake: dict,
+    history: List[dict],
+    phone_val: str,
+    reply_and_save_cb: Callable[..., dict],
+) -> dict:
+    """Accept 10-digit phone directly and proceed to clickable Gender buttons (or Review)."""
+    intake["patient_phone"] = phone_val
+    if intake.pop("editing_field", None) == "phone":
+        return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+    intake["stage"] = "ASK_GENDER"
+    return reply_and_save_cb(
+        sid,
+        history,
+        f"Phone number **{phone_val}** saved!\nPlease select your **gender**:",
+        quick_replies=_gender_stage_quick_replies(intake),
+        backend="scripted:ask-gender",
+        intake_stage="ASK_GENDER",
+    )
+
+
+def _advance_after_gender(
+    *,
+    sid: str,
+    intake: dict,
+    history: List[dict],
+    gender_val: str,
+    depts: List[dict],
+    docs: List[dict],
+    reply_and_save_cb: Callable[..., dict],
+) -> dict:
+    """Accept gender directly and proceed to Doctors / Documents (or Review)."""
+    intake["patient_gender"] = gender_val
+    if intake.pop("editing_field", None) == "gender":
+        return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+    if intake.get("selected_doctor") and not intake.get("editing_doctor_preselect"):
+        picked = intake["selected_doctor"]
+        intake["stage"] = "ASK_UPLOAD_DOCS"
+        return reply_and_save_cb(
+            sid,
+            history,
+            f"Gender: **{gender_val}**! Doctor already chosen: **{picked['name']}** ({picked['department_name']}).\n\n"
+            f"Do you want to add any medical documents (PDF or image)?",
+            quick_replies=_upload_ask_stage_quick_replies(intake),
+            backend="scripted:ask-upload-docs",
+            intake_stage="ASK_UPLOAD_DOCS",
+        )
+    intake["stage"] = "CHOOSE_DOCTOR"
+    intake["showing_all_doctors"] = True
+    roster = build_doctor_roster(depts, docs, show_all=True)
+    return reply_and_save_cb(
+        sid,
+        history,
+        _format_roster_reply(roster, f"Gender: **{gender_val}**! Please select a doctor below:"),
+        action="SHOW_DOCTORS_LIST",
+        action_data=roster,
+        quick_replies=_nav_quick_replies(intake),
+        backend="scripted:doctor-roster",
+        intake_stage="CHOOSE_DOCTOR",
     )
 
 
@@ -1058,6 +1422,7 @@ def handle_guided_intake(
                 sid,
                 history,
                 "Sure, let's start your **booking**! Please share your **full name** (first and last name).",
+                quick_replies=_nav_quick_replies(),
                 backend="scripted:ask-name",
                 intake_stage="ASK_NAME",
             )
@@ -1123,6 +1488,7 @@ def handle_guided_intake(
                 sid,
                 history,
                 "Great! Let's start your **booking**.\nPlease share your **full name** (first and last name).",
+                quick_replies=_nav_quick_replies(),
                 backend="scripted:ask-name",
                 intake_stage="ASK_NAME",
             )
@@ -1157,6 +1523,7 @@ def handle_guided_intake(
                 history,
                 f"Got it — we'll book you with **{picked_from_ai['name']}** ({picked_from_ai['department_name']}).\n"
                 f"First, please share your **full name** (first and last name).",
+                quick_replies=_nav_quick_replies(),
                 backend="scripted:ask-name",
                 intake_stage="ASK_NAME",
             )
@@ -1189,6 +1556,9 @@ def handle_guided_intake(
 
     # 1A. ASK_NAME
     if stage == "ASK_NAME":
+        if intake.get("editing_field") and lower in ("back", "cancel", "review", "back to summary"):
+            intake.pop("editing_field", None)
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         if lower in ("2", "see existing status", "status") and not intake.get("editing_field"):
             intake["stage"] = "STATUS_WAIT_RECEIPT"
             return reply_and_save_cb(
@@ -1204,152 +1574,177 @@ def handle_guided_intake(
                 backend="scripted:status-prompt",
                 intake_stage="STATUS_WAIT_RECEIPT",
             )
-        cand = _clean_candidate_name(text)
-        if not cand:
+        if text.strip() == "__CLEAR_NAME__" or lower in ("clear name", "restart name", "start name over"):
+            intake.pop("partial_name_chunks", None)
             return reply_and_save_cb(
                 sid,
                 history,
-                "Please share your **full name** (first and last name, e.g. 'Dalwinder Singh').",
-                backend="scripted:ask-name-retry",
+                "Cleared! Please take your time and say your **first and last name** slowly, or spell it letter by letter (e.g. **D A L W I N D E R  S I N G H**).",
+                quick_replies=_nav_quick_replies(intake),
+                backend="scripted:ask-name-cleared",
                 intake_stage="ASK_NAME",
             )
-        intake["patient_name"] = cand
-        intake["stage"] = "CONFIRM_NAME"
-        return reply_and_save_cb(
-            sid,
-            history,
-            f"I noted your name as **{cand}**. Is that correct?",
-            quick_replies=YES_NO_QUICK_REPLIES,
-            backend="scripted:confirm-name",
-            intake_stage="CONFIRM_NAME",
-        )
-
-    # 1B. CONFIRM_NAME
-    if stage == "CONFIRM_NAME":
-        if _is_yes(text, cls):
-            if intake.pop("editing_field", None) == "name":
-                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
-            intake["stage"] = "ASK_AGE"
+        if text.strip() == "__SPELL_HINT__":
             return reply_and_save_cb(
                 sid,
                 history,
-                f"Name confirmed as **{intake.get('patient_name')}**!\nNow, please share your **age** (in years, 1–120).",
-                backend="scripted:ask-age",
-                intake_stage="ASK_AGE",
+                "Go ahead — spell your name slowly letter by letter (e.g. **D A L W I N D E R  S I N G H**). Pause or tap **Done Speaking** when finished.",
+                quick_replies=_nav_quick_replies(intake),
+                backend="scripted:ask-name-spell-hint",
+                intake_stage="ASK_NAME",
             )
-        if _is_no(text, cls):
-            corrected = _clean_candidate_name(text)
-            if corrected and corrected.lower() != (intake.get("patient_name") or "").lower():
-                intake["patient_name"] = corrected
+        if text.strip() == "__ACCEPT_PARTIAL_NAME__":
+            partial_joined = " ".join(intake.get("partial_name_chunks") or []).strip()
+            if partial_joined:
+                assembled_p = _assemble_spelled_name(partial_joined, allow_partial=True) or partial_joined
+                final_nm = assembled_p.title() if not any("\u0900" <= c <= "\u097F" for c in assembled_p) else assembled_p
+                return _advance_after_name(
+                    sid=sid,
+                    intake=intake,
+                    history=history,
+                    name_val=final_nm,
+                    reply_and_save_cb=reply_and_save_cb,
+                )
+
+        cand = _clean_candidate_name(text, allow_hindi_script=(lang == "hi"))
+        if not cand:
+            partial_chunk = _extract_partial_name_chunk(text)
+            if partial_chunk:
+                chunks = list(intake.get("partial_name_chunks") or [])
+                chunks.append(partial_chunk)
+                intake["partial_name_chunks"] = chunks
+                # Combine continuous spelled single-letter runs cleanly ('DAL' + 'WINDER' + 'SINGH' -> 'Dalwinder Singh')
+                raw_combined = " ".join(chunks)
+                # Try both space-separated words and compact spelled join when chunks came letter-by-letter
+                cand_combined = _clean_candidate_name(raw_combined, allow_hindi_script=(lang == "hi"))
+                if not cand_combined and all(c.isalpha() and len(c) <= 4 for c in chunks) and len(chunks) >= 3:
+                    cand_combined = _assemble_spelled_name("".join(chunks), allow_partial=False) or ""
+                if cand_combined:
+                    return _advance_after_name(
+                        sid=sid,
+                        intake=intake,
+                        history=history,
+                        name_val=cand_combined,
+                        reply_and_save_cb=reply_and_save_cb,
+                    )
+
+                display_so_far = (
+                    "".join(chunks)
+                    if all(len(c) <= 2 for c in chunks)
+                    else " ".join(chunks)
+                )
+                partial_qrs = []
+                if len(display_so_far) >= 3:
+                    partial_qrs.append({"label": f"Use '{display_so_far}'", "value": "__ACCEPT_PARTIAL_NAME__", "variant": "primary"})
+                partial_qrs.extend([
+                    {"label": "Clear Name", "value": "__CLEAR_NAME__", "variant": "secondary"},
+                    *_nav_quick_replies(intake),
+                ])
                 return reply_and_save_cb(
                     sid,
                     history,
-                    f"Updated your name to **{corrected}**. Is that correct?",
-                    quick_replies=YES_NO_QUICK_REPLIES,
-                    backend="scripted:confirm-name-corrected",
-                    intake_stage="CONFIRM_NAME",
+                    f"Got part of your name: **{display_so_far}**.\nPlease say or spell your **last name / next letters** (or tap **Use '{display_so_far}'** if that's complete).",
+                    quick_replies=partial_qrs,
+                    backend="scripted:ask-name-partial",
+                    intake_stage="ASK_NAME",
                 )
-            intake["stage"] = "ASK_NAME"
+
             return reply_and_save_cb(
                 sid,
                 history,
-                "No problem! Please share your correct **full name** (first and last name).",
-                backend="scripted:correct-name",
+                f"Please share your **full name** slowly (first and last name, e.g. 'Dalwinder Singh'), or spell it letter by letter (**D A L W I N D E R  S I N G H**).",
+                quick_replies=[
+                    {"label": "Spell Letter by Letter", "value": "__SPELL_HINT__", "variant": "accent"},
+                    {"label": "Clear & Retry", "value": "__CLEAR_NAME__", "variant": "secondary"},
+                    *_nav_quick_replies(intake),
+                ],
+                backend="scripted:ask-name-retry",
                 intake_stage="ASK_NAME",
             )
-        alt_name = _clean_candidate_name(text)
-        if alt_name and alt_name.lower() != (intake.get("patient_name") or "").lower():
-            intake["patient_name"] = alt_name
-            return reply_and_save_cb(
-                sid,
-                history,
-                f"Did you mean **{alt_name}**? Please confirm **Yes** or **No**.",
-                quick_replies=YES_NO_QUICK_REPLIES,
-                backend="scripted:confirm-name-corrected",
-                intake_stage="CONFIRM_NAME",
+        return _advance_after_name(
+            sid=sid,
+            intake=intake,
+            history=history,
+            name_val=cand,
+            reply_and_save_cb=reply_and_save_cb,
+        )
+
+    # 1B. CONFIRM_NAME (Legacy compatibility only; new flow skips directly to ASK_AGE)
+    if stage == "CONFIRM_NAME":
+        if _is_yes(text, cls):
+            return _advance_after_name(
+                sid=sid,
+                intake=intake,
+                history=history,
+                name_val=str(intake.get("patient_name") or ""),
+                reply_and_save_cb=reply_and_save_cb,
             )
+        alt_name = _clean_candidate_name(text, allow_hindi_script=(lang == "hi"))
+        if alt_name and alt_name.lower() != (intake.get("patient_name") or "").lower():
+            return _advance_after_name(
+                sid=sid,
+                intake=intake,
+                history=history,
+                name_val=alt_name,
+                reply_and_save_cb=reply_and_save_cb,
+            )
+        intake["stage"] = "ASK_NAME"
         return reply_and_save_cb(
             sid,
             history,
-            f"Is your name **{intake.get('patient_name', '')}**? Tap or type **Yes** or **No**.",
-            quick_replies=YES_NO_QUICK_REPLIES,
-            backend="scripted:confirm-name-prompt",
-            intake_stage="CONFIRM_NAME",
+            "Please share your **full name** (first and last name).",
+            quick_replies=_nav_quick_replies(intake),
+            backend="scripted:correct-name",
+            intake_stage="ASK_NAME",
         )
 
     # 2A. ASK_AGE
     if stage == "ASK_AGE":
+        if intake.get("editing_field") and lower in ("back", "cancel", "review", "back to summary"):
+            intake.pop("editing_field", None)
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         age_val = _extract_age(text)
         if age_val is None:
             return reply_and_save_cb(
                 sid,
                 history,
                 "Please enter a valid **age** between `1` and `120` (for example: `28`).",
+                quick_replies=_nav_quick_replies(intake),
                 backend="scripted:ask-age-retry",
                 intake_stage="ASK_AGE",
             )
-        intake["patient_age"] = age_val
-        intake["stage"] = "CONFIRM_AGE"
-        return reply_and_save_cb(
-            sid,
-            history,
-            f"I noted your age as **{age_val} years**. Is that correct?",
-            quick_replies=YES_NO_QUICK_REPLIES,
-            backend="scripted:confirm-age",
-            intake_stage="CONFIRM_AGE",
+        return _advance_after_age(
+            sid=sid,
+            intake=intake,
+            history=history,
+            age_val=age_val,
+            channel=channel,
+            wa_phone=str((screen_context or {}).get("patient_phone") or ""),
+            reply_and_save_cb=reply_and_save_cb,
         )
 
-    # 2B. CONFIRM_AGE
+    # 2B. CONFIRM_AGE (Legacy compatibility only)
     if stage == "CONFIRM_AGE":
-        if _is_yes(text, cls):
-            if intake.pop("editing_field", None) == "age":
-                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
-            return _prompt_after_age_phone_step(
+        alt_age = _extract_age(text)
+        if _is_yes(text, cls) or (alt_age is not None):
+            chosen_age = int(alt_age if alt_age is not None else (intake.get("patient_age") or 30))
+            return _advance_after_age(
                 sid=sid,
                 intake=intake,
                 history=history,
+                age_val=chosen_age,
                 channel=channel,
                 wa_phone=str((screen_context or {}).get("patient_phone") or ""),
                 reply_and_save_cb=reply_and_save_cb,
             )
-        if _is_no(text, cls):
-            alt_age = _extract_age(text)
-            if alt_age is not None and alt_age != intake.get("patient_age"):
-                intake["patient_age"] = alt_age
-                return reply_and_save_cb(
-                    sid,
-                    history,
-                    f"Updated your age to **{alt_age} years**. Is that correct?",
-                    quick_replies=YES_NO_QUICK_REPLIES,
-                    backend="scripted:confirm-age-corrected",
-                    intake_stage="CONFIRM_AGE",
-                )
-            intake["stage"] = "ASK_AGE"
-            return reply_and_save_cb(
-                sid,
-                history,
-                "Okay, please enter your **age** again (1–120).",
-                backend="scripted:correct-age",
-                intake_stage="ASK_AGE",
-            )
-        alt_age = _extract_age(text)
-        if alt_age is not None and alt_age != intake.get("patient_age"):
-            intake["patient_age"] = alt_age
-            return reply_and_save_cb(
-                sid,
-                history,
-                f"Did you mean **{alt_age} years**? Please confirm **Yes** or **No**.",
-                quick_replies=YES_NO_QUICK_REPLIES,
-                backend="scripted:confirm-age-corrected",
-                intake_stage="CONFIRM_AGE",
-            )
+        intake["stage"] = "ASK_AGE"
         return reply_and_save_cb(
             sid,
             history,
-            f"Please confirm: is your age **{intake.get('patient_age')} years**?",
-            quick_replies=YES_NO_QUICK_REPLIES,
-            backend="scripted:confirm-age-prompt",
-            intake_stage="CONFIRM_AGE",
+            "Please enter your **age** (1–120).",
+            quick_replies=_nav_quick_replies(intake),
+            backend="scripted:correct-age",
+            intake_stage="ASK_AGE",
         )
 
     # 3A-WA. WA_PHONE_CHOICE (WhatsApp already has sender phone: keep or add another number?)
@@ -1357,15 +1752,12 @@ def handle_guided_intake(
         wa_ph = str(intake.get("wa_detected_phone") or "")
         ph_typed, cnt_typed = _extract_phone_number(text)
         if cnt_typed == 10 and len(set(ph_typed)) > 1:
-            intake["patient_phone"] = ph_typed
-            intake["stage"] = "CONFIRM_PHONE"
-            return reply_and_save_cb(
-                sid,
-                history,
-                f"I noted your phone number as **{ph_typed}**. Is that correct?",
-                quick_replies=YES_NO_QUICK_REPLIES,
-                backend="scripted:confirm-phone",
-                intake_stage="CONFIRM_PHONE",
+            return _advance_after_phone(
+                sid=sid,
+                intake=intake,
+                history=history,
+                phone_val=ph_typed,
+                reply_and_save_cb=reply_and_save_cb,
             )
         if _is_yes(text, cls) or any(w in lower for w in ("add", "another", "other", "change", "new", "2")):
             intake["stage"] = "ASK_PHONE"
@@ -1373,29 +1765,25 @@ def handle_guided_intake(
                 sid,
                 history,
                 "Sure! Please share the **10-digit phone number** you want to use (10 digits only).",
+                quick_replies=_nav_quick_replies(intake),
                 backend="scripted:ask-phone",
                 intake_stage="ASK_PHONE",
             )
         if _is_no(text, cls) or any(w in lower for w in ("keep", "same", "use", "1")) or wa_ph in lower:
-            intake["patient_phone"] = wa_ph
-            if intake.pop("editing_field", None) == "phone":
-                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
-            intake["stage"] = "ASK_GENDER"
-            return reply_and_save_cb(
-                sid,
-                history,
-                f"Keeping WhatsApp number **{wa_ph}**.\nPlease select your **gender**:",
-                quick_replies=GENDER_QUICK_REPLIES,
-                backend="scripted:ask-gender",
-                intake_stage="ASK_GENDER",
+            return _advance_after_phone(
+                sid=sid,
+                intake=intake,
+                history=history,
+                phone_val=wa_ph,
+                reply_and_save_cb=reply_and_save_cb,
             )
         return reply_and_save_cb(
             sid,
             history,
             f"We already have your WhatsApp number (**{wa_ph}**). Do you want to add another number?",
             quick_replies=[
-                {"label": f"No, Keep {wa_ph}", "value": "No", "variant": "primary"},
-                {"label": "Yes, Add Another Number", "value": "Yes", "variant": "secondary"},
+                {"label": f"Keep {wa_ph}", "value": "No", "variant": "primary"},
+                {"label": "Add Another Number", "value": "Yes", "variant": "secondary"},
             ],
             backend="scripted:wa-phone-choice",
             intake_stage="WA_PHONE_CHOICE",
@@ -1403,6 +1791,9 @@ def handle_guided_intake(
 
     # 3A. ASK_PHONE
     if stage == "ASK_PHONE":
+        if intake.get("editing_field") and lower in ("back", "cancel", "review", "back to summary"):
+            intake.pop("editing_field", None)
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         phone, digit_cnt = _extract_phone_number(text)
         if digit_cnt != 10 or len(set(phone)) <= 1:
             msg = (
@@ -1414,170 +1805,110 @@ def handle_guided_intake(
                 sid,
                 history,
                 msg,
+                quick_replies=_nav_quick_replies(intake),
                 backend="scripted:ask-phone-retry",
                 intake_stage="ASK_PHONE",
             )
-        intake["patient_phone"] = phone
-        intake["stage"] = "CONFIRM_PHONE"
-        return reply_and_save_cb(
-            sid,
-            history,
-            f"I noted your phone number as **{phone}**. Is that correct?",
-            quick_replies=YES_NO_QUICK_REPLIES,
-            backend="scripted:confirm-phone",
-            intake_stage="CONFIRM_PHONE",
+        return _advance_after_phone(
+            sid=sid,
+            intake=intake,
+            history=history,
+            phone_val=phone,
+            reply_and_save_cb=reply_and_save_cb,
         )
 
-    # 3B. CONFIRM_PHONE
+    # 3B. CONFIRM_PHONE (Legacy compatibility only)
     if stage == "CONFIRM_PHONE":
-        if _is_yes(text, cls):
-            if intake.pop("editing_field", None) == "phone":
-                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
-            intake["stage"] = "ASK_GENDER"
-            return reply_and_save_cb(
-                sid,
-                history,
-                f"Phone number **{intake.get('patient_phone')}** confirmed!\nPlease select your **gender**:",
-                quick_replies=GENDER_QUICK_REPLIES,
-                backend="scripted:ask-gender",
-                intake_stage="ASK_GENDER",
-            )
-        if _is_no(text, cls):
-            alt_ph, alt_cnt = _extract_phone_number(text)
-            if alt_cnt == 10 and len(set(alt_ph)) > 1 and alt_ph != intake.get("patient_phone"):
-                intake["patient_phone"] = alt_ph
-                return reply_and_save_cb(
-                    sid,
-                    history,
-                    f"Updated phone number to **{alt_ph}**. Is that correct?",
-                    quick_replies=YES_NO_QUICK_REPLIES,
-                    backend="scripted:confirm-phone-corrected",
-                    intake_stage="CONFIRM_PHONE",
-                )
-            intake["stage"] = "ASK_PHONE"
-            return reply_and_save_cb(
-                sid,
-                history,
-                "No problem! Please enter your **10-digit mobile phone number** (10 digits only).",
-                backend="scripted:correct-phone",
-                intake_stage="ASK_PHONE",
-            )
         alt_ph, alt_cnt = _extract_phone_number(text)
-        if alt_cnt == 10 and len(set(alt_ph)) > 1 and alt_ph != intake.get("patient_phone"):
-            intake["patient_phone"] = alt_ph
-            return reply_and_save_cb(
-                sid,
-                history,
-                f"Did you mean **{alt_ph}**? Please confirm **Yes** or **No**.",
-                quick_replies=YES_NO_QUICK_REPLIES,
-                backend="scripted:confirm-phone-corrected",
-                intake_stage="CONFIRM_PHONE",
+        if alt_cnt == 10 and len(set(alt_ph)) > 1:
+            return _advance_after_phone(
+                sid=sid,
+                intake=intake,
+                history=history,
+                phone_val=alt_ph,
+                reply_and_save_cb=reply_and_save_cb,
             )
+        if _is_yes(text, cls) and intake.get("patient_phone"):
+            return _advance_after_phone(
+                sid=sid,
+                intake=intake,
+                history=history,
+                phone_val=str(intake["patient_phone"]),
+                reply_and_save_cb=reply_and_save_cb,
+            )
+        intake["stage"] = "ASK_PHONE"
         return reply_and_save_cb(
             sid,
             history,
-            f"Please confirm: is your phone number **{intake.get('patient_phone')}**?",
-            quick_replies=YES_NO_QUICK_REPLIES,
-            backend="scripted:confirm-phone-prompt",
-            intake_stage="CONFIRM_PHONE",
+            "Please enter your **10-digit mobile phone number** (10 digits only).",
+            quick_replies=_nav_quick_replies(intake),
+            backend="scripted:correct-phone",
+            intake_stage="ASK_PHONE",
         )
 
     # 4A. ASK_GENDER
     if stage == "ASK_GENDER":
+        if intake.get("editing_field") and lower in ("back", "cancel", "review", "back to summary"):
+            intake.pop("editing_field", None)
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         g_val = _extract_gender(text)
         if not g_val:
             return reply_and_save_cb(
                 sid,
                 history,
                 "Please select your **gender** (`Male`, `Female`, or `Other`):",
-                quick_replies=GENDER_QUICK_REPLIES,
+                quick_replies=_gender_stage_quick_replies(intake),
                 backend="scripted:ask-gender-retry",
                 intake_stage="ASK_GENDER",
             )
-        intake["patient_gender"] = g_val
-        intake["stage"] = "CONFIRM_GENDER"
-        return reply_and_save_cb(
-            sid,
-            history,
-            f"I noted your gender as **{g_val}**. Is that correct?",
-            quick_replies=YES_NO_QUICK_REPLIES,
-            backend="scripted:confirm-gender",
-            intake_stage="CONFIRM_GENDER",
+        return _advance_after_gender(
+            sid=sid,
+            intake=intake,
+            history=history,
+            gender_val=g_val,
+            depts=depts,
+            docs=docs,
+            reply_and_save_cb=reply_and_save_cb,
         )
 
-    # 4B. CONFIRM_GENDER
+    # 4B. CONFIRM_GENDER (Legacy compatibility only)
     if stage == "CONFIRM_GENDER":
-        if _is_yes(text, cls):
-            if intake.pop("editing_field", None) == "gender":
-                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
-            if intake.get("selected_doctor") and not intake.get("editing_doctor_preselect"):
-                # Pre-selected from Check Doctors -> skip re-listing and jump to Documents prompt
-                picked = intake["selected_doctor"]
-                intake["stage"] = "ASK_UPLOAD_DOCS"
-                return reply_and_save_cb(
-                    sid,
-                    history,
-                    f"Gender confirmed! Doctor already chosen: **{picked['name']}** ({picked['department_name']}).\n\n"
-                    f"Do you want to add any medical documents (PDF or image)?",
-                    quick_replies=UPLOAD_ASK_QUICK_REPLIES,
-                    backend="scripted:ask-upload-docs",
-                    intake_stage="ASK_UPLOAD_DOCS",
-                )
-            intake["stage"] = "CHOOSE_DOCTOR"
-            intake["showing_all_doctors"] = True
-            roster = build_doctor_roster(depts, docs, show_all=True)
-            return reply_and_save_cb(
-                sid,
-                history,
-                _format_roster_reply(roster, "Gender confirmed! Please select a doctor from the list below:"),
-                action="SHOW_DOCTORS_LIST",
-                action_data=roster,
-                backend="scripted:doctor-roster",
-                intake_stage="CHOOSE_DOCTOR",
-            )
-        if _is_no(text, cls):
-            alt_g = _extract_gender(text, allow_numeric=False)
-            if alt_g and alt_g != intake.get("patient_gender"):
-                intake["patient_gender"] = alt_g
-                return reply_and_save_cb(
-                    sid,
-                    history,
-                    f"Updated gender to **{alt_g}**. Is that correct?",
-                    quick_replies=YES_NO_QUICK_REPLIES,
-                    backend="scripted:confirm-gender-corrected",
-                    intake_stage="CONFIRM_GENDER",
-                )
-            intake["stage"] = "ASK_GENDER"
-            return reply_and_save_cb(
-                sid,
-                history,
-                "No problem! Please select your **gender**:",
-                quick_replies=GENDER_QUICK_REPLIES,
-                backend="scripted:correct-gender",
-                intake_stage="ASK_GENDER",
-            )
         alt_g = _extract_gender(text, allow_numeric=False)
-        if alt_g and alt_g != intake.get("patient_gender"):
-            intake["patient_gender"] = alt_g
-            return reply_and_save_cb(
-                sid,
-                history,
-                f"Did you mean **{alt_g}**? Please confirm **Yes** or **No**.",
-                quick_replies=YES_NO_QUICK_REPLIES,
-                backend="scripted:confirm-gender-corrected",
-                intake_stage="CONFIRM_GENDER",
+        if alt_g:
+            return _advance_after_gender(
+                sid=sid,
+                intake=intake,
+                history=history,
+                gender_val=alt_g,
+                depts=depts,
+                docs=docs,
+                reply_and_save_cb=reply_and_save_cb,
             )
+        if _is_yes(text, cls) and intake.get("patient_gender"):
+            return _advance_after_gender(
+                sid=sid,
+                intake=intake,
+                history=history,
+                gender_val=str(intake["patient_gender"]),
+                depts=depts,
+                docs=docs,
+                reply_and_save_cb=reply_and_save_cb,
+            )
+        intake["stage"] = "ASK_GENDER"
         return reply_and_save_cb(
             sid,
             history,
-            f"Please confirm: is your gender **{intake.get('patient_gender')}**?",
-            quick_replies=YES_NO_QUICK_REPLIES,
-            backend="scripted:confirm-gender-prompt",
-            intake_stage="CONFIRM_GENDER",
+            "Please select your **gender**:",
+            quick_replies=_gender_stage_quick_replies(intake),
+            backend="scripted:correct-gender",
+            intake_stage="ASK_GENDER",
         )
 
     # 5. CHOOSE_DOCTOR (Show list & select, ZERO Qwen)
     if stage == "CHOOSE_DOCTOR":
+        if intake.get("editing_field") and lower in ("back", "cancel", "review", "back to summary"):
+            intake.pop("editing_field", None)
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         show_all = True
         intake["showing_all_doctors"] = True
         roster = build_doctor_roster(depts, docs, show_all=show_all)
@@ -1589,6 +1920,7 @@ def handle_guided_intake(
                 _format_roster_reply(roster, "Please pick a doctor by number (e.g. `1`) or click a doctor button:"),
                 action="SHOW_DOCTORS_LIST",
                 action_data=roster,
+                quick_replies=_nav_quick_replies(intake),
                 backend="scripted:doctor-roster-retry",
                 intake_stage="CHOOSE_DOCTOR",
             )
@@ -1599,6 +1931,7 @@ def handle_guided_intake(
                 f"**{picked['name']}** ({picked['department_name']}) is currently **Off-Duty / Unavailable**. Please pick an Available or Busy doctor.",
                 action="SHOW_DOCTORS_LIST",
                 action_data=roster,
+                quick_replies=_nav_quick_replies(intake),
                 backend="scripted:doctor-unavailable",
                 intake_stage="CHOOSE_DOCTOR",
             )
@@ -1615,14 +1948,14 @@ def handle_guided_intake(
             history,
             f"Doctor selected: **{picked['name']}** ({picked['department_name']}, {picked['room_number']} — {status_lbl}, Fee: **Rs. {picked['fee_display']}**).\n\n"
             f"Do you want to add any medical documents (PDF or image)?",
-            quick_replies=UPLOAD_ASK_QUICK_REPLIES,
+            quick_replies=_upload_ask_stage_quick_replies(intake),
             backend="scripted:ask-upload-docs",
             intake_stage="ASK_UPLOAD_DOCS",
         )
 
     # 6A. ASK_UPLOAD_DOCS
     if stage == "ASK_UPLOAD_DOCS":
-        if _is_yes(text, cls) or lower in ("1", "upload", "add", "add documents", "yes, add documents") or any(
+        if _is_yes(text, cls) or lower in ("1", "upload", "add", "add documents", "add documents (pdf / photo)", "yes, add documents") or any(
             w in lower for w in ("upload", "document", "report", "file", "photo", "pdf", "prescription")
         ):
             return _prompt_docs_upload(
@@ -1632,14 +1965,14 @@ def handle_guided_intake(
                 channel=channel,
                 reply_and_save_cb=reply_and_save_cb,
             )
-        if _is_no(text, cls) or lower in ("2", "skip", "no, skip", "continue", "next"):
+        if _is_no(text, cls) or lower in ("2", "skip", "skip documents", "no, skip", "continue", "next"):
             intake.pop("editing_field", None)
             return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         return reply_and_save_cb(
             sid,
             history,
             "Do you want to add any documents (prescriptions, lab reports, or PDFs)?",
-            quick_replies=UPLOAD_ASK_QUICK_REPLIES,
+            quick_replies=_upload_ask_stage_quick_replies(intake),
             backend="scripted:ask-upload-prompt",
             intake_stage="ASK_UPLOAD_DOCS",
         )
@@ -1660,48 +1993,56 @@ def handle_guided_intake(
             reply_and_save_cb=reply_and_save_cb,
         )
 
-    # 7A. REVIEW_DETAILS ("We are almost done!" — Confirm vs Change)
+    # 7A. REVIEW_DETAILS ("We are almost done!" — Confirm vs Edit Details)
     if stage in ("REVIEW_DETAILS", "CONFIRM_REGISTRATION"):
-        if lower in ("change", "change details", "edit", "modify", "update", "2") or _is_no(text, cls):
+        if lower in ("change", "change details", "edit", "edit details", "modify", "update", "2") or _is_no(text, cls):
             intake["stage"] = "CHANGE_FIELD_PICK"
             return reply_and_save_cb(
                 sid,
                 history,
-                "Which detail do you want to change? Tap a button or reply **1–6**:\n\n"
+                "Which detail do you want to edit? Tap a button or reply **1–6**:\n\n"
                 "1. Name\n2. Age\n3. Phone Number\n4. Gender\n5. Doctor\n6. Documents",
                 quick_replies=CHANGE_FIELD_QUICK_REPLIES,
                 backend="scripted:change-field-pick",
                 intake_stage="CHANGE_FIELD_PICK",
             )
-        # Allow direct inline field pick like "change phone" or "3"
+        # Allow direct inline field pick like "change phone" / "edit age" / "3"
         inline_pick_map = {
             "change name": "name",
+            "edit name": "name",
             "change age": "age",
+            "edit age": "age",
             "change phone": "phone",
+            "edit phone": "phone",
             "change number": "phone",
+            "edit number": "phone",
             "change gender": "gender",
+            "edit gender": "gender",
             "change doctor": "doctor",
+            "edit doctor": "doctor",
             "change document": "docs",
+            "edit document": "docs",
             "change documents": "docs",
+            "edit documents": "docs",
         }
         for phrase, fld in inline_pick_map.items():
             if phrase in lower:
                 intake["editing_field"] = fld
                 if fld == "name":
                     intake["stage"] = "ASK_NAME"
-                    return reply_and_save_cb(sid, history, "Okay! Please share the updated **full name**:", backend="scripted:edit-name", intake_stage="ASK_NAME")
+                    return reply_and_save_cb(sid, history, "Okay! Please share the updated **full name**:", quick_replies=_nav_quick_replies(intake), backend="scripted:edit-name", intake_stage="ASK_NAME")
                 if fld == "age":
                     intake["stage"] = "ASK_AGE"
-                    return reply_and_save_cb(sid, history, "Okay! Please enter the updated **age** (1–120):", backend="scripted:edit-age", intake_stage="ASK_AGE")
+                    return reply_and_save_cb(sid, history, "Okay! Please enter the updated **age** (1–120):", quick_replies=_nav_quick_replies(intake), backend="scripted:edit-age", intake_stage="ASK_AGE")
                 if fld == "phone":
                     return _prompt_after_age_phone_step(sid=sid, intake=intake, history=history, channel=channel, wa_phone=str((screen_context or {}).get("patient_phone") or ""), reply_and_save_cb=reply_and_save_cb)
                 if fld == "gender":
                     intake["stage"] = "ASK_GENDER"
-                    return reply_and_save_cb(sid, history, "Please select the updated **gender**:", quick_replies=GENDER_QUICK_REPLIES, backend="scripted:edit-gender", intake_stage="ASK_GENDER")
+                    return reply_and_save_cb(sid, history, "Please select the updated **gender**:", quick_replies=_gender_stage_quick_replies(intake), backend="scripted:edit-gender", intake_stage="ASK_GENDER")
                 if fld == "doctor":
                     intake["stage"] = "CHOOSE_DOCTOR"
                     roster = build_doctor_roster(depts, docs, show_all=True)
-                    return reply_and_save_cb(sid, history, _format_roster_reply(roster, "Please select another doctor:"), action="SHOW_DOCTORS_LIST", action_data=roster, backend="scripted:edit-doctor", intake_stage="CHOOSE_DOCTOR")
+                    return reply_and_save_cb(sid, history, _format_roster_reply(roster, "Please select another doctor:"), action="SHOW_DOCTORS_LIST", action_data=roster, quick_replies=_nav_quick_replies(intake), backend="scripted:edit-doctor", intake_stage="CHOOSE_DOCTOR")
                 if fld == "docs":
                     return _prompt_docs_upload(sid=sid, intake=intake, history=history, channel=channel, reply_and_save_cb=reply_and_save_cb)
 
@@ -1835,15 +2176,16 @@ def handle_guided_intake(
     # 7B. CHANGE_FIELD_PICK ("Which one do you want to change? 1 2 3 4 5 6")
     if stage == "CHANGE_FIELD_PICK":
         if lower in ("back", "done", "cancel", "review", "back to summary"):
+            intake.pop("editing_field", None)
             return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         if lower in ("1", "name", "1. name") or "name" in lower:
             intake["editing_field"] = "name"
             intake["stage"] = "ASK_NAME"
-            return reply_and_save_cb(sid, history, "Okay! Please share your corrected **full name**:", backend="scripted:edit-name", intake_stage="ASK_NAME")
+            return reply_and_save_cb(sid, history, "Okay! Please share your corrected **full name**:", quick_replies=_nav_quick_replies(intake), backend="scripted:edit-name", intake_stage="ASK_NAME")
         if lower in ("2", "age", "2. age") or "age" in lower:
             intake["editing_field"] = "age"
             intake["stage"] = "ASK_AGE"
-            return reply_and_save_cb(sid, history, "Okay! Please enter your corrected **age** (1–120):", backend="scripted:edit-age", intake_stage="ASK_AGE")
+            return reply_and_save_cb(sid, history, "Okay! Please enter your corrected **age** (1–120):", quick_replies=_nav_quick_replies(intake), backend="scripted:edit-age", intake_stage="ASK_AGE")
         if lower in ("3", "phone", "number", "mobile", "3. phone") or any(w in lower for w in ("phone", "number", "mobile")):
             intake["editing_field"] = "phone"
             return _prompt_after_age_phone_step(
@@ -1861,7 +2203,7 @@ def handle_guided_intake(
                 sid,
                 history,
                 "Please select your **gender**:",
-                quick_replies=GENDER_QUICK_REPLIES,
+                quick_replies=_gender_stage_quick_replies(intake),
                 backend="scripted:edit-gender",
                 intake_stage="ASK_GENDER",
             )
@@ -1875,6 +2217,7 @@ def handle_guided_intake(
                 _format_roster_reply(roster, "Please pick another doctor from the list:"),
                 action="SHOW_DOCTORS_LIST",
                 action_data=roster,
+                quick_replies=_nav_quick_replies(intake),
                 backend="scripted:edit-doctor",
                 intake_stage="CHOOSE_DOCTOR",
             )

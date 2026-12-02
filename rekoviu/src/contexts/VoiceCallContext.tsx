@@ -83,6 +83,8 @@ interface VoiceCallContextType {
   teachSttCorrection: (heard: string, corrected: string) => Promise<void>;
   speechLang: SpeechLang;
   setSpeechLang: (lang: SpeechLang) => void;
+  intakeStage: string;
+  flushSpeech: () => void;
   interruptAI: () => void;
   addMessage: (msg: ChatMessage) => void;
   clearChat: () => void;
@@ -105,7 +107,7 @@ const NOISE_FILLERS = new Set([
   'eh', 'hm', 'hmm', 'huh', 'mhm', 'uhh', 'umm', 'hah',
 ]);
 
-function isMeaningfulVoiceTranscript(txt: string): boolean {
+function isMeaningfulVoiceTranscript(txt: string, intakeStage?: string): boolean {
   const tokens = txt
     .toLowerCase()
     .replace(/[^a-z0-9\u0900-\u097f'\s]/gi, ' ')
@@ -114,6 +116,10 @@ function isMeaningfulVoiceTranscript(txt: string): boolean {
     .filter(Boolean);
   if (tokens.length === 0) return false;
   if (tokens.some(t => /^\d+$/.test(t))) return true;
+  const stUp = (intakeStage || '').toUpperCase();
+  if (stUp === 'ASK_NAME' || stUp === 'CONFIRM_NAME') {
+    if (tokens.some(t => t.length === 1 && /^[a-z]$/i.test(t))) return true;
+  }
   if (tokens.every(t => NOISE_FILLERS.has(t))) return false;
   if (tokens.length === 1 && tokens[0].length <= 1) return false;
   return true;
@@ -219,8 +225,22 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [speechLang, setSpeechLangState] = useState<SpeechLang>('en-IN');
   const [micError, setMicError] = useState<string | null>(null);
   const [activeModel, setActiveModel] = useState<string>('Qwen (standby)');
+  const [intakeStage, setIntakeStageState] = useState<string>('START');
   const hearingDecayRef = useRef<any>(null);
+  const sttWatchdogRef = useRef<any>(null);
   const speechLangRef = useRef<SpeechLang>('en-IN');
+  const intakeStageRef = useRef<string>('START');
+
+  const updateIntakeStage = useCallback((nextStage?: string | null) => {
+    const clean = (nextStage || 'START').trim() || 'START';
+    setIntakeStageState(clean);
+    intakeStageRef.current = clean;
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(JSON.stringify({ type: 'config', intake_stage: clean }));
+      } catch {}
+    }
+  }, []);
 
   const triggerHearingPulse = useCallback(() => {
     setIsHearingUser(true);
@@ -524,6 +544,9 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (data.model_used) {
           setActiveModel(String(data.model_used));
         }
+        if (data.intake_stage) {
+          updateIntakeStage(String(data.intake_stage));
+        }
         const reply = data.reply || 'I am here to help you. What department or service do you need?';
         const replyTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -645,6 +668,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (!res.ok) throw new Error(`File upload failed (${res.status})`);
         const data = await res.json();
         if (data.model_used) setActiveModel(String(data.model_used));
+        if (data.intake_stage) updateIntakeStage(String(data.intake_stage));
         const reply = data.reply || `Saved **${file.name}** cleanly.`;
         const replyTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         setLatestAssistantReply(reply);
@@ -723,6 +747,14 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 setLiveTranscript('');
                 setProcessingText(hintTxt || 'speech detected');
                 setCallStatus('AI_THINKING');
+                if (sttWatchdogRef.current) clearTimeout(sttWatchdogRef.current);
+                sttWatchdogRef.current = setTimeout(() => {
+                  sttWatchdogRef.current = null;
+                  if (!isProcessingRef.current && !isSpeakingRef.current && isCallActiveRef.current) {
+                    setProcessingText('');
+                    setCallStatus(isMutedRef.current ? 'MUTED' : 'LISTENING');
+                  }
+                }, 8500);
               }
             } else if (msg.type === 'vad') {
               if (!isMutedRef.current && !isSpeakingRef.current && !isProcessingRef.current) {
@@ -788,6 +820,10 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               setLiveTranscript(txt);
               setCallStatus('USER_SPEAKING');
             } else if (msg.type === 'final') {
+              if (sttWatchdogRef.current) {
+                clearTimeout(sttWatchdogRef.current);
+                sttWatchdogRef.current = null;
+              }
               // Never allow user voice to interrupt AI while thinking or speaking
               if (isSpeakingRef.current || isProcessingRef.current) {
                 setLiveTranscript('');
@@ -795,8 +831,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
               const txt = (msg.text || '').trim();
               setLiveTranscript('');
+              setProcessingText('');
               if (!txt) {
-                setProcessingText('');
                 if (isCallActiveRef.current && !isMutedRef.current) {
                   setCallStatus('LISTENING');
                 }
@@ -875,7 +911,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
 
               // Ignore stray single filler/background noise fragments ('and', 'if', 'the', 'uh', etc.)
-              if (!isMeaningfulVoiceTranscript(txt)) {
+              if (!isMeaningfulVoiceTranscript(txt, intakeStageRef.current)) {
                 setProcessingText('');
                 if (isCallActiveRef.current && !isMutedRef.current) {
                   setCallStatus('LISTENING');
@@ -948,7 +984,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           processor.connect(silentSink);
           silentSink.connect(ctx.destination);
 
-          const ws = new WebSocket(`${wsBase}/ai_voice/ws/listen?lang=${encodeURIComponent(lang)}&mode=${listenMode}`);
+          const ws = new WebSocket(`${wsBase}/ai_voice/ws/listen?lang=${encodeURIComponent(lang)}&mode=${listenMode}&intake_stage=${encodeURIComponent(intakeStageRef.current || 'START')}`);
           ws.binaryType = 'arraybuffer';
           wsRef.current = ws;
           attachWsHandlers(ws, 'browser_ws');
@@ -1026,7 +1062,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       try {
         cleanupAudioPipeline();
         isConnectingRef.current = true;
-        const ws = new WebSocket(`${wsBase}/ai_voice/ws/host-mic?lang=${encodeURIComponent(lang)}&mode=${listenMode}`);
+        const ws = new WebSocket(`${wsBase}/ai_voice/ws/host-mic?lang=${encodeURIComponent(lang)}&mode=${listenMode}&intake_stage=${encodeURIComponent(intakeStageRef.current || 'START')}`);
         wsRef.current = ws;
         attachWsHandlers(ws, 'host_mic_ws');
         ws.onopen = () => {
@@ -1233,7 +1269,14 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       try {
-        wsRef.current.send(JSON.stringify({ type: 'config', mode: 'chat', lang: speechLangRef.current || 'en-IN' }));
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'config',
+            mode: 'chat',
+            lang: speechLangRef.current || 'en-IN',
+            intake_stage: intakeStageRef.current || 'START',
+          })
+        );
       } catch {}
     } else {
       connectAlwaysOnListener();
@@ -1262,6 +1305,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         .then(r => (r.ok ? r.json() : null))
         .then(d => {
           if (d?.reply && isCallActiveRef.current) {
+            if (d.intake_stage) updateIntakeStage(String(d.intake_stage));
             const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             const greetMsg: ChatMessage = {
               role: 'assistant',
@@ -1512,10 +1556,19 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [processUserMessage]
   );
 
+  const flushSpeech = useCallback(() => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(JSON.stringify({ type: 'flush' }));
+      } catch {}
+    }
+  }, []);
+
   const clearChat = useCallback(() => {
     const newSid = 'call-session-' + Date.now().toString(36) + '-' + Math.random().toString(36).substring(2, 8);
     setSessionId(newSid);
     sessionIdRef.current = newSid;
+    updateIntakeStage('MAIN_MENU');
     setLatestTicket(null);
     latestTicketRef.current = null;
     setSpeechLangState('en-IN');
@@ -1592,6 +1645,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         teachSttCorrection,
         speechLang,
         setSpeechLang,
+        intakeStage,
+        flushSpeech,
         interruptAI,
         addMessage: (msg: ChatMessage) => setMessages(prev => [...prev, msg]),
         clearChat,

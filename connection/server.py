@@ -14,6 +14,7 @@ Or via interface.py -> 2 (Web UI) which auto-detects this file.
 
 import os
 import sys
+import atexit
 import subprocess
 import shutil
 import faulthandler
@@ -23,6 +24,8 @@ from datetime import datetime
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 ROOT_DIR     = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKEND_DIR  = os.path.join(ROOT_DIR, "rekov")
@@ -35,12 +38,39 @@ sys.path.insert(0, BACKEND_DIR)
 os.makedirs(BACKEND_DIR, exist_ok=True)
 _FAULT_LOG_PATH = os.path.join(BACKEND_DIR, "server_fault.log")
 _fault_fh = None
+_server_lifecycle_logged = False
 try:
     _fault_fh = open(_FAULT_LOG_PATH, "a", encoding="utf-8", buffering=1)
-    _fault_fh.write(f"\n=== SERVER START {datetime.now().isoformat()} (PID={os.getpid()}) ===\n")
     faulthandler.enable(file=_fault_fh, all_threads=True)
 except Exception:
     _fault_fh = None
+
+
+def _write_fault_marker(marker: str) -> None:
+    if _fault_fh is not None:
+        try:
+            _fault_fh.write(f"\n=== {marker} {datetime.now().isoformat()} (PID={os.getpid()}) ===\n")
+            _fault_fh.flush()
+        except Exception:
+            pass
+
+
+def _on_process_exit() -> None:
+    try:
+        from app.services.ai_voice.stt_service import _mark_vosk_shutdown
+        _mark_vosk_shutdown()
+    except Exception:
+        pass
+    try:
+        from app.services.storage_service import close_supabase_clients
+        close_supabase_clients()
+    except Exception:
+        pass
+    if _server_lifecycle_logged:
+        _write_fault_marker("SERVER EXIT")
+
+
+atexit.register(_on_process_exit)
 
 
 def _log_unhandled(kind: str, exc_type, exc_value, exc_tb):
@@ -166,6 +196,9 @@ except Exception:
 
 @asynccontextmanager
 async def _lifespan(app_instance: FastAPI):
+    global _server_lifecycle_logged
+    _server_lifecycle_logged = True
+    _write_fault_marker("SERVER START")
     if _routers_ok:
         for label, fn in (
             ("Database", init_db),
@@ -177,12 +210,33 @@ async def _lifespan(app_instance: FastAPI):
                 fn()
             except Exception as exc:
                 print(f"[WRN] {label} startup skipped: {exc}")
+        try:
+            from app.services.ai_voice.stt_service import get_vosk_model
+            threading.Thread(target=get_vosk_model, name="VoskWarm", daemon=True).start()
+        except Exception:
+            pass
+        try:
+            os.environ.setdefault("REKOV_NONBLOCKING_COLD_LLM", "1")
+            from app.services.ai_voice.llm_brain import warm_llm_async
+            warm_llm_async(delay_s=1.0)
+        except Exception:
+            pass
     try:
         from tgbot import start_telegram_bot_if_configured
         start_telegram_bot_if_configured()
     except Exception as exc:
         print(f"[WRN] Telegram bot startup skipped: {exc}")
     yield
+    try:
+        from app.services.ai_voice.stt_service import _mark_vosk_shutdown
+        _mark_vosk_shutdown()
+    except Exception:
+        pass
+    try:
+        from app.services.storage_service import close_supabase_clients
+        close_supabase_clients()
+    except Exception:
+        pass
     try:
         from tgbot import stop_telegram_bot
         stop_telegram_bot()
@@ -339,4 +393,4 @@ if __name__ == "__main__":
     print("        API docs: http://localhost:3000/api/docs")
     print("        App:      http://localhost:3000/")
     print()
-    uvicorn.run(app, host="0.0.0.0", port=3000, reload=False)
+    uvicorn.run(app, host="0.0.0.0", port=3000, reload=False, timeout_graceful_shutdown=5)
