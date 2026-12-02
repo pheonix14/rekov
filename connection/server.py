@@ -399,6 +399,8 @@ def _ensure_whatsapp_cloudflared_tunnel() -> None:
     global _TUNNEL_PROC
     if os.getenv("REKOV_AUTO_TUNNEL", "1").strip() == "0":
         return
+    if os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID") or os.getenv("RENDER_EXTERNAL_URL"):
+        return
     try:
         from app.services.whatsapp_service import get_active_whatsapp_provider, load_wp_config
         provider = get_active_whatsapp_provider(load_wp_config())
@@ -510,11 +512,12 @@ def _ensure_whatsapp_cloudflared_tunnel() -> None:
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
     import uvicorn
+    port = int(os.environ.get("PORT") or 3000)
     threading.Thread(target=_ensure_whatsapp_cloudflared_tunnel, name="CloudflaredTunnel", daemon=True).start()
     print()
-    print("[REKOV] Unified server starting on http://localhost:3000")
-    print("        API:      http://localhost:3000/api/v1")
-    print("        API docs: http://localhost:3000/api/docs")
-    print("        App:      http://localhost:3000/")
+    print(f"[REKOV] Unified server starting on http://0.0.0.0:{port}")
+    print(f"        API:      http://localhost:{port}/api/v1")
+    print(f"        API docs: http://localhost:{port}/api/docs")
+    print(f"        App:      http://localhost:{port}/")
     print()
-    uvicorn.run(app, host="0.0.0.0", port=3000, reload=False, timeout_graceful_shutdown=5)
+    uvicorn.run(app, host="0.0.0.0", port=port, reload=False, timeout_graceful_shutdown=5)

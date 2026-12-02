@@ -65,9 +65,18 @@ def _cyan(t):   return f"{_C.CYAN}{t}{_C.RESET}"
 def _dim(t):    return f"{_C.DIM}{t}{_C.RESET}"
 
 
+def _is_render_env() -> bool:
+    return bool(
+        os.environ.get("RENDER")
+        or os.environ.get("RENDER_SERVICE_ID")
+        or os.environ.get("RENDER_EXTERNAL_URL")
+    )
+
+
 # -- Banner -------------------------------------------------------------------
 def _print_banner():
-    os.system("cls" if IS_WIN else "clear")
+    if sys.stdout.isatty() and not _is_render_env():
+        os.system("cls" if IS_WIN else "clear")
     _print_rekov_credits(show_contributors=True, fetch_live=True)
     print(_dim("  Select how you want to interact with REKOV today."))
     print()
@@ -450,25 +459,27 @@ def launch_webui():
         subprocess.run([npm, "install"], cwd=FRONTEND_DIR, check=True, shell=IS_WIN)
         print(_green("  [OK]  Frontend dependencies installed."))
 
-    # Clear .next cache
+    # Clear .next cache (skip on Render/headless production)
     next_cache = os.path.join(FRONTEND_DIR, ".next")
-    if os.path.isdir(next_cache):
+    if not _is_render_env() and os.path.isdir(next_cache):
         try:
             shutil.rmtree(next_cache)
             print(_green("  [OK]  Cleared stale .next cache."))
         except Exception as e:
             print(_yellow(f"  [WRN] Could not clear .next cache: {e}"))
 
-    # Always clear port 3000 just in case
-    print(_yellow("  [INF] Clearing port 3000..."))
-    _kill_port(3000)
-    time.sleep(1)
+    # Always clear port just in case (local dev only)
+    target_port = int(os.environ.get("PORT") or 3000)
+    if not _is_render_env():
+        print(_yellow(f"  [INF] Clearing port {target_port}..."))
+        _kill_port(target_port)
+        time.sleep(1)
 
-    # Launch connection server (unified on :3000) if it exists,
+    # Launch connection server (unified on target_port) if it exists,
     # otherwise fall back to launching frontend + backend separately
     conn_server = os.path.join(CONN_DIR, "server.py")
     if os.path.isfile(conn_server):
-        print(_green("  [OK]  Using unified connection server (port 3000)."))
+        print(_green(f"  [OK]  Using unified connection server (port {target_port})."))
         backend_cmd = [sys.executable, conn_server]
         api_proc = _spawn(backend_cmd, CONN_DIR, "SERVER")
         
@@ -520,13 +531,14 @@ def launch_webui():
     print(_dim("  GREEN = ready   RED = error   Ctrl+C to stop"))
     print()
 
-    # Automatically load the webpage in the browser
-    try:
-        import webbrowser
-        time.sleep(1.5)  # Wait briefly for Next.js to start binding
-        webbrowser.open("http://localhost:3000/kiosk")
-    except Exception:
-        pass
+    # Automatically load the webpage in the browser (local desktop only)
+    if not _is_render_env():
+        try:
+            import webbrowser
+            time.sleep(1.5)  # Wait briefly for Next.js to start binding
+            webbrowser.open(f"http://localhost:{target_port}/kiosk")
+        except Exception:
+            pass
 
     # Keep-alive loop
     try:
@@ -538,8 +550,9 @@ def launch_webui():
                     _record_crash_diagnostics(api_proc, rc)
                     time.sleep(3)
                     if conn_server and os.path.isfile(conn_server):
-                        _kill_port(3000)
-                        _wait_port_free(3000, timeout_s=4.0)
+                        if not _is_render_env():
+                            _kill_port(target_port)
+                            _wait_port_free(target_port, timeout_s=4.0)
                         api_proc = _spawn(backend_cmd, CONN_DIR, "SERVER")
                     else:
                         _kill_port(4040)
@@ -703,6 +716,11 @@ def launch_setup_resources():
 # =============================================================================
 def main():
     _print_banner()
+
+    if _is_render_env() or os.environ.get("REKOV_AUTO_MODE") == "2":
+        print(_green("  [ENV] Render environment detected — loading Mode 2 (Web UI) automatically..."))
+        launch_webui()
+        return
 
     while True:
         try:
