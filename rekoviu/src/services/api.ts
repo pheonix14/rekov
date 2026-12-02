@@ -19,9 +19,10 @@ async function fetchWithRetry(
   options: RequestInit = {},
   retries = 2,
   retryDelayMs = 800,
+  forceRetry = false,
 ): Promise<Response> {
   const method = (options.method || 'GET').toUpperCase();
-  const canRetry = method === 'GET' || method === 'HEAD';
+  const canRetry = forceRetry || method === 'GET' || method === 'HEAD';
   let lastErr: unknown;
   for (let attempt = 0; attempt <= (canRetry ? retries : 0); attempt++) {
     try {
@@ -654,7 +655,23 @@ export async function doctorCopilotChat(payload: {
   mode?: 'brief' | 'chat';
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
 }): Promise<DoctorCopilotResponse> {
-  return api.post('/ai/doctor-copilot', payload);
+  const baseUrl = getApiBase();
+  const res = await fetchWithRetry(
+    `${baseUrl}/ai/doctor-copilot`,
+    {
+      method: 'POST',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    },
+    2,
+    900,
+    true,
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Qwen request failed (${res.status})`);
+  }
+  return await res.json();
 }
 
 export async function doctorCopilotUpload(

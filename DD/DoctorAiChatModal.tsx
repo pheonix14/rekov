@@ -206,70 +206,63 @@ export default function DoctorAiChatModal({
   const alerts = ticketMeta?.alerts || [];
 
   return (
-    <div
+    <aside
       data-testid="doctor-ai-chat-modal"
-      onClick={onClose}
+      aria-label="Doctor Qwen Assistant Overlay"
       style={{
         position: 'fixed',
-        inset: 0,
-        zIndex: 9998,
-        background: 'rgba(6, 8, 12, 0.72)',
-        backdropFilter: 'blur(8px)',
-        WebkitBackdropFilter: 'blur(8px)',
+        right: 20,
+        bottom: 20,
+        width: 400,
+        maxWidth: 'calc(100vw - 28px)',
+        height: 520,
+        maxHeight: 'calc(100vh - 96px)',
+        zIndex: 99990,
+        background: 'rgba(13, 14, 18, 0.96)',
+        border: '1.5px solid rgba(56, 151, 255, 0.72)',
+        borderRadius: 16,
+        boxShadow: '0 22px 60px rgba(0, 0, 0, 0.85)',
+        backdropFilter: 'blur(20px)',
+        WebkitBackdropFilter: 'blur(20px)',
         display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'flex-start',
-        padding: '18px 20px',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        pointerEvents: 'auto',
+        color: 'var(--text-primary)',
+        fontFamily: "'Space Grotesk', sans-serif",
       }}
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          width: 'min(780px, 95vw)',
-          height: 'min(88vh, 820px)',
-          background: 'var(--bg-card)',
-          border: '1px solid rgba(56, 151, 255, 0.45)',
-          borderRadius: 14,
-          boxShadow: '0 24px 70px rgba(0, 0, 0, 0.65)',
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-          color: 'var(--text-primary)',
-          fontFamily: "'Space Grotesk'",
-        }}
-      >
         {/* Header */}
         <div
           style={{
-            padding: '14px 18px',
-            borderBottom: '1px solid var(--border-color)',
-            background: 'rgba(13, 18, 28, 0.92)',
+            padding: '10px 14px',
+            borderBottom: '1px solid rgba(255,255,255,0.08)',
+            background: 'linear-gradient(90deg, rgba(56, 151, 255, 0.2), rgba(20, 22, 28, 0.95))',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            gap: 12,
-            flexWrap: 'wrap',
+            gap: 8,
           }}
         >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
               <span
                 style={{
-                  width: 9,
-                  height: 9,
+                  width: 8,
+                  height: 8,
                   borderRadius: '50%',
                   background: '#34c759',
                   boxShadow: '0 0 8px rgba(52,199,89,0.8)',
                 }}
               />
-              <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 24, letterSpacing: '.06em', lineHeight: 1 }}>
+              <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 20, letterSpacing: '.06em', lineHeight: 1, color: '#fff' }}>
                 QWEN
               </h3>
               <span
                 style={{
-                  fontSize: 11,
+                  fontSize: 10,
                   fontWeight: 700,
-                  padding: '2px 8px',
+                  padding: '2px 6px',
                   borderRadius: 999,
                   background: 'rgba(56, 151, 255, 0.16)',
                   border: '1px solid rgba(56, 151, 255, 0.45)',
@@ -277,25 +270,25 @@ export default function DoctorAiChatModal({
                   textTransform: 'uppercase',
                 }}
               >
-                {attachedDocs.length} DOC{attachedDocs.length === 1 ? '' : 'S'} ATTACHED
+                {attachedDocs.length} DOC{attachedDocs.length === 1 ? '' : 'S'}
               </span>
-              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                Engine: {activeBackend}
+              <span style={{ fontSize: 10, color: '#a1a1aa', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 135 }}>
+                {activeBackend}
               </span>
             </div>
-            <p style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+            <p style={{ fontSize: 10.5, color: '#a1a1aa', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {currentPatient ? (
                 <>
-                  Patient: <strong style={{ color: 'var(--text-primary)' }}>{currentPatient.patient_name}</strong> ({currentPatient.token_number}) •{' '}
-                  {currentPatient.priority_level || 'STANDARD'} • Triage {currentPatient.triage_score || 1}/10
+                  <strong style={{ color: '#fff' }}>{currentPatient.patient_name}</strong> ({currentPatient.token_number}) •{' '}
+                  {currentPatient.priority_level || 'STANDARD'}
                 </>
               ) : (
-                <>Signed in as {doctor.name} — ready for queue triage or patient document review</>
+                <>{doctor.name} — patient docs, queue &amp; DB</>
               )}
             </p>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
             {activeTicketId && (
               <>
                 <input
@@ -310,17 +303,17 @@ export default function DoctorAiChatModal({
                   disabled={isUploading}
                   onClick={() => fileInputRef.current?.click()}
                   style={{
-                    padding: '7px 12px',
-                    borderRadius: 7,
+                    padding: '4px 7px',
+                    borderRadius: 6,
                     background: 'rgba(52, 199, 89, 0.15)',
                     border: '1px solid rgba(52, 199, 89, 0.5)',
                     color: '#34c759',
-                    fontSize: 12,
+                    fontSize: 10,
                     fontWeight: 700,
                     cursor: isUploading ? 'wait' : 'pointer',
                   }}
                 >
-                  {isUploading ? 'ATTACHING...' : '+ ATTACH FILE'}
+                  {isUploading ? '...' : '+ FILE'}
                 </button>
               </>
             )}
@@ -339,50 +332,54 @@ export default function DoctorAiChatModal({
                 ])
               }
               style={{
-                padding: '7px 12px',
-                borderRadius: 7,
-                background: 'var(--bg-main)',
-                border: '1px solid var(--border-color)',
-                color: 'var(--text-secondary)',
-                fontSize: 12,
+                padding: '4px 7px',
+                borderRadius: 6,
+                background: 'rgba(255,255,255,0.04)',
+                border: '1px solid rgba(255,255,255,0.14)',
+                color: '#d4d4d8',
+                fontSize: 10,
                 fontWeight: 700,
                 cursor: isLoading ? 'wait' : 'pointer',
               }}
             >
-              CLEAR
+              Clear
             </button>
             <button
               type="button"
               disabled={isLoading}
               onClick={loadInitialBrief}
+              title="Re-analyze patient & queue"
               style={{
-                padding: '7px 12px',
-                borderRadius: 7,
-                background: 'var(--bg-main)',
-                border: '1px solid var(--border-color)',
-                color: 'var(--text-primary)',
-                fontSize: 12,
+                padding: '4px 7px',
+                borderRadius: 6,
+                background: 'rgba(255,255,255,0.04)',
+                border: '1px solid rgba(255,255,255,0.14)',
+                color: '#7cc4ff',
+                fontSize: 10,
                 fontWeight: 700,
                 cursor: isLoading ? 'wait' : 'pointer',
               }}
             >
-              RE-ANALYZE ALL
+              Sync
             </button>
             <button
               type="button"
               onClick={onClose}
+              title="Minimize Qwen overlay"
               style={{
-                padding: '7px 12px',
-                borderRadius: 7,
-                background: '#D91636',
-                border: 'none',
+                width: 24,
+                height: 24,
+                borderRadius: 6,
+                background: 'rgba(255,255,255,0.06)',
+                border: '1px solid rgba(255,255,255,0.16)',
                 color: '#fff',
-                fontSize: 12,
-                fontWeight: 700,
+                fontSize: 14,
+                fontWeight: 800,
                 cursor: 'pointer',
+                lineHeight: 1,
               }}
             >
-              CLOSE
+              -
             </button>
           </div>
         </div>
@@ -741,7 +738,6 @@ export default function DoctorAiChatModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </aside>
   );
 }

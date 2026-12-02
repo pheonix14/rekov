@@ -377,6 +377,7 @@ _host_mic_lock = _host_threading.Lock()
 _host_mic_gen = 0
 _host_mic_active = None  # tuple(stream, stop_event)
 _host_note_active = None  # dict(stream, stop_event, buf, lock, started_at, rms, gen)
+_closed_stream_ids: set = set()
 
 
 class NoteStopRequest(BaseModel):
@@ -385,7 +386,7 @@ class NoteStopRequest(BaseModel):
 
 
 async def _shutdown_host_stream(stream_obj, stop_ev) -> None:
-    """Signal PortAudio callback stop, drain briefly, and close stream outside lock."""
+    """Signal PortAudio callback stop, drain briefly, and close stream at most once."""
     if stop_ev is not None:
         try:
             stop_ev.set()
@@ -393,6 +394,14 @@ async def _shutdown_host_stream(stream_obj, stop_ev) -> None:
             pass
     if stream_obj is None:
         return
+    stream_id = id(stream_obj)
+    with _host_mic_lock:
+        if stream_id in _closed_stream_ids:
+            return
+        _closed_stream_ids.add(stream_id)
+        if len(_closed_stream_ids) > 128:
+            _closed_stream_ids.clear()
+            _closed_stream_ids.add(stream_id)
     await asyncio.sleep(0.03)
     try:
         stream_obj.stop()
@@ -647,18 +656,7 @@ async def websocket_host_mic_stt(websocket: WebSocket):
         except Exception:
             pass
     finally:
-        stop_ev.set()
-        if sd_stream is not None:
-            # Drain any in-flight PortAudio C callback before closing the stream
-            await asyncio.sleep(0.03)
-            try:
-                sd_stream.stop()
-            except Exception:
-                pass
-            try:
-                sd_stream.close()
-            except Exception:
-                pass
+        await _shutdown_host_stream(sd_stream, stop_ev)
         stream_session.close()
         with _host_mic_lock:
             if _host_mic_active and _host_mic_active[0] is sd_stream:

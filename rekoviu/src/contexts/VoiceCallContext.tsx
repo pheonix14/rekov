@@ -1838,8 +1838,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         startDurationTimer();
 
-        // Rescue blocked/zero-frame browser streams (e.g., Brave Shields) on localhost when browser mic hasn't been proven live
-        if (micModeRef.current !== 'browser_ws' || nonZeroFramesRef.current === 0) {
+        // Rescue blocked/zero-frame browser streams (e.g., Brave Shields) only when browser mic hasn't been proven live
+        if (micModeRef.current !== 'browser_ws') {
           noteSilenceWatchTimerRef.current = setTimeout(() => {
             if (
               isLocalHost &&
