@@ -98,29 +98,35 @@ def _ping_supabase(url: str, key: str) -> tuple[bool, int, str]:
     if not url or not key:
         return False, 0, "Supabase URL or key not configured"
 
-    # Use the Supabase REST health check — no table needed
-    ping_url = f"{url}/rest/v1/"
-    try:
-        req = urllib.request.Request(
-            ping_url,
-            headers={
-                "apikey":        key,
-                "Authorization": f"Bearer {key}",
-                "User-Agent":    "REKOV-Awake/1.0",
-            },
-        )
-        t0 = time.time()
-        with urllib.request.urlopen(req, timeout=10) as r:
-            ms = int((time.time() - t0) * 1000)
-            return True, ms, f"HTTP {r.status}  {ms}ms"
-    except urllib.error.HTTPError as e:
-        # 406 = normal Supabase REST response when no table given — means alive!
-        if e.code in (406, 200, 204):
-            ms = 0
-            return True, ms, f"HTTP {e.code} (alive)"
-        return False, 0, f"HTTP {e.code}"
-    except Exception as ex:
-        return False, 0, str(ex)
+    # Probe Supabase REST root first, then public table endpoint for sb_publishable_* keys
+    for ping_url, ok_codes in (
+        (f"{url}/rest/v1/", (200, 204, 406)),
+        (f"{url}/rest/v1/departments?select=id&limit=1", (200, 204)),
+    ):
+        try:
+            req = urllib.request.Request(
+                ping_url,
+                headers={
+                    "apikey":        key,
+                    "Authorization": f"Bearer {key}",
+                    "User-Agent":    "REKOV-Awake/1.0",
+                },
+            )
+            t0 = time.time()
+            with urllib.request.urlopen(req, timeout=10) as r:
+                ms = int((time.time() - t0) * 1000)
+                return True, ms, f"HTTP {r.status}  {ms}ms"
+        except urllib.error.HTTPError as e:
+            if e.code in ok_codes:
+                return True, 0, f"HTTP {e.code} (alive)"
+            if ping_url.endswith("/rest/v1/") and e.code == 401 and str(key).startswith("sb_publishable_"):
+                continue
+            if ping_url.endswith("limit=1") and e.code == 404:
+                return True, 0, "REST alive (schema tables pending SQL setup)"
+            return False, 0, f"HTTP {e.code}"
+        except Exception as ex:
+            return False, 0, str(ex)
+    return False, 0, "REST probe failed"
 
 
 def _ping_render(render_url: str) -> tuple[bool, int, str]:

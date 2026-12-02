@@ -163,21 +163,11 @@ async def receive_whatsapp_message(request: Request, background_tasks: Backgroun
         waha_session = None
 
         # WaSenderAPI webhook payload
-        if isinstance(data, dict) and str(data.get("event") or "").lower().startswith("messages") and isinstance(data.get("data"), dict):
-            ev_data = data["data"]
-            key = ev_data.get("key") if isinstance(ev_data.get("key"), dict) else {}
-            if not key.get("fromMe"):
-                raw_from = str(key.get("cleanedSenderPn") or key.get("remoteJid") or "")
-                if raw_from and raw_from != "status@broadcast" and not raw_from.endswith("@g.us"):
-                    phone_number = "".join(ch for ch in raw_from.split("@", 1)[0] if ch.isdigit())
-                    msg_obj = ev_data.get("message") if isinstance(ev_data.get("message"), dict) else {}
-                    body_text = str(
-                        msg_obj.get("conversation")
-                        or (msg_obj.get("extendedTextMessage") or {}).get("text")
-                        or (msg_obj.get("imageMessage") or {}).get("caption")
-                        or (msg_obj.get("documentMessage") or {}).get("caption")
-                        or ""
-                    ).strip()
+        from app.services.whatsapp_service import extract_wasenderapi_webhook_items
+        ws_items = extract_wasenderapi_webhook_items(data)
+        if ws_items:
+            phone_number = "".join(ch for ch in ws_items[0]["sender"].split("@", 1)[0] if ch.isdigit())
+            body_text = ws_items[0]["body"]
 
         # WAHA webhook payload
         if not phone_number and isinstance(data, dict) and isinstance(data.get("payload"), dict):

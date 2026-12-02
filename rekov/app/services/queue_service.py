@@ -230,6 +230,38 @@ class QueueService:
             except Exception:
                 pass
 
+        # Enrich attached_docs with cached/persisted scan_meta when available
+        if docs_list and p_session:
+            safe_sid = "".join(ch for ch in str(p_session) if ch.isalnum() or ch in "._-")
+            if safe_sid:
+                docs_base = os.path.abspath(os.path.join(os.path.dirname(DATA_DIR), "patient_docs", safe_sid))
+                enriched_docs = []
+                for raw_d in docs_list:
+                    if not isinstance(raw_d, dict):
+                        continue
+                    d_copy = dict(raw_d)
+                    if not d_copy.get("scan_meta") and d_copy.get("name"):
+                        cache_fp = os.path.join(docs_base, f"{os.path.basename(str(d_copy['name']))}.scan_cache.json")
+                        if os.path.isfile(cache_fp):
+                            try:
+                                with open(cache_fp, "r", encoding="utf-8") as cf:
+                                    cached_meta = json.load(cf)
+                                if isinstance(cached_meta, dict) and cached_meta:
+                                    d_copy["scan_meta"] = cached_meta
+                            except Exception:
+                                pass
+                    enriched_docs.append(d_copy)
+                docs_list = enriched_docs
+
+        # Resolve canonical doctor room instead of letting legacy 'Desk A' placeholder persist
+        resolved_room = (m.room_number or "").strip()
+        if (not resolved_room or resolved_room.lower() == "desk a") and m.doctor_id and m.doctor_id in self.doctors:
+            doc_room = (self.doctors[m.doctor_id].room_number or "").strip()
+            if doc_room:
+                resolved_room = doc_room
+        if not resolved_room:
+            resolved_room = "Desk A"
+
         ticket = QueueTicket(
             ticket_id=m.ticket_id,
             token_number=m.token_number,
@@ -237,7 +269,7 @@ class QueueService:
             department_name=m.department_name or "General Medicine",
             doctor_id=m.doctor_id,
             doctor_name=m.doctor_name or "Duty Specialist",
-            room_number=m.room_number or "Desk A",
+            room_number=resolved_room,
             patient_name=m.patient_name or "Patient",
             patient_phone=m.patient_phone,
             patient_age=p_age,
@@ -261,6 +293,7 @@ class QueueService:
             rss_rank=int(m.rss_rank or 0),
             no_show_count=int(m.no_show_count or 0),
             promotion_note=m.promotion_note,
+            synced=bool(getattr(m, "synced", False)),
         )
         try:
             try:
@@ -276,6 +309,28 @@ class QueueService:
         except Exception:
             pass
         return ticket
+
+    def _sync_archive_snapshot(self, ticket: QueueTicket) -> None:
+        """Keep receptionist/tickets/<ticket_id>.json archive synchronized with live DB state."""
+        try:
+            rec_dir = os.path.abspath(os.path.join(os.path.dirname(DATA_DIR), "receptionist", "tickets"))
+            os.makedirs(rec_dir, exist_ok=True)
+            arch_fp = os.path.join(rec_dir, f"{ticket.ticket_id}.json")
+            existing: Dict[str, Any] = {}
+            if os.path.isfile(arch_fp):
+                try:
+                    with open(arch_fp, "r", encoding="utf-8") as rf:
+                        loaded = json.load(rf)
+                    if isinstance(loaded, dict):
+                        existing = loaded
+                except Exception:
+                    existing = {}
+            payload = ticket.model_dump() if hasattr(ticket, "model_dump") else (ticket.dict() if hasattr(ticket, "dict") else dict(ticket.__dict__))
+            merged = {**existing, **payload}
+            with open(arch_fp, "w", encoding="utf-8") as wf:
+                json.dump(merged, wf, indent=2, ensure_ascii=False)
+        except Exception:
+            pass
 
     def calculate_triage(self, vitals: Optional[VitalsInput]) -> tuple[str, int]:
         if not vitals:
@@ -424,6 +479,14 @@ class QueueService:
                         qr_img.save(qr_path)
                         upload_receipt(qr_path, "receipts", f"qr/{tck.ticket_id}_qr.png")
                         print(f"[RECEIPT]  QR SAVED   {tck.token_number} -> {qr_path}")
+                        card_path = os.path.join(os.path.dirname(user_path), f"{tck.ticket_id}_card.png") if user_path else ""
+                        if pub_url and user_path and os.path.isfile(user_path):
+                            tck.receipt_pdf_url = pub_url
+                            from app.services.pdf_service import render_receipt_card_png, _generate_customer_card_pdf
+                            render_receipt_card_png(tck, card_path)
+                            _generate_customer_card_pdf(tck, user_path)
+                        if card_path and os.path.isfile(card_path):
+                            upload_receipt(card_path, "receipts", f"card/{tck.ticket_id}_card.png")
                     except Exception as qr_err:
                         print(f"[RECEIPT]  QR WARN    {qr_err}")
 
@@ -552,14 +615,22 @@ class QueueService:
             top_ticket.next_call_at = now + timedelta(seconds=rss_model.config.call_interval_seconds)
             top_ticket.rss_score = top_score
             top_ticket.rss_rank = 1
-            if room_number:
-                top_ticket.room_number = room_number
+
+            assigned_doc = self.doctors.get(top_ticket.doctor_id or "") or (self.doctors.get(doctor_id) if doctor_id else None)
+            canonical_room = (assigned_doc.room_number if assigned_doc and assigned_doc.room_number else "").strip()
+            incoming_room = (room_number or "").strip()
+            if incoming_room and incoming_room.lower() != "desk a":
+                top_ticket.room_number = incoming_room
+            elif not (top_ticket.room_number or "").strip() or (top_ticket.room_number or "").strip().lower() == "desk a":
+                top_ticket.room_number = canonical_room or incoming_room or "Desk A"
+
             top_ticket.synced = False
                 
             db.add(top_ticket)
             db.commit()
             db.refresh(top_ticket)
             result_ticket = self._model_to_schema(top_ticket)
+            self._sync_archive_snapshot(result_ticket)
             from app.services.turn_notification_service import notify_patient_turn_async
             notify_patient_turn_async(result_ticket, event_type="now_calling")
             rss_scheduler.notify_change("call_next", evaluate=True)
@@ -640,6 +711,7 @@ class QueueService:
                 db.commit()
                 db.refresh(t)
                 schema = self._model_to_schema(t)
+                self._sync_archive_snapshot(schema)
                 if new_status == "NOW_CALLING":
                     from app.services.turn_notification_service import notify_patient_turn_async
                     notify_patient_turn_async(schema, event_type="now_calling")

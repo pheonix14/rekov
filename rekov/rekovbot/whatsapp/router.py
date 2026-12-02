@@ -13,6 +13,8 @@ from app.services.whatsapp_service import (
     _get_wasenderapi_config,
     build_ticket_confirmation_message,
     check_waha_health,
+    download_whatsapp_media,
+    extract_wasenderapi_webhook_items,
     format_phone_number,
     get_waha_qr_png,
     load_wp_config,
@@ -85,6 +87,42 @@ def _save_whatsapp_kiosk_session(phone: str) -> None:
         db.close()
 
 
+def process_whatsapp_media_message(
+    chat_id: str,
+    provider: str,
+    media_info: dict,
+    *,
+    caption: str = "",
+    session: Optional[str] = None,
+) -> str:
+    """Download incoming PDF/image media from WhatsApp and route to Receipt QR Status or Server Doc Store."""
+    file_bytes, fname, mime = download_whatsapp_media(provider, media_info)
+    if not file_bytes:
+        reply = (
+            "I couldn't download that file right now. Please resend the PDF/photo "
+            "or type your message (or Token Number if checking status)."
+        )
+        send_whatsapp_dm(chat_id, reply, session=session)
+        return reply
+
+    try:
+        from app.services.whatsapp_manager import handle_whatsapp_media_message
+        res = handle_whatsapp_media_message(
+            chat_id,
+            file_bytes,
+            fname,
+            mime,
+            caption=caption,
+        )
+        reply = res.get("reply") or f"Saved {fname} on server."
+    except Exception as exc:
+        print(f"[WhatsApp] Media handler error: {exc}")
+        reply = "Received your attachment, though something went wrong saving it. Please try sending again."
+
+    send_whatsapp_dm(chat_id, reply, session=session)
+    return reply
+
+
 def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = None) -> str:
     """
     Process an incoming WhatsApp message via unified whatsapp_manager.bot + WAHA/WaSenderAPI.
@@ -93,12 +131,7 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
     raw_text = (text or "").strip()
     lower_text = raw_text.lower()
 
-    if lower_text == "status" or lower_text.startswith("status "):
-        reply = _lookup_ticket_status_reply(chat_id, raw_text)
-        send_whatsapp_dm(chat_id, reply, session=session)
-        return reply
-
-    if lower_text in ("pdf", "/pdf", "receipt", "get pdf", "send pdf"):
+    if lower_text in ("pdf", "/pdf", "get pdf", "send pdf"):
         digits = _extract_sender_digits(chat_id)
         ticket = queue_service.get_ticket(digits[-10:] if len(digits) > 10 else digits)
         if ticket:
@@ -110,11 +143,11 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
 
     try:
         from app.services.whatsapp_manager import handle_whatsapp_bot_message, reset_whatsapp_bot_session
-        if lower_text in ("/start", "restart", "new registration", "/register", "reset"):
+        if lower_text in ("/start", "restart", "new registration", "/register", "reset", "/menu"):
             res = reset_whatsapp_bot_session(chat_id)
         else:
             res = handle_whatsapp_bot_message(chat_id, raw_text)
-        reply = res.get("reply") or "Welcome to MediVERSE Hospital! Please share your full name."
+        reply = res.get("reply") or "Hello! Welcome to MediVERSE Hospital. How can I assist you?\n\n1. Booking\n2. See Existing Status\n3. Check Doctors"
 
         if res.get("action") == "BOOK_TICKET":
             _save_whatsapp_kiosk_session(_extract_sender_digits(chat_id))
@@ -353,7 +386,7 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
     try:
         data = await request.json()
 
-        # 0. WaSenderAPI webhook payload: {"event": "messages.upsert", "data": {"key": {...}, "message": {...}}}
+        # 0. WaSenderAPI webhook payload (`messages.received`, `messages.upsert`, etc.)
         if isinstance(data, dict) and str(data.get("event") or "").lower().startswith("messages") and isinstance(data.get("data"), dict):
             ws_cfg = _get_wasenderapi_config(load_wp_config())
             expected_sig = ws_cfg.get("webhook_secret") or ""
@@ -362,28 +395,38 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
                 if not hmac.compare_digest(got_sig, expected_sig):
                     raise HTTPException(status_code=401, detail="Invalid WaSenderAPI webhook signature")
 
-            ev_data = data["data"]
-            key = ev_data.get("key") if isinstance(ev_data.get("key"), dict) else {}
-            if key.get("fromMe"):
-                return {"status": "ignored", "reason": "fromMe"}
+            items = extract_wasenderapi_webhook_items(data)
+            if not items:
+                return {"status": "ignored", "reason": "non-dm-or-fromMe"}
 
-            raw_sender = str(key.get("cleanedSenderPn") or key.get("remoteJid") or "").strip()
-            if not raw_sender or raw_sender == "status@broadcast" or raw_sender.endswith("@g.us"):
-                return {"status": "ignored", "reason": "non-dm-or-empty"}
+            last_chat_id = ""
+            queued_count = 0
+            last_type = "text"
+            for item in items:
+                raw_sender = item["sender"]
+                body = item["body"]
+                if item["has_doc"]:
+                    background_tasks.add_task(
+                        process_whatsapp_media_message,
+                        raw_sender,
+                        "wasenderapi",
+                        {"event_data": item["event_data"]},
+                        caption=body,
+                    )
+                    queued_count += 1
+                    last_chat_id = raw_sender
+                    last_type = "media"
+                elif body:
+                    background_tasks.add_task(process_whatsapp_message, raw_sender, body)
+                    queued_count += 1
+                    last_chat_id = raw_sender
 
-            msg_obj = ev_data.get("message") if isinstance(ev_data.get("message"), dict) else {}
-            body = str(
-                msg_obj.get("conversation")
-                or (msg_obj.get("extendedTextMessage") or {}).get("text")
-                or (msg_obj.get("imageMessage") or {}).get("caption")
-                or (msg_obj.get("documentMessage") or {}).get("caption")
-                or ""
-            ).strip()
-            if not body:
-                return {"status": "ignored", "reason": "empty-text"}
-
-            background_tasks.add_task(process_whatsapp_message, raw_sender, body)
-            return {"status": "queued", "provider": "wasenderapi", "chat_id": raw_sender}
+            if queued_count:
+                res = {"status": "queued", "provider": "wasenderapi", "chat_id": last_chat_id, "count": queued_count}
+                if last_type == "media":
+                    res["type"] = "media"
+                return res
+            return {"status": "ignored", "reason": "empty-text"}
 
         # 1. WAHA webhook payload: {"event": "message", "session": "default", "payload": {...}}
         if isinstance(data, dict) and "payload" in data and isinstance(data["payload"], dict):
@@ -399,8 +442,23 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
             body = str(payload.get("body") or "").strip()
             waha_session = data.get("session") or "default"
 
-            if not chat_id or not body or chat_id == "status@broadcast" or chat_id.endswith("@g.us"):
-                return {"status": "ignored", "reason": "non-dm-or-empty"}
+            if not chat_id or chat_id == "status@broadcast" or chat_id.endswith("@g.us"):
+                return {"status": "ignored", "reason": "non-dm"}
+
+            has_media = bool(payload.get("hasMedia") or payload.get("mediaUrl") or payload.get("media"))
+            if has_media:
+                background_tasks.add_task(
+                    process_whatsapp_media_message,
+                    chat_id,
+                    "waha",
+                    {"payload": payload},
+                    caption=body,
+                    session=waha_session,
+                )
+                return {"status": "queued", "provider": "waha", "type": "media", "chat_id": chat_id}
+
+            if not body:
+                return {"status": "ignored", "reason": "empty-text"}
 
             background_tasks.add_task(process_whatsapp_message, chat_id, body, waha_session)
             return {"status": "queued", "provider": "waha", "chat_id": chat_id}
@@ -414,7 +472,17 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
             if messages:
                 msg = messages[0]
                 sender = str(msg.get("from") or "")
-                body = str((msg.get("text") or {}).get("body") or "").strip()
+                mtype = str(msg.get("type") or "")
+                body = str((msg.get("text") or {}).get("body") or (msg.get(mtype) or {}).get("caption") or "").strip()
+                if sender and mtype in ("document", "image"):
+                    background_tasks.add_task(
+                        process_whatsapp_media_message,
+                        sender,
+                        "meta",
+                        {"message": msg},
+                        caption=body,
+                    )
+                    return {"status": "queued", "provider": "meta", "type": "media", "chat_id": sender}
                 if sender and body:
                     background_tasks.add_task(process_whatsapp_message, sender, body)
                     return {"status": "queued", "provider": "meta", "chat_id": sender}

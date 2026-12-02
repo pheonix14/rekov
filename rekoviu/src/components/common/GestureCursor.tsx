@@ -1,11 +1,32 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { estimateDistanceCm, useGesture } from '@/contexts/GestureContext';
 import { AdvanceGesturePreviewModal } from './AdvanceGesturePreviewModal';
+import { readStaffRole, StaffRole } from '@/services/staffAuth';
 
 export function GestureCursor() {
+  const pathname = usePathname();
+  const [staffRole, setStaffRole] = useState<StaffRole>(null);
   const { enabled, setEnabled, pointerPos, isPinching, status, advanceGesture, proximityThreshold, telemetry } = useGesture();
+
+  useEffect(() => {
+    const syncRole = () => setStaffRole(readStaffRole(pathname));
+    syncRole();
+    window.addEventListener('storage', syncRole);
+    window.addEventListener('mediverse-role-change', syncRole);
+    window.addEventListener('focus', syncRole);
+    return () => {
+      window.removeEventListener('storage', syncRole);
+      window.removeEventListener('mediverse-role-change', syncRole);
+      window.removeEventListener('focus', syncRole);
+    };
+  }, [pathname]);
+
+  if (staffRole === 'DOCTOR') {
+    return null;
+  }
 
   const targetCm = estimateDistanceCm(proximityThreshold) ?? 73;
 

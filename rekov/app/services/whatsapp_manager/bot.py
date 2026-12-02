@@ -34,12 +34,34 @@ def _extract_wa_digits(phone_or_chat_id: str) -> str:
     return digits
 
 
-def format_reply_for_whatsapp(text: str) -> str:
-    """Convert web markdown (**bold**) into clean WhatsApp formatting (*bold*)."""
+def format_reply_for_whatsapp(
+    text: str,
+    quick_replies: Optional[list[dict[str, Any]]] = None,
+    intake_stage: Optional[str] = None,
+) -> str:
+    """Convert web markdown (**bold**) into WhatsApp (*bold*) and append numbered/tap hints cleanly."""
     cleaned = (text or "").strip()
     if not cleaned:
         return ""
-    return re.sub(r"\*\*(.+?)\*\*", r"*\1*", cleaned)
+    wa_text = re.sub(r"\*\*(.+?)\*\*", r"*\1*", cleaned)
+
+    stage = (intake_stage or "").upper()
+    if isinstance(quick_replies, list) and quick_replies:
+        visible = [
+            qr for qr in quick_replies
+            if isinstance(qr, dict) and not str(qr.get("value") or "").startswith("__UPLOAD_")
+        ]
+        # Only append options footer when not already explicitly listed inside body
+        if visible and stage not in ("MAIN_MENU", "CHANGE_FIELD_PICK"):
+            if stage in ("CONFIRM_NAME", "CONFIRM_AGE", "CONFIRM_PHONE", "CONFIRM_GENDER", "WA_PHONE_CHOICE", "ASK_UPLOAD_DOCS", "REVIEW_DETAILS", "CONFIRM_REGISTRATION"):
+                opts = "  |  ".join(f"*{qr.get('label', qr.get('value'))}*" for qr in visible)
+                wa_text += f"\n\nReply: {opts}"
+            elif stage == "ASK_GENDER":
+                wa_text += "\n\nReply: *1* (Male)  |  *2* (Female)  |  *3* (Other)"
+            elif len(visible) <= 4:
+                lines = [f"*{qr.get('label', qr.get('value'))}*" for qr in visible]
+                wa_text += "\n\nOptions:\n" + "\n".join(f"• {l}" for l in lines)
+    return wa_text
 
 
 def _normalize_wa_code(raw_code: Optional[str] = None) -> str:
@@ -249,9 +271,11 @@ def handle_whatsapp_bot_message(
         screen_context=screen_ctx,
     )
     _sync_wa_session_from_result(chat_key, sid, reg_id, result)
-    formatted_reply = format_reply_for_whatsapp(result.get("reply", ""))
-    if result.get("intake_stage") == "ASK_NAME" and len(get_session_history(sid)) <= 2 and reg_id not in formatted_reply:
-        formatted_reply = f"Chat Reg ID: *{reg_id}*\n\n{formatted_reply}"
+    formatted_reply = format_reply_for_whatsapp(
+        result.get("reply", ""),
+        quick_replies=result.get("quick_replies") if isinstance(result.get("quick_replies"), list) else None,
+        intake_stage=str(result.get("intake_stage") or ""),
+    )
 
     return {
         **result,
@@ -261,4 +285,60 @@ def handle_whatsapp_bot_message(
         "raw_reply": result.get("reply", ""),
         "channel": "whatsapp",
         "history_len": len(get_session_history(sid)),
+    }
+
+
+def handle_whatsapp_media_message(
+    phone_or_chat_id: str,
+    file_bytes: bytes,
+    filename: str,
+    mime_type: str = "",
+    *,
+    caption: str = "",
+    sender_name: str = "",
+) -> Dict[str, Any]:
+    """
+    Process an incoming PDF/photo sent on WhatsApp (either Receipt QR check via Qwen
+    OR patient medical PDF/image stored safely onto the server during booking).
+    """
+    from app.services.ai_voice.voice_service import get_session_data, handle_chat_file_upload
+
+    chat_key = _extract_wa_digits(phone_or_chat_id) or re.sub(r"[^a-zA-Z0-9_-]", "", str(phone_or_chat_id or "guest"))
+    phone10 = _extract_wa_digits(phone_or_chat_id)
+    sid, reg_id = _resolve_active_wa_session(chat_key, force_new=False)
+    sdata = get_session_data(sid)
+    curr_stage = str((sdata.get("intake") or {}).get("stage") or "START")
+
+    cap_low = (caption or "").strip().lower()
+    purpose = (
+        "status_receipt"
+        if (curr_stage in ("STATUS_WAIT_RECEIPT", "STATUS_ACTIVE") or any(k in cap_low for k in ("status", "check", "receipt", "qr")))
+        else "auto"
+    )
+    res = handle_chat_file_upload(
+        session_id=sid,
+        file_bytes=file_bytes,
+        filename=filename or "whatsapp_doc.pdf",
+        content_type=mime_type,
+        purpose=purpose,
+        screen_context={
+            "page": "whatsapp_bot",
+            "channel": "whatsapp",
+            "patient_phone": phone10,
+            "patient_name": (sender_name or "").strip(),
+        },
+    )
+    _sync_wa_session_from_result(chat_key, sid, reg_id, res)
+    formatted_reply = format_reply_for_whatsapp(
+        res.get("reply", ""),
+        quick_replies=res.get("quick_replies") if isinstance(res.get("quick_replies"), list) else None,
+        intake_stage=str(res.get("intake_stage") or ""),
+    )
+    return {
+        **res,
+        "session_id": sid,
+        "reg_id": reg_id,
+        "reply": formatted_reply,
+        "raw_reply": res.get("reply", ""),
+        "channel": "whatsapp",
     }

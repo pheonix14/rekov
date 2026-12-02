@@ -29,12 +29,19 @@ export type SpeechLang =
   | 'ml-IN'
   | 'pa-IN';
 
+export interface QuickReplyOption {
+  label: string;
+  value: string;
+  variant?: 'primary' | 'secondary' | 'danger' | 'accent';
+}
+
 export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
   action?: string;
   actionData?: any;
+  quickReplies?: QuickReplyOption[];
 }
 
 export interface ScreenContext {
@@ -72,6 +79,7 @@ interface VoiceCallContextType {
   toggleMute: () => void;
   switchMicMode: () => void;
   sendTextMessage: (text: string) => Promise<void>;
+  sendFileInChat: (file: File, purpose?: string) => Promise<void>;
   teachSttCorrection: (heard: string, corrected: string) => Promise<void>;
   speechLang: SpeechLang;
   setSpeechLang: (lang: SpeechLang) => void;
@@ -529,6 +537,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             timestamp: replyTimestamp,
             action: data.action || undefined,
             actionData: data.action_data || undefined,
+            quickReplies: Array.isArray(data.quick_replies) ? data.quick_replies : undefined,
           },
         ]);
 
@@ -606,7 +615,69 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [speakAIResponse]
   );
 
-  const startCallRef = useRef<() => void>(() => {});
+  const startCallRef = useRef<(options?: { skipGreet?: boolean; afterGate?: boolean }) => void>(() => {});
+
+  const sendFileInChat = useCallback(
+    async (file: File, purpose: string = 'auto') => {
+      if (!file || isProcessingRef.current) return;
+      if (!isCallActiveRef.current) {
+        startCallRef.current({ skipGreet: true });
+      }
+      isProcessingRef.current = true;
+      setProcessingText(`Uploading ${file.name}...`);
+      setCallStatus('AI_THINKING');
+
+      const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setMessages(prev => [...prev, { role: 'user', content: `Uploaded file: **${file.name}**`, timestamp }]);
+
+      try {
+        const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+        const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
+        const fd = new FormData();
+        fd.append('session_id', sessionIdRef.current);
+        fd.append('purpose', purpose);
+        fd.append('file', file);
+
+        const res = await fetch(`${apiUrl}/ai_voice/upload-chat-file`, {
+          method: 'POST',
+          body: fd,
+        });
+        if (!res.ok) throw new Error(`File upload failed (${res.status})`);
+        const data = await res.json();
+        if (data.model_used) setActiveModel(String(data.model_used));
+        const reply = data.reply || `Saved **${file.name}** cleanly.`;
+        const replyTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        setLatestAssistantReply(reply);
+        setMessages(prev => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: reply,
+            timestamp: replyTimestamp,
+            action: data.action || undefined,
+            actionData: data.action_data || undefined,
+            quickReplies: Array.isArray(data.quick_replies) ? data.quick_replies : undefined,
+          },
+        ]);
+        speakAIResponse(reply);
+      } catch {
+        const errMsg = `Could not process ${file.name}. Please try uploading the PDF or image again.`;
+        setMessages(prev => [
+          ...prev,
+          { role: 'assistant', content: errMsg, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) },
+        ]);
+        speakAIResponse(errMsg);
+      } finally {
+        isProcessingRef.current = false;
+        setProcessingText('');
+        if (!isSpeakingRef.current && isCallActiveRef.current && !isMutedRef.current) {
+          setCallStatus('LISTENING');
+        }
+      }
+    },
+    [speakAIResponse]
+  );
+
   const endCallRef = useRef<() => void>(() => {});
   const beginPhraseGateRef = useRef<(reason: 'face' | 'speech', heardTxt?: string) => void>(() => {});
   const confirmPhraseGateRef = useRef<() => void>(() => {});
@@ -1192,7 +1263,14 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         .then(d => {
           if (d?.reply && isCallActiveRef.current) {
             const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            const greetMsg: ChatMessage = { role: 'assistant', content: d.reply, timestamp: ts };
+            const greetMsg: ChatMessage = {
+              role: 'assistant',
+              content: d.reply,
+              timestamp: ts,
+              action: d.action || undefined,
+              actionData: d.action_data || undefined,
+              quickReplies: Array.isArray(d.quick_replies) ? d.quick_replies : undefined,
+            };
             setMessages(prev => {
               const onlyTransient = prev.length === 0 || prev.every(isTransientGreetingMsg);
               return onlyTransient ? [greetMsg] : [...prev, greetMsg];
@@ -1472,6 +1550,9 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               role: 'assistant',
               content: d.reply,
               timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              action: d.action || undefined,
+              actionData: d.action_data || undefined,
+              quickReplies: Array.isArray(d.quick_replies) ? d.quick_replies : undefined,
             };
             setMessages([gMsg]);
             setActiveModel(String(d.backend || 'scripted:greeting'));
@@ -1507,6 +1588,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         toggleMute,
         switchMicMode,
         sendTextMessage,
+        sendFileInChat,
         teachSttCorrection,
         speechLang,
         setSpeechLang,

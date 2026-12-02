@@ -663,6 +663,72 @@ def _extract_wasender_media_node(ev_data: dict[str, Any]) -> tuple[dict[str, Any
     return {}, ""
 
 
+def extract_wasenderapi_webhook_items(payload: Any) -> list[dict[str, Any]]:
+    """
+    Normalize incoming WaSenderAPI webhook events (`messages.received`, `messages.upsert`,
+    `messages-personal.received`) into a list of actionable DM event dicts.
+
+    Supports nested `data.messages` (dict or list, with `messageBody`) as well as flat `data`.
+    """
+    if not isinstance(payload, dict):
+        return []
+    event_name = str(payload.get("event") or "").strip().lower()
+    if not event_name.startswith("messages"):
+        return []
+
+    ev_data = payload.get("data")
+    if not isinstance(ev_data, dict):
+        return []
+
+    raw_nodes: list[dict[str, Any]] = []
+    messages_node = ev_data.get("messages")
+    if isinstance(messages_node, list):
+        raw_nodes.extend(item for item in messages_node if isinstance(item, dict))
+    elif isinstance(messages_node, dict):
+        raw_nodes.append(messages_node)
+    elif isinstance(ev_data.get("key"), dict) or isinstance(ev_data.get("message"), dict):
+        raw_nodes.append(ev_data)
+
+    parsed: list[dict[str, Any]] = []
+    for node in raw_nodes:
+        key = node.get("key") if isinstance(node.get("key"), dict) else {}
+        if key.get("fromMe"):
+            continue
+
+        raw_sender = str(
+            key.get("cleanedSenderPn")
+            or key.get("senderPn")
+            or key.get("participantPn")
+            or key.get("remoteJid")
+            or ""
+        ).strip()
+        if not raw_sender or raw_sender == "status@broadcast" or raw_sender.endswith("@g.us"):
+            continue
+
+        msg_obj = node.get("message") if isinstance(node.get("message"), dict) else {}
+        has_doc = bool(
+            msg_obj.get("documentMessage")
+            or ((msg_obj.get("documentWithCaptionMessage") or {}).get("message") or {}).get("documentMessage")
+            or msg_obj.get("imageMessage")
+        )
+        body = str(
+            node.get("messageBody")
+            or msg_obj.get("conversation")
+            or (msg_obj.get("extendedTextMessage") or {}).get("text")
+            or (msg_obj.get("imageMessage") or {}).get("caption")
+            or (msg_obj.get("documentMessage") or {}).get("caption")
+            or (((msg_obj.get("documentWithCaptionMessage") or {}).get("message") or {}).get("documentMessage") or {}).get("caption")
+            or ""
+        ).strip()
+        parsed.append({
+            "sender": raw_sender,
+            "body": body,
+            "has_doc": has_doc,
+            "event_data": node,
+        })
+    return parsed
+
+
 def download_whatsapp_media(
     provider: str,
     media_info: dict[str, Any],
@@ -807,7 +873,7 @@ def check_waha_health(timeout: float = 2.5) -> dict[str, Any]:
             resp = requests.get(
                 f"{ws['base_url']}/api/status",
                 headers={"Authorization": f"Bearer {ws['api_key']}"},
-                timeout=timeout,
+                timeout=max(timeout, 6.0),
             )
             data = resp.json() if "application/json" in resp.headers.get("content-type", "") else {}
             raw_st = str(data.get("status") or ("connected" if resp.ok else "error")).lower()
@@ -1072,7 +1138,8 @@ def get_whatsapp_bot_info(refresh: bool = False) -> dict[str, Any]:
     """
     now = time.monotonic()
     cached = _WA_BOT_INFO_CACHE.get("data")
-    if not refresh and cached and (now - float(_WA_BOT_INFO_CACHE.get("ts") or 0.0)) < 300.0:
+    cache_ttl = 300.0 if (cached and cached.get("bot_phone")) else 3.0
+    if not refresh and cached and (now - float(_WA_BOT_INFO_CACHE.get("ts") or 0.0)) < cache_ttl:
         return dict(cached)
 
     wp = load_wp_config()
@@ -1080,6 +1147,7 @@ def get_whatsapp_bot_info(refresh: bool = False) -> dict[str, Any]:
     cfg = get_waha_config()
     wp_waha = wp.get("waha", {}) if isinstance(wp.get("waha"), dict) else {}
     wp_ws = wp.get("wasenderapi", {}) if isinstance(wp.get("wasenderapi"), dict) else {}
+    bot_phone_cache_file = _BACKEND_DIR / "data" / "whatsapp_manager" / "bot_phone.txt"
 
     raw_phone = str(
         wp.get("bot_phone")
@@ -1096,7 +1164,7 @@ def get_whatsapp_bot_info(refresh: bool = False) -> dict[str, Any]:
                 resp = requests.get(
                     f"{ws['base_url']}/api/user",
                     headers={"Authorization": f"Bearer {ws['api_key']}"},
-                    timeout=3.5,
+                    timeout=6.0,
                 )
                 if resp.ok:
                     body = resp.json() if "application/json" in resp.headers.get("content-type", "") else {}
@@ -1117,6 +1185,20 @@ def get_whatsapp_bot_info(refresh: bool = False) -> dict[str, Any]:
                 break
 
     bot_digits = re.sub(r"\D", "", raw_phone)
+    if bot_digits:
+        try:
+            bot_phone_cache_file.parent.mkdir(parents=True, exist_ok=True)
+            bot_phone_cache_file.write_text(bot_digits, encoding="utf-8")
+        except Exception:
+            pass
+    elif bot_phone_cache_file.is_file():
+        try:
+            cached_file_digits = re.sub(r"\D", "", bot_phone_cache_file.read_text(encoding="utf-8"))
+            if len(cached_file_digits) >= 10:
+                bot_digits = cached_file_digits
+        except Exception:
+            pass
+
     display_phone = f"+{bot_digits}" if bot_digits else ""
     wa_link = f"https://wa.me/{bot_digits}" if bot_digits else ""
 
@@ -1165,26 +1247,76 @@ def send_ticket_user_pdf_whatsapp(
     msg = (caption or build_ticket_confirmation_message(ticket_obj)).strip()
 
     pdf_path = ""
+    card_path = ""
     pdf_name = f"MediVERSE_Receipt_{token or tid or 'visit'}.pdf"
+    card_name = f"MediVERSE_Receipt_{token or tid or 'visit'}.png"
     if ensure_pdf:
         try:
-            from app.services.pdf_service import ensure_user_receipt_pdf
+            from app.services.pdf_service import ensure_receipt_card_png, ensure_user_receipt_pdf
             pdf_path, generated_name = ensure_user_receipt_pdf(ticket)
             if generated_name:
                 pdf_name = generated_name
+            card_path, generated_card_name = ensure_receipt_card_png(ticket)
+            if generated_card_name:
+                card_name = generated_card_name
         except Exception:
             pdf_path = ""
     elif tid:
         candidate = _BACKEND_DIR / "data" / "receipts_user" / f"{tid}_user.pdf"
         if candidate.is_file() and candidate.stat().st_size > 0:
             pdf_path = str(candidate)
+        card_cand = _BACKEND_DIR / "data" / "receipts_user" / f"{tid}_card.png"
+        if card_cand.is_file() and card_cand.stat().st_size > 0:
+            card_path = str(card_cand)
+        else:
+            try:
+                from app.services.pdf_service import ensure_receipt_card_png
+                card_path, generated_card_name = ensure_receipt_card_png(ticket_obj)
+                if generated_card_name:
+                    card_name = generated_card_name
+            except Exception:
+                pass
 
     provider = get_active_whatsapp_provider()
     has_pdf = bool(pdf_path and Path(pdf_path).is_file() and Path(pdf_path).stat().st_size > 0)
+    has_card = bool(card_path and Path(card_path).is_file() and Path(card_path).stat().st_size > 0)
 
     if tid:
         mark_ticket_whatsapp_managed(tid)
 
+    if provider == "wasenderapi":
+        # Send the exact CHECK-IN COMPLETE card image inline if available, else PDF document,
+        # keeping ONE request per check-in to avoid WaSenderAPI 429 rate-limits.
+        target_path = card_path if has_card else (pdf_path if has_pdf else "")
+        target_name = card_name if has_card else pdf_name
+        if target_path:
+            file_res = send_whatsapp_file(
+                phone,
+                target_path,
+                caption=msg,
+                filename=target_name,
+                session=session,
+                timeout=30.0,
+            )
+            if file_res.get("ok") or file_res.get("status_code") == 429:
+                return {**file_res, "pdf_sent": bool(has_pdf and not has_card and file_res.get("ok")), "card_sent": bool(has_card and file_res.get("ok")), "pdf_filename": pdf_name}
+            dm_res = send_whatsapp_dm(phone, msg, session=session)
+            return {**dm_res, "pdf_sent": False, "pdf_fallback_reason": file_res.get("error")}
+        dm_res = send_whatsapp_dm(phone, msg, session=session)
+        return {**dm_res, "pdf_sent": False}
+
+    # WAHA / other providers: send exact CHECK-IN COMPLETE receipt card image + matching portrait PDF + text DM
+    card_res: dict[str, Any] = {}
+    file_res: dict[str, Any] = {}
+    if has_card:
+        card_res = send_whatsapp_file(
+            phone,
+            card_path,
+            caption=f"MediVERSE Digital Receipt — Token {token or tid}",
+            filename=card_name,
+            session=session,
+            timeout=30.0,
+        )
     if has_pdf:
         file_res = send_whatsapp_file(
             phone,
@@ -1194,25 +1326,16 @@ def send_ticket_user_pdf_whatsapp(
             session=session,
             timeout=30.0,
         )
-        if provider == "wasenderapi":
-            if file_res.get("ok") or file_res.get("status_code") == 429:
-                return {**file_res, "pdf_sent": bool(file_res.get("ok")), "pdf_filename": pdf_name}
-            # Non-429 upload fallback: deliver full text DM + PDF link cleanly
-            dm_res = send_whatsapp_dm(phone, msg, session=session)
-            return {**dm_res, "pdf_sent": False, "pdf_fallback_reason": file_res.get("error")}
-
-        # WAHA / other provider: send text summary right after PDF so both text + PDF arrive cleanly
-        dm_res = send_whatsapp_dm(phone, msg, session=session)
-        return {
-            **dm_res,
-            "ok": bool(dm_res.get("ok") or file_res.get("ok")),
-            "pdf_sent": bool(file_res.get("ok")),
-            "pdf_filename": pdf_name,
-            "file_result": file_res,
-        }
 
     dm_res = send_whatsapp_dm(phone, msg, session=session)
-    return {**dm_res, "pdf_sent": False}
+    return {
+        **dm_res,
+        "ok": bool(dm_res.get("ok") or file_res.get("ok") or card_res.get("ok")),
+        "pdf_sent": bool(file_res.get("ok")),
+        "card_sent": bool(card_res.get("ok")),
+        "pdf_filename": pdf_name,
+        "file_result": file_res or card_res,
+    }
 
 
 def send_ticket_confirmation_dm(ticket: Any, *, force: bool = False, include_pdf: bool = True) -> dict[str, Any]:

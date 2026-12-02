@@ -13,13 +13,19 @@ import time
 from typing import Any, Optional
 
 _TURN_DEDUPE_LOCK = threading.Lock()
-_RECENT_TURN_ALERTS: dict[tuple[str, str, int], float] = {}
+_RECENT_TURN_ALERTS: dict[tuple[str, str, int, str], float] = {}
 
 
-def _should_send_alert(ticket_id: str, event_type: str, call_attempt: int, ttl: float = 15.0) -> bool:
+def _should_send_alert(
+    ticket_id: str,
+    event_type: str,
+    call_attempt: int,
+    last_called: str = "",
+    ttl: float = 15.0,
+) -> bool:
     if not ticket_id:
         return True
-    key = (ticket_id, event_type, int(call_attempt or 0))
+    key = (ticket_id, event_type, int(call_attempt or 0), str(last_called or ""))
     now = time.monotonic()
     with _TURN_DEDUPE_LOCK:
         # Prune stale entries
@@ -42,7 +48,8 @@ def notify_patient_turn(
     """Synchronously dispatch WhatsApp + Telegram turn notifications for a ticket."""
     tid = str(getattr(ticket, "ticket_id", None) or (ticket.get("ticket_id") if isinstance(ticket, dict) else "") or "")
     attempts = int(getattr(ticket, "call_attempts", None) or (ticket.get("call_attempts") if isinstance(ticket, dict) else 0) or 0)
-    if not _should_send_alert(tid, event_type, attempts):
+    last_called = str(getattr(ticket, "last_called_at", None) or (ticket.get("last_called_at") if isinstance(ticket, dict) else "") or "")
+    if not _should_send_alert(tid, event_type, attempts, last_called):
         return {"ok": True, "deduped": True}
 
     wa_res: dict[str, Any] = {"ok": False, "skipped": True}
@@ -86,9 +93,40 @@ def notify_patient_turn_async(
     event_type: str = "now_calling",
     stepped_back_promoted_token: Optional[str] = None,
 ) -> None:
-    threading.Thread(
-        target=notify_patient_turn,
-        args=(ticket,),
-        kwargs={"event_type": event_type, "stepped_back_promoted_token": stepped_back_promoted_token},
-        daemon=True,
-    ).start()
+    tid = str(getattr(ticket, "ticket_id", None) or (ticket.get("ticket_id") if isinstance(ticket, dict) else "") or "")
+    attempts = int(getattr(ticket, "call_attempts", None) or (ticket.get("call_attempts") if isinstance(ticket, dict) else 0) or 0)
+    last_called = str(getattr(ticket, "last_called_at", None) or (ticket.get("last_called_at") if isinstance(ticket, dict) else "") or "")
+    if not _should_send_alert(tid, event_type, attempts, last_called):
+        return
+
+    # Invoke WhatsApp async dispatchers immediately (they spawn their own daemon threads cleanly)
+    try:
+        from app.services.whatsapp_service import (
+            send_now_calling_dm_async,
+            send_stepped_back_dm_async,
+            send_upcoming_turn_dm,
+        )
+
+        if event_type == "upcoming":
+            threading.Thread(target=send_upcoming_turn_dm, args=(ticket,), daemon=True).start()
+        elif stepped_back_promoted_token:
+            send_stepped_back_dm_async(ticket, stepped_back_promoted_token)
+        else:
+            send_now_calling_dm_async(ticket)
+    except Exception:
+        pass
+
+    # Dispatch Telegram notification on a non-blocking daemon thread
+    def _send_tg():
+        try:
+            from tgbot.storage import send_telegram_turn_notification
+
+            send_telegram_turn_notification(
+                ticket,
+                event_type=event_type,
+                stepped_back_promoted_token=stepped_back_promoted_token,
+            )
+        except Exception:
+            pass
+
+    threading.Thread(target=_send_tg, daemon=True).start()

@@ -100,7 +100,7 @@ class MobileSession(Base):
     chief_complaint = Column(String, nullable=True)
     documents = Column(String, default="[]")               # JSON list of {name, url, type}
     created_at = Column(DateTime, default=datetime.utcnow)
-    expires_at = Column(DateTime, default=lambda: datetime.utcnow() + timedelta(seconds=30))
+    expires_at = Column(DateTime, default=lambda: datetime.utcnow() + timedelta(minutes=5))
 
 
 def _hash_password(password: str) -> str:

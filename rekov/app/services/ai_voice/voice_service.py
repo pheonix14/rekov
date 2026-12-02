@@ -988,14 +988,16 @@ def handle_chat_file_upload(
     resolved_mime = content_type or "application/pdf"
     doc_type = "document"
     detected_lbl = "Document"
+    scan_summary: Optional[dict] = None
     try:
-        from app.services.document_scanner import scan_document_bytes
+        from app.services.document_scanner import scan_document_bytes, build_compact_scan_summary
 
         scan = scan_document_bytes(file_bytes=file_bytes, filename=filename, content_type=resolved_mime) or {}
         if scan.get("category"):
             doc_type = str(scan["category"]).lower()
         if scan.get("document_type"):
             detected_lbl = str(scan["document_type"])
+        scan_summary = build_compact_scan_summary(scan)
     except Exception:
         pass
 
@@ -1008,6 +1010,7 @@ def handle_chat_file_upload(
         patient_name=intake.get("patient_name") or (screen_context or {}).get("patient_name"),
         patient_phone=intake.get("patient_phone") or (screen_context or {}).get("patient_phone"),
         department_id=intake.get("dept_id"),
+        scan_summary=scan_summary,
     )
     all_docs = get_session_uploaded_documents(sid)
     if stage in ("ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR"):

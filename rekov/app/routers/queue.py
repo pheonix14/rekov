@@ -3,7 +3,7 @@ import json
 import os
 import sys
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from typing import List, Optional
 from app.schemas.kiosk_schemas import (
     QueueBoardResponse, QueueTicket, CallNextRequest, UpdateTicketStatusRequest
@@ -85,6 +85,20 @@ def get_single_ticket(ticket_id: str):
 def get_ticket_pdf(ticket_id: str, refresh: bool = False):
     from DD.doctor_router import download_upgraded_receipt_pdf
     return download_upgraded_receipt_pdf(ticket_id, refresh=refresh)
+
+
+@router.get("/ticket/{ticket_id}/receipt-image")
+def get_ticket_receipt_image(ticket_id: str, refresh: bool = False):
+    """Serve the exact DigitalTicketCard clone PNG receipt image."""
+    t = queue_service.get_ticket(ticket_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    from app.services.pdf_service import ensure_receipt_card_png
+
+    card_path, filename = ensure_receipt_card_png(t, force_refresh=refresh)
+    if not card_path or not os.path.isfile(card_path):
+        raise HTTPException(status_code=404, detail="Receipt image could not be generated")
+    return FileResponse(card_path, media_type="image/png", filename=filename)
 
 @router.get("/status/{token}")
 def get_token_status(token: str):

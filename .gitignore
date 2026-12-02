@@ -87,6 +87,10 @@ rekov/data/ai_sessions/
 rekov/data/patient_docs/
 rekov/data/qr_codes/*.png
 data/whatsapp_manager/*.jsonl
+rekov/data/whatsapp_manager/
+rekov/data/fonts/
+rekov/data/mobile_sessions_meta/
+rekov/test.pdf
 data/tgbot/
 data/vosk-model-en-in/
 

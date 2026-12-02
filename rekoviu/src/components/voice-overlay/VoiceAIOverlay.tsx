@@ -5,22 +5,20 @@ import { usePathname } from 'next/navigation';
 import { VoiceAIMicButton } from './VoiceAIMicButton';
 import { VoiceAIChatModal } from './VoiceAIChatModal';
 import { ReceptionistMiniQwenChat } from '../receptionist/ReceptionistMiniQwenChat';
+import { readStaffRole, StaffRole } from '@/services/staffAuth';
 
 export const VoiceAIOverlay: React.FC = () => {
   const pathname = usePathname();
   const [isExpanded, setIsExpanded] = useState(false);
-  const [isReceptionist, setIsReceptionist] = useState(false);
+  const [staffRole, setStaffRole] = useState<StaffRole>(null);
+  const isReceptionist = staffRole === 'RECEPTIONIST';
+  const isDoctor = staffRole === 'DOCTOR';
 
   useEffect(() => {
     const checkRole = () => {
-      let rec = false;
-      if (typeof window !== 'undefined') {
-        try {
-          rec = window.localStorage.getItem('user_role') === 'RECEPTIONIST';
-        } catch {}
-      }
-      setIsReceptionist(rec);
-      if (rec) setIsExpanded(false);
+      const role = readStaffRole(pathname);
+      setStaffRole(role);
+      if (role === 'RECEPTIONIST' || role === 'DOCTOR') setIsExpanded(false);
     };
 
     checkRole();
@@ -37,11 +35,11 @@ export const VoiceAIOverlay: React.FC = () => {
   // Allow external triggers (such as home page cards or nav buttons) to toggle or open overlay
   useEffect(() => {
     const handleOpen = () => {
-      if (!isReceptionist) setIsExpanded(true);
+      if (!isReceptionist && !isDoctor) setIsExpanded(true);
     };
     const handleClose = () => setIsExpanded(false);
     const handleToggle = () => {
-      if (!isReceptionist) setIsExpanded(prev => !prev);
+      if (!isReceptionist && !isDoctor) setIsExpanded(prev => !prev);
     };
 
     window.addEventListener('open-voice-overlay', handleOpen);
@@ -53,7 +51,11 @@ export const VoiceAIOverlay: React.FC = () => {
       window.removeEventListener('close-voice-overlay', handleClose);
       window.removeEventListener('toggle-voice-overlay', handleToggle);
     };
-  }, [isReceptionist]);
+  }, [isReceptionist, isDoctor]);
+
+  if (isDoctor) {
+    return null;
+  }
 
   if (isReceptionist) {
     return <ReceptionistMiniQwenChat inline={false} />;

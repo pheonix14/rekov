@@ -8,6 +8,7 @@ from .bot import (
     build_whatsapp_session_id,
     format_reply_for_whatsapp,
     handle_whatsapp_bot_message,
+    handle_whatsapp_media_message,
     reset_whatsapp_bot_session,
 )
 from .manager import (
@@ -25,5 +26,6 @@ __all__ = [
     "build_whatsapp_session_id",
     "format_reply_for_whatsapp",
     "handle_whatsapp_bot_message",
+    "handle_whatsapp_media_message",
     "reset_whatsapp_bot_session",
 ]

@@ -45,6 +45,19 @@ export interface AttachedDocument {
   url: string;
   download_url?: string;
   type: string;
+  scan_meta?: {
+    document_type?: string;
+    clinic_name?: string;
+    doctor_name?: string;
+    department_name?: string;
+    doc_patient_name?: string;
+    doc_age?: number;
+    doc_gender?: string;
+    vitals?: Record<string, any>;
+    symptoms?: string[];
+    needs_review?: boolean;
+    ocr_excerpt?: string;
+  };
 }
 
 export interface PatientRegistration {
@@ -78,6 +91,10 @@ export interface QueueTicket {
   room_number: string;
   patient_name: string;
   patient_phone?: string;
+  patient_age?: number | null;
+  patient_gender?: string | null;
+  session_id?: string | null;
+  attached_docs?: AttachedDocument[];
   status: 'WAITING' | 'NOW_CALLING' | 'IN_CONSULTATION' | 'COMPLETED' | 'CANCELLED' | 'SKIPPED';
   priority_level: 'EMERGENCY' | 'URGENT' | 'STANDARD';
   triage_score: number;
@@ -95,6 +112,7 @@ export interface QueueTicket {
   rss_rank?: number;
   no_show_count?: number;
   promotion_note?: string | null;
+  synced?: boolean;
   visit_verified?: boolean;
   verified_at?: string | null;
   verified_by?: string | null;

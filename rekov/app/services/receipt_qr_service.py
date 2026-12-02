@@ -150,7 +150,7 @@ def extract_lookup_key_from_text(raw: str) -> Optional[str]:
         except Exception:
             pass
 
-    m_tid = re.search(r"\b(tck-[A-Za-z0-9_-]{4,20})\b", txt, re.IGNORECASE)
+    m_tid = re.search(r"\b(tck-[A-Za-z0-9-]{4,16})(?=[^A-Za-z0-9-]|$)", txt, re.IGNORECASE)
     if m_tid:
         return m_tid.group(1)
 
@@ -281,16 +281,19 @@ def answer_status_with_qwen(
         f"Help the patient understand ONLY their verified live ticket facts below and tell them what to do next.\n"
         f"Never invent numbers or medical prescriptions.\n{lang_rule}\n\n{safe_facts}"
     )
-    qwen_txt, backend = generate_llm_reply(
-        system_prompt=sys_prompt,
-        history=history or [],
-        user_message=user_query or f"Explain status and next steps for token {ticket.token_number}",
-        hf_token=hf_api_token or "",
-        max_new_tokens=96,
-        max_history=4,
-        force_qwen=True,
-        extra_pii_names=[ticket.patient_name],
-    )
+    clean_uq = re.sub(r"\b(?:status|check|track|my|ticket|token|reg#?|[A-Z]{2,5}-\d{2,5}|tck-[a-f0-9]+|\d{4,10})\b", "", user_query or "", flags=re.IGNORECASE).strip(" :#-?.")
+    qwen_txt, backend = (None, "status:deterministic")
+    if len(clean_uq) >= 6:
+        qwen_txt, backend = generate_llm_reply(
+            system_prompt=sys_prompt,
+            history=history or [],
+            user_message=user_query or f"Explain status and next steps for token {ticket.token_number}",
+            hf_token=hf_api_token or "",
+            max_new_tokens=96,
+            max_history=4,
+            force_qwen=True,
+            extra_pii_names=[ticket.patient_name],
+        )
     if qwen_txt and len(qwen_txt.strip()) >= 8:
         return f"{header}\n\n{qwen_txt.strip()}", f"qwen-status:{backend}"
 
@@ -353,15 +356,22 @@ def answer_doctors_with_qwen(
         f"Recommend matching available doctors with their room, fee, and wait time. Never invent doctors.\n"
         f"{lang_rule}\n\nLIVE DOCTORS:\n" + "\n".join(doc_lines)
     )
-    qwen_txt, backend = generate_llm_reply(
-        system_prompt=sys_prompt,
-        history=history or [],
-        user_message=user_query or "Show available doctors and help me pick the right specialist.",
-        hf_token=hf_api_token or "",
-        max_new_tokens=150,
-        max_history=4,
-        force_qwen=True,
-    )
+    bare_doctor_queries = {
+        "", "3", "option 3", "doctor", "doctors", "check doctor", "check doctors",
+        "show doctors", "show all doctors", "available doctors", "list doctors",
+        "list our available hospital doctors, specialties, rooms, fees, and wait times.",
+    }
+    qwen_txt, backend = (None, "doctors:deterministic")
+    if lower_q.strip() not in bare_doctor_queries:
+        qwen_txt, backend = generate_llm_reply(
+            system_prompt=sys_prompt,
+            history=history or [],
+            user_message=user_query or "Show available doctors and help me pick the right specialist.",
+            hf_token=hf_api_token or "",
+            max_new_tokens=150,
+            max_history=4,
+            force_qwen=True,
+        )
 
     list_header = qwen_txt.strip() if qwen_txt and len(qwen_txt.strip()) >= 10 else "Here are our live doctors and consultation details:"
     full_reply = _format_roster_reply(roster, list_header)

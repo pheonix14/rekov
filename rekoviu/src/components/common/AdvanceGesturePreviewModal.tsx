@@ -120,10 +120,10 @@ export function AdvanceGesturePreviewModal() {
     <div
       style={{
         position: 'fixed',
-        right: 18,
-        bottom: 18,
+        left: 18,
+        bottom: 58,
         zIndex: 99995,
-        width: 'min(350px, calc(100vw - 36px))',
+        width: 'min(300px, calc(100vw - 36px))',
         borderRadius: 14,
         background: 'rgba(11, 13, 18, 0.96)',
         border: `1.5px solid ${

@@ -233,7 +233,8 @@ def check_credentials(creds: dict, log: SBLogger) -> dict:
 def check_reachability(creds: dict, log: SBLogger) -> dict:
     """Check 2 — is the Supabase project reachable at all?"""
     r = {"passed": False, "latency_ms": None}
-    url = creds["url"].rstrip("/") + "/rest/v1/"
+    base_url = creds["url"].rstrip("/")
+    url = base_url + "/rest/v1/"
     headers = {
         "apikey":        creds["key"],
         "Authorization": f"Bearer {creds['key']}",
@@ -258,6 +259,29 @@ def check_reachability(creds: dict, log: SBLogger) -> dict:
             r["latency_ms"] = 0
             log.ok("REST endpoint alive (406 = expected)", url=url)
             print(ok(f"REST endpoint alive  (HTTP {e.code} = normal Supabase response)"))
+        elif e.code == 401 and str(creds["key"]).startswith("sb_publishable_"):
+            # Publishable keys disallow root OpenAPI schema listing (/rest/v1/); test table route instead
+            probe_url = base_url + "/rest/v1/departments?select=id&limit=1"
+            try:
+                t1 = time.time()
+                with urllib.request.urlopen(urllib.request.Request(probe_url, headers=headers), timeout=12) as p_resp:
+                    ms = int((time.time() - t1) * 1000)
+                    r["passed"] = True
+                    r["latency_ms"] = ms
+                    r["http_status"] = p_resp.status
+                    log.ok("REST table endpoint reachable (publishable key)", url=probe_url, status=p_resp.status, ms=ms)
+                    print(ok(f"REST endpoint alive  (publishable key HTTP {p_resp.status})  {ms}ms"))
+            except urllib.error.HTTPError as pe:
+                if pe.code == 404:
+                    r["passed"] = True
+                    r["latency_ms"] = 0
+                    r["http_status"] = 404
+                    log.ok("REST endpoint alive (tables not created yet)", url=probe_url, status=404)
+                    print(ok("REST endpoint alive  (tables pending SQL setup — run base/migrations/supabase_schema_rls.sql)"))
+                else:
+                    r["issue"] = "invalid_key"
+                    log.fail(f"REST {pe.code} Unauthorized — key rejected", url=probe_url)
+                    print(err(f"{pe.code} Unauthorized — key is WRONG or EXPIRED"))
         elif e.code == 401:
             r["issue"] = "invalid_key"
             log.fail("REST 401 Unauthorized — key is wrong or expired", url=url)

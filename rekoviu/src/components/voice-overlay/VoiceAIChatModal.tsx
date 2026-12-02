@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { buildReceiptUrl } from '@/components/kiosk/DigitalTicketCard';
+import { DigitalTicketCard, buildReceiptUrl } from '@/components/kiosk/DigitalTicketCard';
 import { useVoiceCall } from '@/contexts/VoiceCallContext';
 import { FloatingBoard } from '../floating-board';
 
@@ -11,6 +11,7 @@ interface UploadDocsInlineCardProps {
   initialDocs?: any[];
   active: boolean;
   onAction: (msg: string) => void;
+  onUploadFile?: (file: File) => void;
 }
 
 const UploadDocsInlineCard: React.FC<UploadDocsInlineCardProps> = ({
@@ -18,8 +19,10 @@ const UploadDocsInlineCard: React.FC<UploadDocsInlineCardProps> = ({
   initialDocs = [],
   active,
   onAction,
+  onUploadFile,
 }) => {
   const [docs, setDocs] = useState<any[]>(initialDocs);
+  const inlineFileRef = useRef<HTMLInputElement>(null);
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
   const uploadUrl = `${origin}/mobile-form/upload?session=${encodeURIComponent(sessionId)}`;
@@ -99,6 +102,37 @@ const UploadDocsInlineCard: React.FC<UploadDocsInlineCardProps> = ({
         </div>
       )}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+        {onUploadFile && (
+          <>
+            <input
+              ref={inlineFileRef}
+              type="file"
+              accept=".pdf,image/*"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onUploadFile(f);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => inlineFileRef.current?.click()}
+              style={{
+                padding: '5px 10px',
+                borderRadius: 8,
+                border: '1px solid rgba(100,210,255,0.6)',
+                background: 'rgba(100,210,255,0.2)',
+                color: '#7dd3fc',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              + Upload PDF / Photo
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={() => onAction('Done uploading')}
@@ -159,6 +193,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
     toggleMute,
     switchMicMode,
     sendTextMessage,
+    sendFileInChat,
     speechLang,
     setSpeechLang,
     processingText,
@@ -177,6 +212,8 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
   const [showFloatingBoard, setShowFloatingBoard] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const chatFileInputRef = useRef<HTMLInputElement>(null);
+  const pendingUploadPurposeRef = useRef<string>('auto');
 
   // Auto-scroll chat to bottom
   useEffect(() => {
@@ -901,6 +938,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                     initialDocs={m.actionData.docs || []}
                     active={idx === messages.length - 1}
                     onAction={sendTextMessage}
+                    onUploadFile={(f) => sendFileInChat(f, 'auto')}
                   />
                 )}
 
@@ -1001,7 +1039,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                   </div>
                 )}
 
-                {m.role === 'assistant' && m.action === 'CONFIRM_REGISTRATION' && (
+                {m.role === 'assistant' && m.action === 'CONFIRM_REGISTRATION' && (!m.quickReplies || m.quickReplies.length === 0) && (
                   <div style={{ marginTop: 8, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button
                       type="button"
@@ -1038,30 +1076,108 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                   </div>
                 )}
 
+                {m.role === 'assistant' && Array.isArray(m.quickReplies) && m.quickReplies.length > 0 && idx === messages.length - 1 && (
+                  <div style={{ marginTop: 8, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {m.quickReplies.map((qr, qIdx) => {
+                      const variant = qr.variant || 'secondary';
+                      const palette =
+                        variant === 'primary'
+                          ? { bg: 'rgba(48,209,88,0.2)', border: 'rgba(48,209,88,0.6)', color: '#63e6be' }
+                          : variant === 'danger'
+                          ? { bg: 'rgba(255,105,97,0.16)', border: 'rgba(255,105,97,0.55)', color: '#ff8a80' }
+                          : variant === 'accent'
+                          ? { bg: 'rgba(100,210,255,0.16)', border: 'rgba(100,210,255,0.55)', color: '#7dd3fc' }
+                          : { bg: 'rgba(255,255,255,0.08)', border: 'rgba(255,255,255,0.24)', color: '#f4f4f5' };
+                      return (
+                        <button
+                          key={`${qr.value}-${qIdx}`}
+                          type="button"
+                          disabled={isAiBusy}
+                          onClick={() => {
+                            if (isAiBusy) return;
+                            if (qr.value === '__UPLOAD_RECEIPT__' || qr.value === '__UPLOAD_DOC__') {
+                              pendingUploadPurposeRef.current = qr.value === '__UPLOAD_RECEIPT__' ? 'status_receipt' : 'auto';
+                              chatFileInputRef.current?.click();
+                              return;
+                            }
+                            sendTextMessage(qr.value);
+                          }}
+                          style={{
+                            padding: '6px 11px',
+                            borderRadius: 9,
+                            border: `1px solid ${palette.border}`,
+                            background: palette.bg,
+                            color: palette.color,
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            cursor: isAiBusy ? 'wait' : 'pointer',
+                            opacity: isAiBusy ? 0.55 : 1,
+                            fontFamily: "'Space Grotesk', sans-serif",
+                          }}
+                        >
+                          {qr.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {m.role === 'assistant' && m.action === 'BOOK_TICKET' && m.actionData?.ticket_id && (() => {
                   const qrVal = buildReceiptUrl(m.actionData);
                   const waInfo = m.actionData.whatsapp_dispatch || {};
                   const waStatus = String(waInfo.status || 'QUEUED');
                   const uploadedDocs = Array.isArray(m.actionData.uploaded_docs) ? m.actionData.uploaded_docs : [];
+                  const cardTicket = {
+                    ticket_id: String(m.actionData.ticket_id || ''),
+                    token_number: String(m.actionData.token_number || ''),
+                    department_id: String(m.actionData.department_id || ''),
+                    department_name: String(m.actionData.department_name || 'General Medicine'),
+                    doctor_name: String(m.actionData.doctor_name || 'Duty Specialist'),
+                    room_number: String(m.actionData.room_number || 'Room 101'),
+                    patient_name: String(m.actionData.patient_name || 'Patient'),
+                    status: (m.actionData.status || 'WAITING') as any,
+                    priority_level: (m.actionData.priority_level || 'STANDARD') as any,
+                    triage_score: Number(m.actionData.triage_score || 1),
+                    combos_selected: Array.isArray(m.actionData.combos_selected) ? m.actionData.combos_selected : [],
+                    total_fee: Number(m.actionData.total_fee || 0),
+                    created_at: String(m.actionData.created_at || ''),
+                    estimated_call_time: String(m.actionData.estimated_call_time || '~5-10 mins'),
+                    visit_verified: Boolean(m.actionData.visit_verified),
+                    receipt_version: Number(m.actionData.receipt_version || 1),
+                    verified_by: m.actionData.verified_by,
+                    verified_at: m.actionData.verified_at,
+                    diagnosis: m.actionData.diagnosis,
+                    prescription: m.actionData.prescription,
+                    doctor_notes: m.actionData.doctor_notes,
+                    extra_items: Array.isArray(m.actionData.extra_items) ? m.actionData.extra_items : [],
+                    base_fee: m.actionData.base_fee,
+                  };
                   return (
                     <div
                       style={{
                         marginTop: 10,
-                        padding: 10,
-                        borderRadius: 10,
-                        background: 'rgba(0,0,0,0.42)',
-                        border: '1px solid rgba(48,209,88,0.45)',
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'center',
-                        gap: 6,
+                        gap: 8,
+                        width: '100%',
                       }}
                     >
-                      <div style={{ background: '#ffffff', padding: 8, borderRadius: 8 }}>
-                        <QRCodeSVG value={qrVal} size={120} />
-                      </div>
-                      <div style={{ fontSize: 11, fontWeight: 700, color: '#63e6be', textAlign: 'center' }}>
-                        Receipt QR — Reg #{m.actionData.reg_number || ''} | {m.actionData.token_number}
+                      <div
+                        style={{
+                          width: '100%',
+                          maxWidth: 310,
+                          borderRadius: 12,
+                          overflow: 'hidden',
+                          boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+                          background: '#ffffff',
+                        }}
+                      >
+                        <DigitalTicketCard
+                          ticket={cardTicket}
+                          qrUrl={qrVal}
+                          qrCaption="SCAN QR TO OPEN THIS DIGITAL RECEIPT"
+                        />
                       </div>
                       <div style={{ fontSize: 10, color: waStatus === 'SENT' ? '#63e6be' : '#ffd60a', textAlign: 'center' }}>
                         WhatsApp ({m.actionData.patient_phone}):{' '}
@@ -1086,14 +1202,24 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                           ))}
                         </div>
                       )}
-                      <a
-                        href={qrVal}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{ color: '#64d2ff', fontSize: 11, fontWeight: 700, textDecoration: 'underline' }}
-                      >
-                        Open Digital Receipt
-                      </a>
+                      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'center' }}>
+                        <a
+                          href={qrVal}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ color: '#64d2ff', fontSize: 11, fontWeight: 700, textDecoration: 'underline' }}
+                        >
+                          Open Digital Receipt
+                        </a>
+                        <a
+                          href={`${typeof window !== 'undefined' ? window.location.origin : ''}/api/v1/queue/ticket/${encodeURIComponent(m.actionData.ticket_id)}/pdf`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ color: '#63e6be', fontSize: 11, fontWeight: 700, textDecoration: 'underline' }}
+                        >
+                          Download PDF Receipt
+                        </a>
+                      </div>
                     </div>
                   );
                 })()}
@@ -1162,8 +1288,48 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           gap: 8,
         }}
       >
-        {/* Text Input (physical keyboard always works directly; KB button toggles FloatingBoard) */}
+        {/* Text Input (physical keyboard always works directly; KB button toggles FloatingBoard; PDF button uploads receipts/docs) */}
+        <input
+          ref={chatFileInputRef}
+          type="file"
+          accept=".pdf,image/*"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            const purpose = pendingUploadPurposeRef.current || 'auto';
+            pendingUploadPurposeRef.current = 'auto';
+            if (file) {
+              void sendFileInChat(file, purpose);
+            }
+            e.target.value = '';
+          }}
+        />
         <form onSubmit={handleSendText} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <button
+            type="button"
+            disabled={isAiBusy}
+            onClick={() => {
+              if (isAiBusy) return;
+              pendingUploadPurposeRef.current = 'auto';
+              chatFileInputRef.current?.click();
+            }}
+            title="Upload PDF document or QR receipt photo in chat"
+            style={{
+              background: 'rgba(100, 210, 255, 0.14)',
+              border: '1px solid rgba(100, 210, 255, 0.45)',
+              borderRadius: 12,
+              padding: '7px 9px',
+              color: '#7dd3fc',
+              fontWeight: 700,
+              fontSize: 11,
+              cursor: isAiBusy ? 'not-allowed' : 'pointer',
+              opacity: isAiBusy ? 0.5 : 1,
+              fontFamily: "'Space Grotesk', sans-serif",
+              flexShrink: 0,
+            }}
+          >
+            + PDF
+          </button>
           <input
             ref={inputRef}
             type="text"

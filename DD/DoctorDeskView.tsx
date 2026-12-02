@@ -6,14 +6,16 @@ import { MediVERSENav } from '@/components/common/MediVERSENav';
 import { clearStaffSession } from '@/services/staffAuth';
 import {
   fetchQueueBoard,
+  fetchDoctors,
   callNextPatient,
   updateTicketStatus,
   notifyUpcoming,
   fetchSyncStatus,
   triggerSync,
+  getApiBase,
   api,
 } from '@/services/api';
-import { QueueBoardResponse, Doctor, QueueTicket } from '@/types';
+import { QueueBoardResponse, Doctor, QueueTicket, AttachedDocument } from '@/types';
 import { DoctorReceiptScannerPanel } from './DoctorReceiptScannerPanel';
 
 export function DoctorDeskView() {
@@ -27,6 +29,7 @@ export function DoctorDeskView() {
   const [timerSeconds, setTimerSeconds] = useState(300); // 5 minutes
   const [timerActive, setTimerActive] = useState(false);
   const [notifyMsg, setNotifyMsg] = useState('');
+  const [previewDoc, setPreviewDoc] = useState<{ name: string; src: string; meta?: AttachedDocument['scan_meta'] } | null>(null);
 
   // Supabase & Offline Backup Status
   const [syncStatus, setSyncStatus] = useState<any>({
@@ -49,16 +52,41 @@ export function DoctorDeskView() {
         name: docName || 'Doctor',
         department_id: '',
         specialty: '',
-        room_number: 'Desk A',
+        room_number: '',
         is_available: true,
         estimated_wait_minutes: 0,
         consultation_fee: 0,
         rating: 0,
         experience_years: 0,
       });
+      fetchDoctors()
+        .then((docs) => {
+          const matched = docs.find((d) => d.id === docId) || docs[0];
+          if (matched) {
+            setDoctor({
+              ...matched,
+              name: docName || `${matched.name}${matched.specialty ? ` (${matched.specialty})` : ''}`,
+            });
+            setIsPresent(Boolean(matched.is_available));
+          }
+        })
+        .catch(() => {});
       loadBoard();
     }
   }, [router]);
+
+  const resolveDocUrl = (doc: AttachedDocument): string => {
+    const raw = (doc.download_url || doc.url || '').trim();
+    if (!raw) return '';
+    if (/^https?:\/\//i.test(raw)) return raw;
+    const originBase = getApiBase().replace(/\/api\/v1\/?$/, '');
+    return raw.startsWith('/') ? `${originBase}${raw}` : `${originBase}/${raw}`;
+  };
+
+  const isImageDoc = (doc: AttachedDocument): boolean => {
+    const target = `${doc.name || ''} ${doc.type || ''}`.toLowerCase();
+    return /\.(png|jpe?g|webp|gif|bmp)(\?|$)/i.test(doc.name || '') || target.includes('image') || target.includes('prescription');
+  };
 
   const loadBoard = async () => {
     try {
@@ -149,7 +177,7 @@ export function DoctorDeskView() {
   const handleCallNext = async () => {
     if (!doctor) return;
     setLoading(true);
-    await callNextPatient(doctor.id, doctor.room_number);
+    await callNextPatient(doctor.id, doctor.room_number || '');
     await loadBoard();
     setLoading(false);
   };
@@ -214,86 +242,114 @@ export function DoctorDeskView() {
 
   const currentPatient = boardData.now_calling;
 
+  const headerLeftSlot = (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flexWrap: 'nowrap' }}>
+      <div style={{ height: 22, width: 1, background: 'var(--border-color)', flexShrink: 0 }} />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, whiteSpace: 'nowrap' }}>
+        <span style={{ fontFamily: "'Space Grotesk'", fontSize: 10.5, color: 'var(--text-secondary)', letterSpacing: '.08em', textTransform: 'uppercase', flexShrink: 0 }}>
+          Signed in as
+        </span>
+        <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13.5, fontWeight: 700, color: '#fff', maxWidth: 320, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {doctor.name}
+        </span>
+        {doctor.room_number && (
+          <span style={{
+            padding: '2px 8px',
+            borderRadius: 12,
+            background: 'rgba(217, 22, 54, 0.16)',
+            border: '1px solid rgba(217, 22, 54, 0.45)',
+            fontFamily: "'Space Grotesk'",
+            fontSize: 11,
+            fontWeight: 700,
+            color: '#ff8da1',
+            flexShrink: 0,
+          }}>
+            {doctor.room_number}
+          </span>
+        )}
+      </div>
+
+      {/* Supabase Status Chip */}
+      <div style={{
+        display: 'inline-flex', alignItems: 'center', gap: 6, padding: '3px 10px', borderRadius: 20,
+        background: 'var(--bg-card)', border: '1px solid var(--border-color)', fontSize: 11, fontWeight: 700, whiteSpace: 'nowrap',
+      }}>
+        <span style={{
+          width: 7, height: 7, borderRadius: '50%',
+          background: syncStatus.supabase_connected ? '#34c759' : '#ff3b30',
+        }} />
+        <span>{syncStatus.supabase_connected ? '[CLOUD] CONNECTED' : '[OFFLINE] CLOUD OFF'}</span>
+      </div>
+
+      {/* Offline Backup Chip */}
+      <div style={{
+        display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 10px', borderRadius: 20,
+        background: 'var(--bg-card)', border: '1px solid var(--border-color)', fontSize: 11, fontWeight: 700, color: '#3897ff', whiteSpace: 'nowrap',
+      }}>
+        <span>[BACKUP]: {syncStatus.offline_backups_count || 0} FILES</span>
+      </div>
+    </div>
+  );
+
+  const headerRightSlot = (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+      <button
+        onClick={handleManualSync}
+        disabled={isSyncing}
+        style={{
+          padding: '6px 12px', background: isSyncing ? 'rgba(52,199,89,0.2)' : '#34c759',
+          border: 'none', color: isSyncing ? '#34c759' : '#000', fontFamily: "'Space Grotesk'",
+          fontSize: 11, fontWeight: 800, letterSpacing: '.05em', textTransform: 'uppercase',
+          cursor: isSyncing ? 'wait' : 'pointer', borderRadius: 6, whiteSpace: 'nowrap',
+        }}
+      >
+        {isSyncing ? 'SYNCING...' : 'SYNC CLOUD'}
+      </button>
+      <button
+        onClick={togglePresence}
+        style={{
+          padding: '6px 13px', background: isPresent ? '#34c759' : '#ff3b30', border: 'none',
+          color: '#fff', fontFamily: "'Space Grotesk'", fontSize: 11,
+          letterSpacing: '.08em', textTransform: 'uppercase', cursor: 'pointer', borderRadius: 6, fontWeight: 800, whiteSpace: 'nowrap',
+        }}
+      >
+        {isPresent ? 'PRESENT' : 'ABSENT'}
+      </button>
+      <button
+        onClick={handleSignOut}
+        title="Sign out Doctor Desk session"
+        style={{
+          padding: '6px 13px',
+          background: 'rgba(217, 22, 54, 0.16)',
+          border: '1px solid rgba(217, 22, 54, 0.7)',
+          color: '#ff5c77',
+          fontFamily: "'Space Grotesk'",
+          fontSize: 11,
+          fontWeight: 800,
+          letterSpacing: '.08em',
+          textTransform: 'uppercase',
+          cursor: 'pointer',
+          borderRadius: 6,
+          whiteSpace: 'nowrap',
+        }}
+      >
+        SIGN OUT
+      </button>
+    </div>
+  );
+
   return (
     <>
-      <MediVERSENav currentModule="doctor-desk" />
+      <MediVERSENav
+        currentModule="doctor-desk"
+        leftSlot={headerLeftSlot}
+        rightSlot={headerRightSlot}
+        hideDefaultSignOut
+      />
       <main style={{
         position: 'relative', zIndex: 10, height: '100vh', background: 'var(--bg-main)',
-        display: 'flex', flexDirection: 'column', paddingTop: 80, color: 'var(--text-primary)',
+        display: 'flex', flexDirection: 'column', paddingTop: 'var(--nav-h, 70px)', color: 'var(--text-primary)',
       }}>
-        {/* Top Bar */}
-        <div style={{
-          display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-          padding: '14px 32px', borderBottom: '1px solid var(--border-color)', flexWrap: 'wrap', gap: 12,
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-            <div>
-              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(12px, 1.2vw, 15px)', color: 'var(--text-secondary)', letterSpacing: '.1em', textTransform: 'uppercase' }}>Signed in as</span>
-              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(15px, 1.6vw, 19px)', fontWeight: 700, marginLeft: 8 }}>{doctor.name}</span>
-            </div>
-
-            {/* Supabase Status Chip */}
-            <div style={{
-              display: 'inline-flex', alignItems: 'center', gap: 8, padding: '4px 12px', borderRadius: 20,
-              background: 'var(--bg-card)', border: '1px solid var(--border-color)', fontSize: 12, fontWeight: 700,
-            }}>
-              <span style={{
-                width: 8, height: 8, borderRadius: '50%',
-                background: syncStatus.supabase_connected ? '#34c759' : '#ff3b30',
-              }} />
-              <span>{syncStatus.supabase_connected ? '[CLOUD] CLOUD DB CONNECTED' : '[OFFLINE] CLOUD OFFLINE'}</span>
-            </div>
-
-            {/* Offline Backup Chip */}
-            <div style={{
-              display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 12px', borderRadius: 20,
-              background: 'var(--bg-card)', border: '1px solid var(--border-color)', fontSize: 12, fontWeight: 700, color: '#007aff',
-            }}>
-              <span>[BACKUP]: {syncStatus.offline_backups_count || 0} FILES</span>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-            <button
-              onClick={handleManualSync}
-              disabled={isSyncing}
-              style={{
-                padding: '8px 16px', background: isSyncing ? 'rgba(52,199,89,0.2)' : '#34c759',
-                border: 'none', color: isSyncing ? '#34c759' : '#000', fontFamily: "'Space Grotesk'",
-                fontSize: 12, fontWeight: 800, letterSpacing: '.05em', textTransform: 'uppercase',
-                cursor: isSyncing ? 'wait' : 'pointer', borderRadius: 4, display: 'flex', alignItems: 'center', gap: 6,
-              }}
-            >
-              {isSyncing ? 'SYNCING...' : 'SYNC CLOUD'}
-            </button>
-            <button onClick={togglePresence} style={{
-              padding: '8px 18px', background: isPresent ? '#34c759' : '#ff3b30', border: 'none',
-              color: '#fff', fontFamily: "'Space Grotesk'", fontSize: 'clamp(12px, 1.2vw, 15px)',
-              letterSpacing: '.1em', textTransform: 'uppercase', cursor: 'pointer', borderRadius: 4, fontWeight: 700,
-            }}>
-              {isPresent ? 'PRESENT' : 'ABSENT'}
-            </button>
-            <button
-              onClick={handleSignOut}
-              title="Sign out Doctor Desk session"
-              style={{
-                padding: '8px 18px',
-                background: 'rgba(217, 22, 54, 0.14)',
-                border: '1px solid rgba(217, 22, 54, 0.7)',
-                color: '#ff5c77',
-                fontFamily: "'Space Grotesk'",
-                fontSize: 'clamp(12px, 1.2vw, 15px)',
-                fontWeight: 700,
-                letterSpacing: '.1em',
-                textTransform: 'uppercase',
-                cursor: 'pointer',
-                borderRadius: 4,
-              }}
-            >
-              SIGN OUT
-            </button>
-          </div>
-        </div>
 
         {/* Sync Feedback Toast */}
         {syncFeedback && (
@@ -375,23 +431,51 @@ export function DoctorDeskView() {
                         </span>
                       </div>
                       <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 32, letterSpacing: '.04em' }}>{currentPatient.patient_name}</h3>
-                      <div style={{ display: 'flex', gap: 12, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', gap: 10, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                         <span style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(14px, 1.4vw, 18px)', fontWeight: 700, padding: '4px 12px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', borderRadius: 4 }}>
                           {currentPatient.token_number}
                         </span>
-                        <span style={{
-                          fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, padding: '4px 10px',
-                          background: 'rgba(52, 199, 89, 0.15)', border: '1px solid #34c759', color: '#34c759',
-                          borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 4,
-                        }}>
-                          [CLOUD] CLOUD &amp; BACKUP SAFE
+                        {(currentPatient.patient_age || currentPatient.patient_gender) && (
+                          <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, padding: '4px 10px', background: 'rgba(255,255,255,0.06)', border: '1px solid var(--border-color)', borderRadius: 4, color: '#e5e7eb' }}>
+                            {[
+                              currentPatient.patient_age ? `${currentPatient.patient_age} yrs` : null,
+                              currentPatient.patient_gender || null,
+                            ].filter(Boolean).join(' • ')}
+                          </span>
+                        )}
+                        <span style={{ fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, padding: '4px 10px', background: 'rgba(56, 151, 255, 0.14)', border: '1px solid rgba(56, 151, 255, 0.45)', color: '#7cc4ff', borderRadius: 4 }}>
+                          {currentPatient.department_name} • {currentPatient.room_number}
                         </span>
+                        {(() => {
+                          const syncedOk = Boolean(currentPatient.synced) && Boolean(syncStatus.supabase_connected);
+                          const label = !syncStatus.supabase_connected
+                            ? '[LOCAL] OFFLINE BACKUP SAVED'
+                            : syncedOk
+                            ? '[CLOUD] CLOUD & BACKUP SAFE'
+                            : '[SYNC] PENDING CLOUD SYNC';
+                          const clr = syncedOk ? '#34c759' : '#ff9f0a';
+                          const bg = syncedOk ? 'rgba(52, 199, 89, 0.15)' : 'rgba(255, 159, 10, 0.15)';
+                          return (
+                            <span style={{
+                              fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, padding: '4px 10px',
+                              background: bg, border: `1px solid ${clr}`, color: clr,
+                              borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 4,
+                            }}>
+                              {label}
+                            </span>
+                          );
+                        })()}
                         {currentPatient.patient_phone && (
                           <span style={{ fontFamily: "'Space Grotesk'", fontSize: 14, color: 'var(--text-secondary)', padding: '4px 8px' }}>
                             TEL: {currentPatient.patient_phone}
                           </span>
                         )}
                       </div>
+                      {currentPatient.promotion_note && (
+                        <p style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: '#fbbf24', marginTop: 6 }}>
+                          {currentPatient.promotion_note}
+                        </p>
+                      )}
                     </div>
 
                     {/* Action Controls */}

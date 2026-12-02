@@ -949,11 +949,11 @@ def handle_guided_intake(
             )
 
         if lower in ("2", "option 2") or any(w in lower for w in ("status", "existing", "my ticket", "check ticket", "track", "receipt qr")):
-            # Check if an ID/token was passed inline
+            # Check if an ID/token was passed inline (never match bare menu option "2")
             inline_tok = None
             from app.services.receipt_qr_service import extract_lookup_key_from_text, lookup_ticket_and_queue_info, answer_status_with_qwen
             stripped_q = re.sub(r"\b(?:status|existing|check|see|track|my|ticket|token|receipt|please)\b", "", text, flags=re.IGNORECASE).strip()
-            if stripped_q:
+            if stripped_q and lower not in ("2", "option 2"):
                 inline_tok = extract_lookup_key_from_text(stripped_q)
             if inline_tok:
                 tck, qinfo = lookup_ticket_and_queue_info(inline_tok)

@@ -149,69 +149,87 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             self.assertEqual(r2.status_code, 200)
             self.assertIn("aarav sharma", mock_post.call_args[1]["json"]["text"].lower())
 
-            # Confirm name ('yes') -> asks 10-digit phone number
+            # Confirm name ('yes') -> asks age
             r2_confirm = self.client.post(
                 "/api/v1/bot/whatsapp/webhook",
                 json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
             )
             self.assertEqual(r2_confirm.status_code, 200)
-            self.assertIn("phone number", mock_post.call_args[1]["json"]["text"].lower())
+            self.assertIn("age", mock_post.call_args[1]["json"]["text"].lower())
 
-            # Phone -> asks symptoms
+            # Age -> asks confirmation
+            r_age = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "28"}},
+            )
+            self.assertEqual(r_age.status_code, 200)
+            self.assertIn("28", mock_post.call_args[1]["json"]["text"].lower())
+
+            # Confirm age ('yes') -> offers WhatsApp detected phone or add another
+            r_age_ok = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
+            )
+            self.assertEqual(r_age_ok.status_code, 200)
+            self.assertIn("9876543210", mock_post.call_args[1]["json"]["text"].lower())
+
+            # Provide 10-digit Phone -> asks phone confirmation -> confirm 'yes' -> asks gender
             r3 = self.client.post(
                 "/api/v1/bot/whatsapp/webhook",
                 json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "9876543210"}},
             )
             self.assertEqual(r3.status_code, 200)
-            self.assertIn("symptoms", mock_post.call_args[1]["json"]["text"].lower())
-
-            # Symptoms -> clinical categorization confirmation
-            r4 = self.client.post(
-                "/api/v1/bot/whatsapp/webhook",
-                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "fever and cough"}},
-            )
-            self.assertEqual(r4.status_code, 200)
-            self.assertIn("yes", mock_post.call_args[1]["json"]["text"].lower())
-
-            # Confirm problem ('yes') -> asks about document upload
-            r5 = self.client.post(
+            r3_ok = self.client.post(
                 "/api/v1/bot/whatsapp/webhook",
                 json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
             )
-            self.assertEqual(r5.status_code, 200)
-            self.assertIn("upload", mock_post.call_args[1]["json"]["text"].lower())
+            self.assertEqual(r3_ok.status_code, 200)
+            self.assertIn("gender", mock_post.call_args[1]["json"]["text"].lower())
 
-            # Skip docs ('no') -> shows doctor roster
+            # Gender -> confirm -> shows doctors list
+            r_g = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "Male"}},
+            )
+            self.assertEqual(r_g.status_code, 200)
             r6 = self.client.post(
                 "/api/v1/bot/whatsapp/webhook",
-                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "no"}},
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
             )
             self.assertEqual(r6.status_code, 200)
             self.assertIn("doctor", mock_post.call_args[1]["json"]["text"].lower())
 
-            # Select first doctor ('1') -> asks doctor confirmation
+            # Select first doctor ('1') -> asks document upload -> skip ('no') -> review details
             r7 = self.client.post(
                 "/api/v1/bot/whatsapp/webhook",
                 json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "1"}},
             )
             self.assertEqual(r7.status_code, 200)
-            self.assertIn("are you sure", mock_post.call_args[1]["json"]["text"].lower())
+            self.assertIn("document", mock_post.call_args[1]["json"]["text"].lower())
 
-            # Confirm doctor ('yes') -> asks final registration confirmation
             r8 = self.client.post(
                 "/api/v1/bot/whatsapp/webhook",
-                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "no"}},
             )
             self.assertEqual(r8.status_code, 200)
-            self.assertIn("confirm registration", mock_post.call_args[1]["json"]["text"].lower())
+            self.assertIn("almost done", mock_post.call_args[1]["json"]["text"].lower())
 
-            # Confirm registration ('yes') -> books ticket & creates WhatsappSession
+            # Confirm registration ('yes') -> books ticket & dispatches User PDF + creates WhatsappSession
             r9 = self.client.post(
                 "/api/v1/bot/whatsapp/webhook",
                 json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
             )
             self.assertEqual(r9.status_code, 200)
-            self.assertIn("registration confirmed", mock_post.call_args[1]["json"]["text"].lower())
+            sent_texts = [
+                (c.kwargs.get("json") or {}).get("text")
+                or (c.kwargs.get("json") or {}).get("caption")
+                or ""
+                for c in mock_post.call_args_list
+            ]
+            self.assertTrue(
+                any("registration confirmed" in txt.lower() for txt in sent_texts),
+                f"Expected registration confirmation in WhatsApp outputs, got: {sent_texts[-3:]}",
+            )
 
             latest = self.client.get("/api/v1/kiosk/whatsapp/latest")
             self.assertEqual(latest.status_code, 200)
@@ -312,9 +330,10 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             self.assertTrue(done_event.wait(timeout=3.0))
 
         # Now-calling notification on call_next
-        with patch.object(queue_service_module, "send_now_calling_dm_async") as mock_call_dm:
+        with patch("app.services.whatsapp_service.send_now_calling_dm_async") as mock_call_dm:
             called = queue_service.call_next(doctor_id="doc_1", room_number="Room 101")
             self.assertIsNotNone(called)
+            import time as _t; _t.sleep(0.15)
             mock_call_dm.assert_called_once()
             self.assertEqual(mock_call_dm.call_args[0][0].ticket_id, ticket2.ticket_id)
 
@@ -520,6 +539,31 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             self.assertEqual(wh_resp.status_code, 200)
             self.assertEqual(wh_resp.json()["provider"], "wasenderapi")
             self.assertEqual(wh_resp.json()["status"], "queued")
+
+            # Nested WaSenderAPI messages.received payload (`data.messages` + `messageBody` + `cleanedSenderPn`)
+            wh_nested = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                headers={"X-Webhook-Signature": "ws-hook-secret"},
+                json={
+                    "event": "messages.received",
+                    "data": {
+                        "messages": {
+                            "key": {
+                                "remoteJid": "123456789@lid",
+                                "cleanedSenderPn": "919876543210",
+                                "fromMe": False,
+                                "id": "msg2",
+                            },
+                            "messageBody": "hi REG-WA-0C1602",
+                            "message": {"conversation": "hi REG-WA-0C1602"},
+                        }
+                    },
+                },
+            )
+            self.assertEqual(wh_nested.status_code, 200)
+            self.assertEqual(wh_nested.json()["provider"], "wasenderapi")
+            self.assertEqual(wh_nested.json()["status"], "queued")
+            self.assertEqual(wh_nested.json()["chat_id"], "919876543210")
         finally:
             if wp_file.exists():
                 wp_file.unlink()
@@ -568,6 +612,71 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             tmp_pdf.unlink(missing_ok=True)
             if wp_file.exists():
                 wp_file.unlink()
+
+    @patch("app.services.whatsapp_service.requests.get")
+    def test_whatsapp_bot_info_uses_configured_phone_and_recovers_from_timeout(self, mock_get):
+        import json as _json
+
+        wp_file = Path(os.environ["WP_CONFIG_FILE"])
+        cache_file = Path(whatsapp_service._BACKEND_DIR) / "data" / "whatsapp_manager" / "bot_phone.txt"
+        old_cache_text = cache_file.read_text(encoding="utf-8") if cache_file.is_file() else None
+        whatsapp_service._WA_BOT_INFO_CACHE["ts"] = 0.0
+        whatsapp_service._WA_BOT_INFO_CACHE["data"] = None
+        if cache_file.is_file():
+            cache_file.unlink()
+        try:
+            wp_file.write_text(
+                _json.dumps({
+                    "provider": "wasenderapi",
+                    "wasenderapi": {
+                        "enabled": True,
+                        "base_url": "https://www.wasenderapi.com",
+                        "api_key": "ws-test-token-1234",
+                        "bot_phone": "639301038751",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            info = whatsapp_service.get_whatsapp_bot_info(refresh=True)
+            self.assertEqual(info["bot_phone"], "639301038751")
+            self.assertEqual(info["wa_link"], "https://wa.me/639301038751")
+            mock_get.assert_not_called()
+
+            # Simulate transient timeout when bot_phone isn't configured in wp.json, then recovery after >3s
+            wp_file.write_text(
+                _json.dumps({
+                    "provider": "wasenderapi",
+                    "wasenderapi": {
+                        "enabled": True,
+                        "base_url": "https://www.wasenderapi.com",
+                        "api_key": "ws-test-token-1234",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            if cache_file.is_file():
+                cache_file.unlink()
+            mock_get.side_effect = TimeoutError("slow wasenderapi")
+            miss = whatsapp_service.get_whatsapp_bot_info(refresh=True)
+            self.assertEqual(miss["bot_phone"], "")
+
+            ok_resp = MagicMock()
+            ok_resp.ok = True
+            ok_resp.headers = {"content-type": "application/json"}
+            ok_resp.json.return_value = {"success": True, "data": {"id": "639301038751:1@s.whatsapp.net"}}
+            mock_get.side_effect = None
+            mock_get.return_value = ok_resp
+            whatsapp_service._WA_BOT_INFO_CACHE["ts"] -= 5.0
+            recovered = whatsapp_service.get_whatsapp_bot_info()
+            self.assertEqual(recovered["bot_phone"], "639301038751")
+        finally:
+            whatsapp_service._WA_BOT_INFO_CACHE["ts"] = 0.0
+            whatsapp_service._WA_BOT_INFO_CACHE["data"] = None
+            if wp_file.exists():
+                wp_file.unlink()
+            if old_cache_text is not None:
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                cache_file.write_text(old_cache_text, encoding="utf-8")
 
 
 if __name__ == "__main__":

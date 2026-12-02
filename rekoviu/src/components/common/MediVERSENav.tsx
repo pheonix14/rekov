@@ -19,7 +19,17 @@ const NAV_ITEMS = [
   { href: '/history', label: 'History', symbol: '▶' },
 ];
 
-export function MediVERSENav({ currentModule }: { currentModule: string }) {
+export function MediVERSENav({
+  currentModule,
+  leftSlot,
+  rightSlot,
+  hideDefaultSignOut = false,
+}: {
+  currentModule: string;
+  leftSlot?: React.ReactNode;
+  rightSlot?: React.ReactNode;
+  hideDefaultSignOut?: boolean;
+}) {
   const pathname = usePathname();
   const router = useRouter();
   const [scrolled, setScrolled] = useState(false);
@@ -246,8 +256,15 @@ export function MediVERSENav({ currentModule }: { currentModule: string }) {
 
   return (
     <>
-      <nav className={`MediVERSE-nav ${scrolled ? 'scrolled' : ''}`} style={{ zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Link href="/" className="MediVERSE-logo" onClick={() => setMobileOpen(false)}>MediVERSE</Link>
+      <nav className={`MediVERSE-nav ${scrolled ? 'scrolled' : ''}`} style={{ zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: leftSlot ? '1 1 auto' : '0 0 auto', minWidth: 0 }}>
+          <Link href="/" className="MediVERSE-logo" onClick={() => setMobileOpen(false)} style={{ flexShrink: 0 }}>MediVERSE</Link>
+          {leftSlot && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
+              {leftSlot}
+            </div>
+          )}
+        </div>
 
         {/* Navbar-Centered Burger Menu Button */}
         <button 
@@ -255,7 +272,7 @@ export function MediVERSENav({ currentModule }: { currentModule: string }) {
           aria-label="Menu"
           onClick={() => { setMobileOpen(!mobileOpen); setSettingsOpen(false); }}
           style={{
-            position: 'relative', zIndex: 10000,
+            position: 'relative', zIndex: 10000, flexShrink: 0,
             background: 'rgba(255,45,85,0.9)', border: '1px solid rgba(255,255,255,0.2)', 
             color: '#fff', fontSize: 'clamp(20px, 2vw, 24px)', cursor: 'pointer',
             width: 44, height: 44, borderRadius: '50%',
@@ -269,9 +286,10 @@ export function MediVERSENav({ currentModule }: { currentModule: string }) {
           {mobileOpen ? '\u2715' : '\u2630'}
         </button>
 
-        {/* Right Side Status Container (leaves room on far right for top-right Voice AI overlay) */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 100, justifyContent: 'flex-end', marginRight: isReceptionist ? 0 : (isDoctor ? 205 : 0) }}>
-          {(isReceptionist || isDoctor) && (
+        {/* Right Side Status Container */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto', minWidth: rightSlot ? 'auto' : 100, justifyContent: 'flex-end' }}>
+          {rightSlot}
+          {!hideDefaultSignOut && (isReceptionist || isDoctor) && (
             <button
               type="button"
               onClick={handleSignOutStaff}

@@ -248,11 +248,12 @@ def ingest_telegram_document(
     from app.routers.mobile_session import persist_session_document
 
     scan_info: Dict[str, Any] = {}
+    scan_summary: Optional[Dict[str, Any]] = None
     doc_type = "document"
     detected_type_label = "Document"
     resolved_mime = mime_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
     try:
-        from app.services.document_scanner import scan_document_bytes
+        from app.services.document_scanner import scan_document_bytes, build_compact_scan_summary
 
         scan_info = scan_document_bytes(
             file_bytes=file_bytes,
@@ -263,6 +264,7 @@ def ingest_telegram_document(
             doc_type = str(scan_info["category"]).lower()
         if scan_info.get("document_type"):
             detected_type_label = str(scan_info["document_type"])
+        scan_summary = build_compact_scan_summary(scan_info)
     except Exception:
         pass
 
@@ -275,6 +277,7 @@ def ingest_telegram_document(
         patient_name=patient_name,
         patient_phone=patient_phone,
         department_id=department_id,
+        scan_summary=scan_summary,
     )
     return {
         **saved,
@@ -361,17 +364,21 @@ def _ensure_receipt_artifacts(ticket: Dict[str, Any]) -> Dict[str, str]:
 
     qr_path = REKOV_DIR / "data" / "qr_codes" / f"{tid}_qr.png"
     pdf_path = REKOV_DIR / "data" / "receipts_user" / f"{tid}_user.pdf"
+    card_path = REKOV_DIR / "data" / "receipts_user" / f"{tid}_card.png"
 
     try:
-        from app.services.pdf_service import ensure_user_receipt_pdf
+        from app.services.pdf_service import ensure_receipt_card_png, ensure_user_receipt_pdf
         ensured_pdf, _ = ensure_user_receipt_pdf(ticket)
         if ensured_pdf:
             pdf_path = Path(ensured_pdf)
+        ensured_card, _ = ensure_receipt_card_png(ticket)
+        if ensured_card:
+            card_path = Path(ensured_card)
     except Exception:
         pass
 
     for _ in range(15):
-        if qr_path.is_file() and pdf_path.is_file() and pdf_path.stat().st_size > 0:
+        if card_path.is_file() and pdf_path.is_file() and pdf_path.stat().st_size > 0:
             break
         time.sleep(0.1)
 
@@ -387,6 +394,7 @@ def _ensure_receipt_artifacts(ticket: Dict[str, Any]) -> Dict[str, str]:
 
     return {
         "qr_path": str(qr_path) if qr_path.is_file() else "",
+        "card_path": str(card_path) if (card_path.is_file() and card_path.stat().st_size > 0) else "",
         "pdf_path": str(pdf_path) if (pdf_path.is_file() and pdf_path.stat().st_size > 0) else "",
     }
 
@@ -404,14 +412,16 @@ def _deliver_telegram_package(record: Dict[str, Any], client: Optional[TelegramB
         return record
 
     sent_results: List[Dict[str, Any]] = []
+    card_path = str(record.get("card_path") or "")
     qr_path = str(record.get("qr_path") or "")
     pdf_path = str(record.get("pdf_path") or "")
     token = str(record.get("token_number") or record.get("ticket_id") or "")
     reg_no = str(record.get("reg_number") or "")
 
-    if qr_path and Path(qr_path).is_file():
-        qr_caption = f"MediVERSE Receipt QR — Token **{token}**" + (f" | Reg **#{reg_no}**" if reg_no else "")
-        sent_results.append({"type": "qr_photo", **tg.send_photo(chat_id, qr_path, caption=qr_caption)})
+    photo_path = card_path if (card_path and Path(card_path).is_file()) else qr_path
+    if photo_path and Path(photo_path).is_file():
+        qr_caption = f"MediVERSE Check-In Receipt — Token **{token}**" + (f" | Reg **#{reg_no}**" if reg_no else "")
+        sent_results.append({"type": "receipt_card", **tg.send_photo(chat_id, photo_path, caption=qr_caption)})
 
     if pdf_path and Path(pdf_path).is_file():
         sent_results.append({
@@ -464,6 +474,7 @@ def send_telegram_registration_package(
         "patient_name": str(ticket.get("patient_name") or ""),
         "patient_phone": str(ticket.get("patient_phone") or ""),
         "qr_path": artifacts["qr_path"],
+        "card_path": artifacts.get("card_path", ""),
         "pdf_path": artifacts["pdf_path"],
         "summary_text": (
             f"Registration #{reg_number or ticket.get('reg_number', '')} | "

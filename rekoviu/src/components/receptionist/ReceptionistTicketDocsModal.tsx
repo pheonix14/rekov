@@ -59,45 +59,80 @@ export const ReceptionistTicketDocsModal: React.FC<ReceptionistTicketDocsModalPr
   const [showQrPanel, setShowQrPanel] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const onCloseRef = useRef(onClose);
+  const onDocsUpdatedRef = useRef(onDocsUpdated);
+  const ticketRef = useRef(ticket);
+  const lastSigRef = useRef<string>('');
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    onDocsUpdatedRef.current = onDocsUpdated;
+  }, [onDocsUpdated]);
+
+  useEffect(() => {
+    ticketRef.current = ticket;
+  }, [ticket]);
+
+  const ticketId = ticket?.ticket_id || '';
 
   const fetchTicketDocs = useCallback(async (quiet = false) => {
-    if (!ticket?.ticket_id) return;
+    const activeTicket = ticketRef.current;
+    const tid = activeTicket?.ticket_id;
+    if (!tid) return;
     if (!quiet) setLoading(true);
     try {
-      const res = await api.get(`/receptionist/tickets/${encodeURIComponent(ticket.ticket_id)}/documents`);
+      const res = await api.get(`/receptionist/tickets/${encodeURIComponent(tid)}/documents`);
       const nextDocs: TicketDocItem[] = Array.isArray(res?.documents) ? res.documents : [];
-      const nextSid: string = res?.session_id || ticket.session_id || `rec-${ticket.ticket_id}`;
-      setDocs(nextDocs);
-      setSessionId(nextSid);
-      setSelectedDoc((curr) => curr || (nextDocs.length > 0 ? nextDocs[0] : null));
-      onDocsUpdated?.(ticket.ticket_id, nextDocs, nextSid);
+      const nextSid: string = res?.session_id || activeTicket?.session_id || `rec-${tid}`;
+      const sig = `${nextSid}::${nextDocs.map((d) => `${d.name}:${d.download_url || d.url}`).join('|')}`;
+      if (sig !== lastSigRef.current) {
+        lastSigRef.current = sig;
+        setDocs(nextDocs);
+        setSessionId(nextSid);
+        setSelectedDoc((curr) => curr || (nextDocs.length > 0 ? nextDocs[0] : null));
+        onDocsUpdatedRef.current?.(tid, nextDocs, nextSid);
+      }
     } catch {
-      const fbDocs: TicketDocItem[] = Array.isArray(ticket?.attached_docs) ? ticket.attached_docs : [];
-      setDocs(fbDocs);
-      setSessionId(ticket?.session_id || `rec-${ticket?.ticket_id || ''}`);
+      if (!lastSigRef.current) {
+        const fbDocs: TicketDocItem[] = Array.isArray(activeTicket?.attached_docs) ? activeTicket.attached_docs : [];
+        const fbSid = activeTicket?.session_id || `rec-${tid}`;
+        lastSigRef.current = `fb::${fbSid}`;
+        setDocs(fbDocs);
+        setSessionId(fbSid);
+        setSelectedDoc((curr) => curr || (fbDocs.length > 0 ? fbDocs[0] : null));
+      }
     } finally {
       if (!quiet) setLoading(false);
     }
-  }, [ticket, onDocsUpdated]);
+  }, []);
 
   useEffect(() => {
-    if (!ticket) return;
+    if (!ticketId) {
+      lastSigRef.current = '';
+      setDocs([]);
+      setSelectedDoc(null);
+      return;
+    }
+    lastSigRef.current = '';
     setSelectedDoc(null);
     setErrorMsg(null);
     setShowQrPanel(true);
     void fetchTicketDocs(false);
     const poll = setInterval(() => {
       void fetchTicketDocs(true);
-    }, 2500);
+    }, 3500);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => {
       clearInterval(poll);
       window.removeEventListener('keydown', onKey);
     };
-  }, [ticket, fetchTicketDocs, onClose]);
+  }, [ticketId, fetchTicketDocs]);
 
   if (!ticket) return null;
 
@@ -127,9 +162,10 @@ export const ReceptionistTicketDocsModal: React.FC<ReceptionistTicketDocsModalPr
           setSelectedDoc(res.document);
         }
       }
+      lastSigRef.current = `${latestSid}::${latestDocs.map((d) => `${d.name}:${d.download_url || d.url}`).join('|')}`;
       setDocs(latestDocs);
       setSessionId(latestSid);
-      onDocsUpdated?.(ticket.ticket_id, latestDocs, latestSid);
+      onDocsUpdatedRef.current?.(ticket.ticket_id, latestDocs, latestSid);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Document upload failed');
     } finally {
@@ -414,7 +450,7 @@ export const ReceptionistTicketDocsModal: React.FC<ReceptionistTicketDocsModalPr
                   <iframe
                     src={resolveDocHref(selectedDoc)}
                     title={selectedDoc.name || 'Document preview'}
-                    style={{ width: '100%', height: 240, border: 'none', borderRadius: 8, background: '#111827' }}
+                    style={{ width: '100%', height: 240, border: 'none', borderRadius: 8, background: '#ffffff' }}
                   />
                 )}
               </div>

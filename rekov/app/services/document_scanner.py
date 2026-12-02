@@ -205,7 +205,7 @@ def _ocr_image_bytes(img_bgr: np.ndarray) -> Tuple[str, str]:
         if eng == "winrt_ocr" and img_bgr is not None and img_bgr.size > 0:
             try:
                 h, _ = img_bgr.shape[:2]
-                top_roi = img_bgr[: int(h * 0.68), :]
+                top_roi = img_bgr[: int(h * 0.72), :]
                 gray = cv2.cvtColor(top_roi, cv2.COLOR_BGR2GRAY)
                 bg = cv2.GaussianBlur(gray, (51, 51), 0)
                 norm = cv2.divide(gray, bg, scale=255)
@@ -221,6 +221,22 @@ def _ocr_image_bytes(img_bgr: np.ndarray) -> Tuple[str, str]:
                     extra_lines = [ln.strip() for ln in roi_txt.splitlines() if ln.strip() and ln.strip().lower() not in existing_low]
                     if extra_lines:
                         main_txt = (main_txt + "\n" + "\n".join(extra_lines)).strip()
+
+                # Second contrast pass (CLAHE on full page) if OCR text is still sparse/short
+                if len(main_txt) < 350:
+                    full_gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+                    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(full_gray)
+                    up_full = cv2.resize(clahe, None, fx=1.75, fy=1.75, interpolation=cv2.INTER_CUBIC)
+                    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf3:
+                        tmp_clahe = tf3.name
+                    tmp_files.append(tmp_clahe)
+                    cv2.imwrite(tmp_clahe, up_full)
+                    clahe_txt = _winrt_ocr_file(tmp_clahe)
+                    if clahe_txt:
+                        existing_low = {ln.strip().lower() for ln in main_txt.splitlines() if ln.strip()}
+                        extra_full = [ln.strip() for ln in clahe_txt.splitlines() if ln.strip() and ln.strip().lower() not in existing_low]
+                        if extra_full:
+                            main_txt = (main_txt + "\n" + "\n".join(extra_full)).strip()
             except Exception:
                 pass
 
@@ -278,6 +294,12 @@ def _extract_with_vision_vlm(img_bgr: np.ndarray, ocr_hint: str = "") -> Tuple[O
             return None
 
     try:
+        from app.services.ai_voice.llm_brain import _in_cooldown, _set_cooldown
+    except Exception:
+        _in_cooldown = lambda _p: False  # noqa: E731
+        _set_cooldown = lambda _p, _s=300.0: None  # noqa: E731
+
+    try:
         ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
         tags = requests.get(f"{ollama_url}/api/tags", timeout=0.4)
         if tags.status_code == 200:
@@ -296,8 +318,18 @@ def _extract_with_vision_vlm(img_bgr: np.ndarray, ocr_hint: str = "") -> Tuple[O
     except Exception:
         pass
 
-    gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
-    if gemini_key:
+    from app.core.config import settings
+    cfg = getattr(settings, "CONFIG", {}) or {}
+
+    def _cfg_or_env(*names: str) -> str:
+        for n in names:
+            v = cfg.get(n) or getattr(settings, n, None) or os.getenv(n)
+            if v and str(v).strip() and not str(v).strip().startswith("YOUR_"):
+                return str(v).strip()
+        return ""
+
+    gemini_key = _cfg_or_env("GEMINI_API_KEY", "GOOGLE_API_KEY", "gemini_api_key", "google_api_key")
+    if gemini_key and not _in_cooldown("gemini"):
         try:
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
@@ -317,27 +349,24 @@ def _extract_with_vision_vlm(img_bgr: np.ndarray, ocr_hint: str = "") -> Tuple[O
                 parsed = _parse_json_blob(txt)
                 if parsed:
                     return parsed, "vision:gemini-2.0-flash"
+            elif r.status_code in (401, 402, 403, 429):
+                _set_cooldown("gemini", 1800.0 if r.status_code in (402, 429) else 300.0)
         except Exception:
-            pass
+            _set_cooldown("gemini", 60.0)
 
-    from app.core.config import settings
-    hf_token = (
-        settings.CONFIG.get("hf_token")
-        or settings.CONFIG.get("HF_TOKEN")
-        or getattr(settings, "HF_TOKEN", "")
-        or os.getenv("HF_TOKEN")
-        or os.getenv("HUGGINGFACE_API_KEY")
-        or ""
-    ).strip()
+    hf_token = _cfg_or_env("hf_token", "HF_TOKEN", "HUGGINGFACE_API_KEY")
+    openai_key = _cfg_or_env("OPENAI_API_KEY", "openai_api_key")
+    groq_key = _cfg_or_env("GROQ_API_KEY", "groq_api_key")
+    openrouter_key = _cfg_or_env("OPENROUTER_API_KEY", "openrouter_api_key")
 
     oai_candidates = []
-    if os.getenv("OPENAI_API_KEY", "").strip():
-        oai_candidates.append(("openai", "https://api.openai.com/v1/chat/completions", os.getenv("OPENAI_API_KEY", "").strip(), os.getenv("OPENAI_VISION_MODEL", "gpt-4o-mini")))
-    if os.getenv("GROQ_API_KEY", "").strip():
-        oai_candidates.append(("groq", "https://api.groq.com/openai/v1/chat/completions", os.getenv("GROQ_API_KEY", "").strip(), "meta-llama/llama-4-scout-17b-16e-instruct"))
-    if os.getenv("OPENROUTER_API_KEY", "").strip():
-        oai_candidates.append(("openrouter", "https://openrouter.ai/api/v1/chat/completions", os.getenv("OPENROUTER_API_KEY", "").strip(), "qwen/qwen2.5-vl-7b-instruct"))
-    if hf_token and len(hf_token) > 10 and not hf_token.startswith("YOUR_"):
+    if openai_key and not _in_cooldown("openai"):
+        oai_candidates.append(("openai", "https://api.openai.com/v1/chat/completions", openai_key, os.getenv("OPENAI_VISION_MODEL", "gpt-4o-mini")))
+    if groq_key and not _in_cooldown("groq"):
+        oai_candidates.append(("groq", "https://api.groq.com/openai/v1/chat/completions", groq_key, "meta-llama/llama-4-scout-17b-16e-instruct"))
+    if openrouter_key and not _in_cooldown("openrouter"):
+        oai_candidates.append(("openrouter", "https://openrouter.ai/api/v1/chat/completions", openrouter_key, "qwen/qwen2.5-vl-7b-instruct"))
+    if hf_token and len(hf_token) > 10 and not _in_cooldown("hf"):
         oai_candidates.append(("hf", "https://router.huggingface.co/v1/chat/completions", hf_token, "Qwen/Qwen2.5-VL-7B-Instruct"))
 
     for prov, url, key, model in oai_candidates:
@@ -364,7 +393,13 @@ def _extract_with_vision_vlm(img_bgr: np.ndarray, ocr_hint: str = "") -> Tuple[O
                 parsed = _parse_json_blob(txt)
                 if parsed:
                     return parsed, f"vision:{model}"
+            elif r.status_code in (401, 402, 403):
+                _set_cooldown(prov, 3600.0 if r.status_code == 402 else 300.0)
+                continue
+            else:
+                _set_cooldown(prov, 30.0)
         except Exception:
+            _set_cooldown(prov, 30.0)
             continue
 
     return None, "none"
@@ -733,7 +768,7 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
                 vitals["heart_rate"] = hr
 
     if not vitals.get("temperature_c"):
-        m_temp = re.search(r"(?:Temp|Temperature)\s*[:.\-]*\s*(\d{2,3}(?:\.\d)?)\s*°?\s*([CF])?", text, re.IGNORECASE)
+        m_temp = re.search(r"(?:Temp|Temperature)\s*[:.\-]*\s*(\d{2,3}(?:\.\d)?)\s*[°o]?\s*([CF])?", text, re.IGNORECASE)
         if m_temp:
             tval = float(m_temp.group(1))
             unit = (m_temp.group(2) or "").upper()
@@ -741,6 +776,20 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
                 tval = round((tval - 32.0) * 5.0 / 9.0, 1)
             if 34.0 <= tval <= 42.0:
                 vitals["temperature_c"] = tval
+
+    if v_vit.get("spo2") is not None:
+        try:
+            sp = int(re.sub(r"\D", "", str(v_vit["spo2"])))
+            if 70 <= sp <= 100:
+                vitals["spo2"] = sp
+        except Exception:
+            pass
+    if not vitals.get("spo2"):
+        m_spo2 = re.search(r"(?:SpO2|Spo2|sp02|O2\s*Sat)\s*[:.\-]*\s*(\d{2,3})\s*%?", text, re.IGNORECASE)
+        if m_spo2:
+            sp = int(m_spo2.group(1))
+            if 70 <= sp <= 100:
+                vitals["spo2"] = sp
 
     symptoms: List[str] = [str(s).strip() for s in (vlm.get("symptoms") or []) if str(s).strip()][:5]
     if not symptoms:
@@ -833,6 +882,8 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
         classified_fields.append({"label": "Pulse", "value": f"{vitals['heart_rate']} bpm", "group": "clinical"})
     if vitals.get("temperature_c"):
         classified_fields.append({"label": "Temp", "value": f"{vitals['temperature_c']}°C", "group": "clinical"})
+    if vitals.get("spo2"):
+        classified_fields.append({"label": "SpO2", "value": f"{vitals['spo2']}%", "group": "clinical"})
     if symptoms:
         classified_fields.append({"label": "Symptoms", "value": ", ".join(symptoms[:3]), "group": "clinical"})
 
@@ -919,3 +970,27 @@ def scan_document_bytes(
         **fields,
         "raw_text": combined_text[:2000],
     }
+
+
+def build_compact_scan_summary(scan: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Return a JSON-safe compact metadata summary of a scanned document for ticket/session persistence."""
+    if not isinstance(scan, dict) or not scan:
+        return {}
+    raw_excerpt = re.sub(r"\s+", " ", str(scan.get("raw_text") or "")).strip()[:280]
+    summary = {
+        "document_type": scan.get("document_type"),
+        "category": scan.get("category"),
+        "ocr_engine": scan.get("ocr_engine"),
+        "confidence": scan.get("confidence"),
+        "clinic_name": scan.get("clinic_name"),
+        "doctor_name": scan.get("doctor_name"),
+        "department_name": scan.get("department_name"),
+        "doc_patient_name": scan.get("patient_name") or None,
+        "doc_age": scan.get("age"),
+        "doc_gender": scan.get("gender"),
+        "vitals": scan.get("vitals"),
+        "symptoms": scan.get("symptoms") or [],
+        "needs_review": bool(scan.get("needs_review")),
+        "ocr_excerpt": raw_excerpt or None,
+    }
+    return {k: v for k, v in summary.items() if v not in (None, "", [], {})}

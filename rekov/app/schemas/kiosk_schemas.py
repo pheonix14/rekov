@@ -157,6 +157,7 @@ class QueueTicket(BaseModel):
     rss_rank: int = 0
     no_show_count: int = 0
     promotion_note: Optional[str] = None
+    synced: bool = False
     visit_verified: bool = False
     verified_at: Optional[str] = None
     verified_by: Optional[str] = None
