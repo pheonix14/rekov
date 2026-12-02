@@ -75,3 +75,44 @@ tck-978053a9,CARD-101,DSSSHGGG ,4488487428413,Cardiology,Dr. Priya Patel,Room 20
 tck-0b16a2e0,CARD-102,DSSSHGGG ,4488487428413,Cardiology,Dr. Priya Patel,Room 204,65.0,STANDARD,1,,2026-09-22 21:09:17
 tck-d069146b,CARD-101,ASUR LOPL,9632478963,Cardiology,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-11-30 17:19:14
 tck-bd246b5b,GEN-101,Rahul Dravid,9999999999,General Medicine,Dr. Sunita Rao,Room 103,40.0,STANDARD,1,,2026-11-30 18:18:04
+tck-7c26a08f,GEN-101,Can You,9999999999,General Medicine,Dr. Sunita Rao,Room 103,40.0,STANDARD,1,,2026-12-01 07:46:59
+tck-b76400e3,GEN-102,Then You,9999999999,General Medicine,Dr. Sunita Rao,Room 103,40.0,STANDARD,1,,2026-12-01 07:46:59
+tck-50acc022,GEN-103,Huh,9999999999,General Medicine,Dr. Sunita Rao,Room 103,40.0,STANDARD,1,,2026-12-01 07:52:23
+tck-7f9c44d4,GEN-104,And,9999999999,General Medicine,Dr. Sunita Rao,Room 103,40.0,STANDARD,1,,2026-12-01 07:53:46
+tck-0a948797,GEN-105,Because Your,9999999999,General Medicine,Dr. Sunita Rao,Room 103,40.0,STANDARD,1,,2026-12-01 08:01:11
+tck-2b17b4ae,GEN-106,Raju Kashyap,9999999999,General Medicine,Dr. Sunita Rao,Room 103,40.0,STANDARD,1,,2026-12-01 08:04:50
+tck-602baa6c,GEN-107,YNKSRGIOWYDQ,9999999999,General Medicine,Dr. Sunita Rao,Room 103,40.0,STANDARD,1,,2026-12-01 08:22:45
+tck-9c091fe3,GEN-108,RAHUM,9999999999,General Medicine,Dr. Sunita Rao,Room 103,40.0,STANDARD,1,,2026-12-01 11:08:00
+tck-11e1781a,RX-101,Raju Kashyap,9876543210,Express Pharmacy,Dr. Gaurav Mittal,Room RX-3,25.0,EMERGENCY,12,,2026-12-01 12:27:21
+tck-716ec3a6,CARD-101,Raju Kashyap,9876543210,Cardiology,Dr. Priya Patel,Room 204,65.0,EMERGENCY,12,,2026-12-01 12:35:51
+tck-09f1f053,EMG-901,QRUUAAA,57638756,Emergency Triage,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-01 13:26:44
+tck-93cbb09e,CARD-101,Raju Verma,9876543210,Cardiology,Dr. Priya Patel,Room 204,65.0,EMERGENCY,12,,2026-12-01 13:34:04
+tck-dfaa38d3,CARD-102,Raju Verma,9876543210,Cardiology,Dr. Ananya Roy,Room 201,70.0,EMERGENCY,12,,2026-12-01 13:36:43
+tck-6da7ce9d,GEN-109,QRUUAAA,57638756,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-01 13:38:07
+tck-913ffc30,GAST-101,AWERF,4123657177556,Gastroenterology,Duty Specialist,Desk A,60.0,STANDARD,1,Basic Health Check,2026-12-01 13:39:01
+tck-6a70d082,GEN-110,QRUUAAA,57638756,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-01 13:43:06
+tck-128ebd61,GYN-101,FHKAS,4555268258,Gynecology,Duty Specialist,Desk A,100.0,STANDARD,1,Basic Health Check; Fever Panel,2026-12-01 13:48:31
+tck-8121a1f2,GEN-103,Aarav Sharma,9876543210,General Medicine,Dr. Amit Sharma,Room 101,35.0,EMERGENCY,12,,2026-12-01 21:39:24
+tck-2a409d76,GEN-101,Raju Verma,9876543210,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-02 03:16:10
+tck-2efc91d4,GEN-102,QRUUAAA,57638756,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-02 03:16:18
+tck-eaf5e953,GEN-103,Raju Verma,9876543210,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-02 03:20:46
+tck-1acea252,GEN-104,QRUUAAA,57638756,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-02 03:20:51
+tck-3c2849b9,GEN-103,Aarav Sharma,9876543210,General Medicine,Dr. Amit Sharma,Room 101,35.0,EMERGENCY,12,,2026-12-02 03:43:06
+tck-1c7d6316,GAST-101,E,9999999999,Gastroenterology,Dr. Hemant Bhardwaj,Room 404,65.0,STANDARD,1,,2026-12-02 03:51:54
+tck-18345d65,GEN-103,Aarav Sharma,9876543210,General Medicine,Dr. Amit Sharma,Room 101,35.0,EMERGENCY,12,,2026-12-02 03:55:54
+tck-82ab3d48,GAST-102,Raju Verma,9876543210,Gastroenterology,Dr. Shruti Banerjee,Room 405,60.0,EMERGENCY,12,,2026-12-02 03:57:48
+tck-af98df33,GEN-103,Aarav Sharma,9876543210,General Medicine,Dr. Amit Sharma,Room 101,35.0,STANDARD,1,,2026-12-02 04:07:12
+tck-7838785c,GAST-103,Raju Verma,9876543210,Gastroenterology,Dr. Hemant Bhardwaj,Room 404,65.0,STANDARD,1,,2026-12-02 04:07:41
+tck-993f9054,GEN-103,Aarav Sharma,9876543210,General Medicine,Dr. Amit Sharma,Room 101,35.0,STANDARD,1,,2026-12-02 04:08:59
+tck-ff5eaa87,GEN-105,AMAN KAND,1476805988,General Medicine,Dr. Amit Sharma,Room 101,35.0,STANDARD,1,,2026-12-02 04:12:25
+tck-a1dd82dc,GEN-103,Aarav Sharma,9876543210,General Medicine,Dr. Amit Sharma,Room 101,35.0,STANDARD,1,,2026-12-02 04:12:42
+tck-05b2bd87,GEN-103,Aarav Sharma,9876543210,General Medicine,Dr. Amit Sharma,Room 101,35.0,STANDARD,1,,2026-12-02 04:50:25
+tck-fa644781,GEN-106,WQAR RADER,6324485571,General Medicine,Dr. Amit Sharma,Room 101,135.0,STANDARD,1,Cardiac Screening; Fever Panel,2026-12-02 05:05:55
+tck-efdbb74f,GEN-107,Raju Verma,9876543210,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-02 05:16:12
+tck-73b23af0,GEN-108,Qruu Verma,9876543210,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-02 05:16:17
+tck-5dbab107,GEN-109,Raju Verma,9876543210,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-02 05:24:23
+tck-1cfa8d8d,GEN-111,Qruu Verma,9876543210,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-02 05:24:48
+tck-3717332a,GEN-112,Raju Verma,9876543210,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-02 05:30:52
+tck-46a6498a,GEN-113,Qruu Verma,9876543210,General Medicine,Duty Specialist,Desk A,35.0,STANDARD,1,,2026-12-02 05:31:10
+tck-de36d1db,GEN-103,Aarav Sharma,9876543210,General Medicine,Dr. Amit Sharma,Room 101,35.0,STANDARD,1,,2026-12-02 07:18:14
+tck-b32d7373,RX-101,Asha Sharma,9811223344,Express Pharmacy,Dr. Gaurav Mittal,Room RX-3,25.0,STANDARD,1,,2026-12-02 09:13:57

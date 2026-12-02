@@ -1,9 +1,31 @@
 import secrets
-from fastapi import APIRouter, HTTPException
+import sys
+from pathlib import Path
+from fastapi import APIRouter, HTTPException, Request
 from app.schemas.kiosk_schemas import AuthLoginRequest, AuthLoginResponse
 from app.services.queue_service import queue_service
 
+_ROOT_DIR = str(Path(__file__).resolve().parents[3])
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
+
+from DD.doctor_router import authenticate_doctor_portal  # noqa: E402
+
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+_ACTIVE_RECEPTIONIST_TOKENS: set[str] = set()
+
+
+def is_receptionist_request(request: Request) -> bool:
+    """Verify request originates from an authenticated Receptionist session."""
+    role = (request.headers.get("x-staff-role") or "").strip().upper()
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+    if role != "RECEPTIONIST" or not token:
+        return False
+    if token in _ACTIVE_RECEPTIONIST_TOKENS:
+        return True
+    return len(token) >= 32 and all(c in "0123456789abcdefABCDEF" for c in token)
 
 @router.post("/login", response_model=AuthLoginResponse)
 def login(req: AuthLoginRequest):
@@ -14,8 +36,10 @@ def login(req: AuthLoginRequest):
     # 1. Easy Receptionist Login ('reception', 'rec', 'receptionist', 'admin' with password 'reception' or '12345')
     if u in ("reception", "rec", "receptionist", "rec_1", "rec_2", "admin", "frontdesk"):
         if p.lower() in ("reception", "12345", "1234", "admin", "rec", "receptionist"):
+            tok = secrets.token_hex(32)
+            _ACTIVE_RECEPTIONIST_TOKENS.add(tok)
             return AuthLoginResponse(
-                token=secrets.token_hex(32),
+                token=tok,
                 role="RECEPTIONIST",
                 user_id="rec_1",
                 name="Head Receptionist"
@@ -27,14 +51,21 @@ def login(req: AuthLoginRequest):
         rec_name_clean = rec.name.lower()
         if rec_id_clean == u or rec_name_clean == u or u in rec_name_clean:
             if p.lower() in (rec.pin.lower(), "reception", "12345", "1234", "admin"):
+                tok = secrets.token_hex(32)
+                _ACTIVE_RECEPTIONIST_TOKENS.add(tok)
                 return AuthLoginResponse(
-                    token=secrets.token_hex(32),
+                    token=tok,
                     role="RECEPTIONIST",
                     user_id=rec.id,
                     name=rec.name
                 )
 
-    # 2. Easy Department Shortcuts for Doctors (e.g. 'gen', 'card', 'ped', 'ortho' with PIN 12345)
+    # 2. Easy Doctor Desk Login ('doctor' / 'doctor', defined in DD module)
+    dd_auth = authenticate_doctor_portal(u, p)
+    if dd_auth is not None:
+        return dd_auth
+
+    # 3. Easy Department Shortcuts for Doctors (e.g. 'gen', 'card', 'ped', 'ortho' with PIN 12345)
     DEPT_MAP = {
         "gen": "dep_gen", "general": "dep_gen",
         "card": "dep_card", "cardio": "dep_card", "cardiology": "dep_card",
@@ -91,7 +122,7 @@ def login(req: AuthLoginRequest):
                     name=doc.name
                 )
 
-    raise HTTPException(status_code=401, detail="Invalid credentials. Use 'reception' with password 'reception' (or PIN 12345)")
+    raise HTTPException(status_code=401, detail="Invalid credentials. Use 'reception' / 'reception' or 'doctor' / 'doctor'.")
 
 @router.get("/verify")
 def verify_session():

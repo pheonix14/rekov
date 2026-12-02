@@ -330,25 +330,41 @@ def pick_stt_engine() -> object:
 #  VOICE LOOP
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _collect_field_voice(prompt: str, stt, fallback: str = "") -> str:
+def _collect_field_voice(prompt: str, stt, fallback: str = "", digits_exact: int | None = None) -> str:
     """Speak prompt, listen for response. Falls back to manual keyboard."""
+    from ritmo.ticketflow import is_valid_10_digit_phone
     speak(prompt)
     print(dim(f"  [Listening for: {prompt[:40]}...]"))
     for attempt in range(3):
         try:
             text = stt.listen(timeout=8)
             print(f"  You  ->  {white(text)}")
+            if digits_exact == 10:
+                clean = (text or "").replace(" ", "").replace("-", "").strip()
+                if is_valid_10_digit_phone(clean):
+                    return clean
+                if attempt < 2:
+                    speak("Please say an exact 10-digit phone number.")
+                continue
             return text
         except Exception:
             if attempt < 2:
                 speak("Sorry, I didn't catch that. Please repeat.")
-            else:
-                speak("I'll skip that. You can type it instead.")
-                try:
-                    text = input(cyan("  (type here) : ")).strip()
-                    return text or fallback
-                except Exception:
-                    return fallback
+    speak("You can type the phone number instead." if digits_exact == 10 else "I'll skip that. You can type it instead.")
+    while True:
+        try:
+            text = input(cyan("  (type here) : ")).strip()
+            if not text:
+                return fallback
+            if digits_exact == 10:
+                clean = text.replace(" ", "").replace("-", "").strip()
+                if is_valid_10_digit_phone(clean):
+                    return clean
+                print(red("  Please enter an exact 10-digit phone number (digits only)."))
+                continue
+            return text
+        except Exception:
+            return fallback
     return fallback
 
 
@@ -501,9 +517,10 @@ def run_voice_loop(ai_reply_fn, stt_engine=None):
                 pname = (action_data or {}).get("patient_name", "")
                 if not pname or "<" in pname:
                     pname = _collect_field_voice("What is the patient's full name?", stt_engine, "Guest Patient")
+                from ritmo.ticketflow import is_valid_10_digit_phone
                 phone = (action_data or {}).get("phone", "")
-                if not phone:
-                    phone = _collect_field_voice("Please say the phone number.", stt_engine, "0000000000")
+                if not is_valid_10_digit_phone(str(phone)):
+                    phone = _collect_field_voice("Please say the 10-digit phone number.", stt_engine, "0000000000", digits_exact=10)
                 age = (action_data or {}).get("age", "")
                 if not age:
                     age = _collect_field_voice("What is the patient's age?", stt_engine, "35")

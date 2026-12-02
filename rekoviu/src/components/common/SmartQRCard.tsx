@@ -2,8 +2,8 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import { getApiBase } from '@/services/api';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4040/api/v1';
 const SESSION_DURATION = 30; // seconds
 
 interface SessionData {
@@ -26,7 +26,7 @@ export function SmartQRCard() {
     setLoading(true);
     setSubmitted(false);
     try {
-      const res = await fetch(`${API_URL}/sessions/create`, { method: 'POST' });
+      const res = await fetch(`${getApiBase()}/sessions/create`, { method: 'POST' });
       const data = await res.json();
       setSession(data);
       setTimeLeft(SESSION_DURATION);
@@ -67,7 +67,7 @@ export function SmartQRCard() {
     if (!session || submitted) return;
     const poll = setInterval(async () => {
       try {
-        const res = await fetch(`${API_URL}/sessions/${session.session_id}`);
+        const res = await fetch(`${getApiBase()}/sessions/${session.session_id}`);
         const data = await res.json();
         if (data.status === 'SUBMITTED') {
           setSession(prev => ({ ...prev!, ...data }));

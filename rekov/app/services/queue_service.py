@@ -1,5 +1,7 @@
 from typing import Any, List, Optional, Dict
 from datetime import datetime, timedelta
+from difflib import SequenceMatcher
+import re
 import uuid
 import json
 import sys
@@ -12,9 +14,11 @@ if _ROOT_DIR not in sys.path:
 
 from app.schemas.kiosk_schemas import (
     Department, Doctor, Receptionist, HealthComboPackage, VitalsInput,
-    PatientRegistration, QueueTicket, TicketCreateRequest, QueueBoardResponse, RSSMeta
+    PatientRegistration, QueueTicket, TicketCreateRequest, QueueBoardResponse, RSSMeta,
+    validate_patient_identity,
 )
 from app.core.database import SessionLocal, TicketModel
+from app.services.ai_voice.llm_brain import clean_doctor_name
 from rss import rss_model, rss_scheduler
 
 import csv
@@ -198,7 +202,35 @@ class QueueService:
         if m.status == "NOW_CALLING" and m.next_call_at:
             next_call_in = max(0, int((m.next_call_at - datetime.utcnow()).total_seconds()))
 
-        return QueueTicket(
+        p_age = getattr(m, "patient_age", None)
+        p_gender = getattr(m, "patient_gender", None)
+        p_session = getattr(m, "session_id", None)
+        raw_docs = getattr(m, "attached_docs", None)
+        try:
+            docs_list = json.loads(raw_docs) if raw_docs else []
+            if not isinstance(docs_list, list):
+                docs_list = []
+        except Exception:
+            docs_list = []
+
+        if p_age is None or not p_gender or not p_session or not docs_list:
+            try:
+                rec_fp = os.path.abspath(os.path.join(os.path.dirname(DATA_DIR), "receptionist", "tickets", f"{m.ticket_id}.json"))
+                if os.path.isfile(rec_fp):
+                    with open(rec_fp, "r", encoding="utf-8") as rf:
+                        arch = json.load(rf)
+                    if p_age is None and arch.get("patient_age") is not None:
+                        p_age = arch.get("patient_age")
+                    if not p_gender and arch.get("patient_gender"):
+                        p_gender = arch.get("patient_gender")
+                    if not p_session and arch.get("session_id"):
+                        p_session = arch.get("session_id")
+                    if not docs_list and isinstance(arch.get("attached_docs"), list):
+                        docs_list = arch.get("attached_docs")
+            except Exception:
+                pass
+
+        ticket = QueueTicket(
             ticket_id=m.ticket_id,
             token_number=m.token_number,
             department_id=m.department_id or "dep_gen",
@@ -208,6 +240,10 @@ class QueueService:
             room_number=m.room_number or "Desk A",
             patient_name=m.patient_name or "Patient",
             patient_phone=m.patient_phone,
+            patient_age=p_age,
+            patient_gender=p_gender,
+            session_id=p_session,
+            attached_docs=docs_list,
             status=m.status or "WAITING",
             priority_level=m.priority_level or "STANDARD",
             triage_score=int(m.triage_score or 1),
@@ -226,6 +262,20 @@ class QueueService:
             no_show_count=int(m.no_show_count or 0),
             promotion_note=m.promotion_note,
         )
+        try:
+            try:
+                from DD.receipt_upgrade_service import overlay_upgraded_on_ticket
+            except ImportError:
+                import sys
+                from pathlib import Path
+                _root = str(Path(__file__).resolve().parents[3])
+                if _root not in sys.path:
+                    sys.path.insert(0, _root)
+                from DD.receipt_upgrade_service import overlay_upgraded_on_ticket
+            ticket = overlay_upgraded_on_ticket(ticket)
+        except Exception:
+            pass
+        return ticket
 
     def calculate_triage(self, vitals: Optional[VitalsInput]) -> tuple[str, int]:
         if not vitals:
@@ -243,6 +293,9 @@ class QueueService:
         return ("STANDARD", score)
 
     def create_ticket(self, req: TicketCreateRequest) -> QueueTicket:
+        clean_full_name, clean_phone = validate_patient_identity(req.patient.full_name, req.patient.phone)
+        req.patient.full_name = clean_full_name
+        req.patient.phone = clean_phone
         with self._lock:
             dep = self.departments.get(req.department_id, self.departments["dep_gen"])
             code = dep.code
@@ -288,6 +341,10 @@ class QueueService:
                 room_number=room_num,
                 patient_name=req.patient.full_name,
                 patient_phone=req.patient.phone,
+                patient_age=req.patient.age,
+                patient_gender=req.patient.gender,
+                session_id=req.session_id,
+                attached_docs=json.dumps(req.attached_docs or []),
                 status="WAITING",
                 priority_level=priority_lvl,
                 triage_score=triage_sc,
@@ -338,10 +395,12 @@ class QueueService:
             except Exception:
                 pass
 
-            print(f"[TICKET]  CREATED   {token_num:12s} | {req.patient.full_name} | {dep.name} | Dr. {doc_name} | {priority_lvl} (score={triage_sc}) | fee={total_fee}")
+            print(f"[TICKET]  CREATED   {token_num:12s} | {req.patient.full_name} | {dep.name} | {clean_doctor_name(doc_name)} | {priority_lvl} (score={triage_sc}) | fee={total_fee}")
 
             # Fire and forget PDF Generation + Supabase Upload + Local QR Management
-            def _process_receipts(tck: QueueTicket):
+            skip_auto_wa = bool(getattr(req, "skip_auto_whatsapp", False))
+
+            def _process_receipts(tck: QueueTicket, skip_wa: bool = skip_auto_wa):
                 try:
                     print(f"[RECEIPT]  GENERATING  {tck.token_number} for {tck.patient_name}")
                     user_path, our_path = generate_receipts(tck)
@@ -356,8 +415,8 @@ class QueueService:
                     os.makedirs(qr_dir, exist_ok=True)
                     qr_path = os.path.join(qr_dir, f"{tck.ticket_id}_qr.png")
                     
-                    # The user specifically requested that scanning the QR downloads/opens the PDF from Supabase directly
-                    target_qr_content = tck.receipt_pdf_url if tck.receipt_pdf_url else f"http://localhost:3000/receipt?id={tck.ticket_id}"
+                    # The user specifically requested that scanning the QR downloads/opens the PDF directly
+                    target_qr_content = pub_url or tck.receipt_pdf_url or f"http://localhost:3000/receipt/?id={tck.ticket_id}"
                     
                     try:
                         import qrcode
@@ -388,10 +447,11 @@ class QueueService:
                 except Exception as e:
                     print(f"[RECEIPT]  FAILED      {tck.token_number} - {e}")
                 finally:
-                    try:
-                        send_ticket_confirmation_dm(tck)
-                    except Exception as wa_err:
-                        print(f"[WAHA]     WARN        {tck.token_number} - {wa_err}")
+                    if not skip_wa:
+                        try:
+                            send_ticket_confirmation_dm(tck)
+                        except Exception as wa_err:
+                            print(f"[WAHA]     WARN        {tck.token_number} - {wa_err}")
 
             threading.Thread(target=_process_receipts, args=(t,), daemon=True).start()
 
@@ -500,7 +560,8 @@ class QueueService:
             db.commit()
             db.refresh(top_ticket)
             result_ticket = self._model_to_schema(top_ticket)
-            send_now_calling_dm_async(result_ticket)
+            from app.services.turn_notification_service import notify_patient_turn_async
+            notify_patient_turn_async(result_ticket, event_type="now_calling")
             rss_scheduler.notify_change("call_next", evaluate=True)
             return result_ticket
         finally:
@@ -513,6 +574,10 @@ class QueueService:
             t = db.query(TicketModel).filter(TicketModel.ticket_id.ilike(q)).first()
             if not t:
                 t = db.query(TicketModel).filter(TicketModel.token_number.ilike(q)).first()
+            if not t and q:
+                q_reg = q[4:].strip() if q.upper().startswith("REG#") else q
+                if q_reg:
+                    t = db.query(TicketModel).filter(TicketModel.promotion_note.ilike(f"%REG#{q_reg}%")).order_by(TicketModel.id.desc()).first()
             if not t:
                 # Search by phone number (strip spaces or special chars)
                 clean_phone = "".join(filter(str.isdigit, q))
@@ -529,9 +594,12 @@ class QueueService:
         if not t:
             return {"status": "error", "message": "Ticket not found"}
         phone = t.patient_phone or "Registered Number"
-        msg = f"Your turn is upcoming in 5 minutes! Token {t.token_number}, Patient {t.patient_name}, Room {t.room_number}, Dr. {t.doctor_name}."
-        wa_res = send_upcoming_turn_dm(t)
-        wa_status = "sent" if wa_res.get("ok") else ("skipped" if wa_res.get("skipped") else "failed")
+        msg = f"Your turn is upcoming in 5 minutes! Token {t.token_number}, Patient {t.patient_name}, Room {t.room_number}, {clean_doctor_name(t.doctor_name)}."
+        from app.services.turn_notification_service import notify_patient_turn
+        notify_res = notify_patient_turn(t, event_type="upcoming")
+        wa_res = notify_res.get("whatsapp") or {}
+        tg_res = notify_res.get("telegram") or {}
+        wa_status = "sent" if (wa_res.get("ok") or tg_res.get("ok")) else ("skipped" if wa_res.get("skipped") else "failed")
         return {
             "status": wa_status,
             "phone": phone,
@@ -539,6 +607,7 @@ class QueueService:
             "token_number": t.token_number,
             "message": msg,
             "whatsapp_sent": bool(wa_res.get("ok")),
+            "telegram_sent": bool(tg_res.get("ok")),
             "whatsapp_detail": wa_res.get("error") or wa_res.get("reason") or "Sent via WAHA",
         }
 
@@ -570,13 +639,197 @@ class QueueService:
                 db.add(t)
                 db.commit()
                 db.refresh(t)
+                schema = self._model_to_schema(t)
+                if new_status == "NOW_CALLING":
+                    from app.services.turn_notification_service import notify_patient_turn_async
+                    notify_patient_turn_async(schema, event_type="now_calling")
                 rss_scheduler.notify_change(
                     f"status_{new_status}",
                     evaluate=(new_status in ("COMPLETED", "SKIPPED", "CANCELLED", "WAITING")),
                 )
-                return self._model_to_schema(t)
+                return schema
             return None
         finally:
             db.close()
+
+    def match_scanned_catalog(
+        self,
+        raw_text: str = "",
+        scanned_doctor: str = "",
+        scanned_department_id: str = "",
+        scanned_department_text: str = "",
+        symptoms: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Match scanned doctor name and/or department against live hospital database records."""
+        combined = " ".join(
+            part for part in [scanned_department_text, " ".join(symptoms or []), raw_text] if part
+        )
+        lower_combined = re.sub(r"\s+", " ", combined.lower()).strip()
+
+        # 1. Match Department against DB records and clinical specialty keywords (specific before dep_gen)
+        specialty_rules = [
+            ("dep_card", [r"\bcardiolog(?:y|ist)\b", r"\bcardiac\b", r"\becg\b", r"\becho\b", r"\bheart\b"]),
+            ("dep_ortho", [r"\borthop(?:a)?edic(?:s|ian)?\b", r"\bortho\b", r"\bspine\b", r"\bfracture\b", r"\bjoint\b"]),
+            ("dep_neuro", [r"\bneurolog(?:y|ist)\b", r"\bneuro\b", r"\bstroke\b", r"\bepilepsy\b", r"\bmigraine\b"]),
+            ("dep_ophta", [r"\bophthalmolog(?:y|ist)\b", r"\boptometr(?:y|ist)\b", r"\bcataract\b", r"\bretina\b", r"\bglaucoma\b"]),
+            ("dep_ent", [r"\bent\b", r"\botolaryngolog(?:y|ist)\b", r"\bear[\s,&-]+nose[\s,&-]+throat\b", r"\bsinus\b"]),
+            ("dep_derm", [r"\bdermatolog(?:y|ist)\b", r"\bderma\b", r"\bskin\b", r"\beczema\b"]),
+            ("dep_gyn", [r"\bgyn(?:a)?ecolog(?:y|ist)\b", r"\bobstetric(?:s|ian)?\b", r"\bob[\s/-]?gyn\b", r"\bmaternity\b", r"\bantenatal\b"]),
+            ("dep_gastro", [r"\bgastroenterolog(?:y|ist)\b", r"\bgastro\b", r"\bhepatolog(?:y|ist)\b", r"\bendoscop(?:y|ist)\b", r"\bliver\b"]),
+            ("dep_onc", [r"\boncolog(?:y|ist)\b", r"\bchemotherapy\b", r"\btumor\b", r"\bcancer\b"]),
+            ("dep_pulm", [r"\bpulmonolog(?:y|ist)\b", r"\brespiratory\b", r"\basthma\b", r"\bchest\s*(?:clinic|specialist|medicine)\b"]),
+            ("dep_psych", [r"\bpsychiatr(?:y|ist)\b", r"\bpsycholog(?:y|ist)\b", r"\bmental\s+(?:health|wellness)\b"]),
+            ("dep_uro", [r"\burolog(?:y|ist)\b", r"\bnephrolog(?:y|ist)\b", r"\bkidney\s+stone\b"]),
+            ("dep_ped", [r"\bp(?:a)?ediatric(?:s|ian)?\b", r"\bneonatolog(?:y|ist)\b", r"\bchild\s+(?:specialist|clinic|care)\b"]),
+            ("dep_emg", [r"\bemergency\b", r"\bcasualty\b", r"\btrauma\b"]),
+            ("dep_pharm", [r"\bexpress\s+pharmacy\b", r"\bclinical\s+pharmacist\b"]),
+            ("dep_gen", [r"\bgeneral\s+medicine\b", r"\bgeneral\s+physician\b", r"\bfamily\s+(?:medicine|physician)\b", r"\binternal\s+medicine\b"]),
+        ]
+
+        matched_dep_id: Optional[str] = None
+        if scanned_department_id and scanned_department_id in self.departments:
+            matched_dep_id = scanned_department_id
+
+        # Specific DB department name/code/specialty pattern wins over generic scanned_department_id
+        for dep_id, dep_obj in self.departments.items():
+            dep_name_low = dep_obj.name.lower()
+            if dep_name_low and re.search(rf"\b{re.escape(dep_name_low)}\b", lower_combined):
+                if not matched_dep_id or matched_dep_id == "dep_gen":
+                    matched_dep_id = dep_id
+                    break
+            if scanned_department_text and dep_obj.code:
+                if re.search(rf"\b{re.escape(dep_obj.code.lower())}\b", scanned_department_text.lower()):
+                    matched_dep_id = dep_id
+                    break
+
+        if not matched_dep_id or matched_dep_id == "dep_gen":
+            for dep_id, patterns in specialty_rules:
+                if dep_id not in self.departments:
+                    continue
+                if any(re.search(pat, lower_combined) for pat in patterns):
+                    matched_dep_id = dep_id
+                    break
+
+        # 2. Match Doctor against DB records
+        def _clean_doc_tokens(s: str) -> List[str]:
+            stripped = re.sub(
+                r"\b(?:M\.?B\.?B\.?S\.?|M\.?D\.?|M\.?S\.?|D\.?M\.?|M\.?Ch\.?|D\.?N\.?B\.?|F\.?R\.?C\.?S\.?|B\.?D\.?S\.?|M\.?D\.?S\.?|B\.?A\.?M\.?S\.?|B\.?H\.?M\.?S\.?|D\.?O\.?)\b",
+                " ",
+                s or "",
+                flags=re.IGNORECASE,
+            )
+            cleaned = re.sub(r"[^a-z\s]", " ", stripped.lower())
+            skip = {
+                "dr", "doctor", "prof", "mr", "mrs", "ms", "consultant",
+                "senior", "chief", "director", "surgeon", "specialist", "physician",
+            }
+            return [t for t in cleaned.split() if t and t not in skip]
+
+        surname_counts: Dict[str, int] = {}
+        doc_entries: List[tuple[Doctor, List[str]]] = []
+        for doc in self.doctors.values():
+            dtoks = _clean_doc_tokens(doc.name)
+            if len(dtoks) >= 2:
+                surname_counts[dtoks[-1]] = surname_counts.get(dtoks[-1], 0) + 1
+                doc_entries.append((doc, dtoks))
+
+        candidates: List[tuple[str, bool]] = []
+        if scanned_doctor:
+            candidates.append((scanned_doctor, True))
+        for ln in (raw_text or "").splitlines()[:18]:
+            ln_s = ln.strip()
+            if ln_s:
+                candidates.append((ln_s, bool(re.search(r"\b(?:dr|doctor)\.?\b", ln_s, re.IGNORECASE))))
+
+        best_doc: Optional[Doctor] = None
+        best_score = 0.0
+        tied = False
+
+        # Direct full-name scan: scanned_doctor first, then header lines (skipping explicit Patient lines)
+        non_patient_lines = [
+            ln.strip()
+            for ln in (raw_text or "").splitlines()[:20]
+            if ln.strip() and not re.search(r"^\s*(?:patient|pt\.?|name\s*:|s/o|d/o|w/o|c/o)\b", ln, re.IGNORECASE)
+        ]
+        prioritized_blobs = []
+        if scanned_doctor:
+            prioritized_blobs.append((scanned_doctor.lower(), 0.25))
+        if non_patient_lines:
+            prioritized_blobs.append((re.sub(r"\s+", " ", " ".join(non_patient_lines).lower()), 0.0))
+
+        for blob, blob_bonus in prioritized_blobs:
+            for doc, dtoks in doc_entries:
+                first, last = dtoks[0], dtoks[-1]
+                pat = rf"\b{re.escape(first)}\s+(?:[a-z]\.?\s+)?{re.escape(last)}\b"
+                if re.search(pat, blob):
+                    score = 1.0 + blob_bonus + (0.05 if doc.department_id == matched_dep_id else 0.0)
+                    if score > best_score:
+                        best_score = score
+                        best_doc = doc
+                        tied = False
+            if best_doc and blob_bonus > 0:
+                break
+
+        if not best_doc:
+            scored_matches: List[tuple[float, Doctor]] = []
+            for cand_raw, has_dr_prefix in candidates:
+                ctoks = _clean_doc_tokens(cand_raw)
+                if not ctoks:
+                    continue
+                for doc, dtoks in doc_entries:
+                    first, last = dtoks[0], dtoks[-1]
+                    target_full = f"{first} {last}"
+                    doc_score = 0.0
+                    # Adjacent pair fuzzy/initial match
+                    for i in range(len(ctoks) - 1):
+                        t1, t2 = ctoks[i], ctoks[i + 1]
+                        if len(t1) == 1 and t1 == first[0] and t2 == last:
+                            if surname_counts.get(last, 0) == 1 or doc.department_id == matched_dep_id:
+                                doc_score = max(doc_score, 0.90 + (0.04 if doc.department_id == matched_dep_id else 0.0))
+                        else:
+                            pair = f"{t1} {t2}"
+                            ratio = SequenceMatcher(None, pair, target_full).ratio()
+                            last_sim = SequenceMatcher(None, t2, last).ratio()
+                            first_sim = SequenceMatcher(None, t1, first).ratio()
+                            if ratio >= 0.84 and (last_sim >= 0.72 or first_sim >= 0.75):
+                                doc_score = max(doc_score, ratio + (0.04 if doc.department_id == matched_dep_id else 0.0))
+                    # Single unique surname right after "Dr."
+                    if has_dr_prefix and doc_score == 0.0 and last in ctoks:
+                        if surname_counts.get(last, 0) == 1:
+                            doc_score = 0.83 + (0.05 if doc.department_id == matched_dep_id else 0.0)
+                        elif matched_dep_id and doc.department_id == matched_dep_id:
+                            doc_score = 0.88
+                    if doc_score >= 0.82:
+                        scored_matches.append((doc_score, doc))
+
+            if scored_matches:
+                scored_matches.sort(key=lambda item: item[0], reverse=True)
+                top_score, top_doc = scored_matches[0]
+                if len(scored_matches) > 1 and scored_matches[1][1].id != top_doc.id and abs(scored_matches[1][0] - top_score) < 0.02:
+                    tied = True
+                if not tied:
+                    best_doc = top_doc
+                    best_score = top_score
+
+        matched_dep_db = False
+        if best_doc:
+            # Keep department aligned with matched hospital doctor so Kiosk Step 3 & Step 4 stay consistent
+            matched_dep_id = best_doc.department_id
+            matched_dep_db = matched_dep_id in self.departments
+        elif matched_dep_id:
+            matched_dep_db = matched_dep_id in self.departments
+
+        dep_obj = self.departments.get(matched_dep_id) if matched_dep_id else None
+        return {
+            "doctor_id": best_doc.id if best_doc else None,
+            "doctor_name": best_doc.name if best_doc else None,
+            "doctor_specialty": best_doc.specialty if best_doc else None,
+            "doctor_room": best_doc.room_number if best_doc else None,
+            "matched_doctor_db": bool(best_doc),
+            "doctor_match_score": round(best_score, 3) if best_doc else 0.0,
+            "department_id": dep_obj.id if dep_obj else None,
+            "department_name": dep_obj.name if dep_obj else None,
+            "matched_department_db": matched_dep_db,
+        }
 
 queue_service = QueueService()

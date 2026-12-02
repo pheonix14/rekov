@@ -10,7 +10,6 @@ import {
   getQueueStreamUrl,
   markPatientArrived,
   recallPatientNow,
-  seedDemoQueue1234,
   skipAndPromoteTicket,
   api,
 } from '@/services/api';
@@ -37,13 +36,6 @@ export default function QueueBoardPage() {
   const [carouselIndex, setCarouselIndex] = useState(0);
 
   const prevCallKey = useRef<string | null>(null);
-  const simAbortRef = useRef<boolean>(false);
-
-  useEffect(() => {
-    return () => {
-      simAbortRef.current = true;
-    };
-  }, []);
 
   const refreshBoard = useCallback(async () => {
     try {
@@ -114,7 +106,11 @@ export default function QueueBoardPage() {
       prevCallKey.current = callKey;
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         const maxCalls = now.max_calls || 5;
-        const text = `Call ${attempts} of ${maxCalls}. Attention please. Patient ${now.patient_name}, token number ${now.token_number}, please proceed to ${now.room_number} for Doctor ${now.doctor_name}.`;
+        const spokenPatient = now.patient_name?.trim() || `Token ${now.token_number}`;
+        const doctorLabel = /^dr\.?\s/i.test(now.doctor_name || '')
+          ? now.doctor_name
+          : `Doctor ${now.doctor_name}`;
+        const text = `Call ${attempts} of ${maxCalls}. Attention please. ${spokenPatient}, please proceed to ${now.room_number} for ${doctorLabel}.`;
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.lang = 'en-IN';
         utterance.rate = 0.92;
@@ -151,43 +147,6 @@ export default function QueueBoardPage() {
     await skipAndPromoteTicket(ticketId);
     await refreshBoard();
     setBusyAction(null);
-  };
-
-  const handleSeedDemo1234 = async () => {
-    setBusyAction('demo');
-    await seedDemoQueue1234(true);
-    await refreshBoard();
-    setBusyAction(null);
-  };
-
-  const handleSimulate5Calls = async () => {
-    setBusyAction('simulate');
-    simAbortRef.current = false;
-    try {
-      let currentNow = boardData?.now_calling;
-      let waitingCount = boardData?.waiting_queue?.length || 0;
-      if (!currentNow || waitingCount === 0) {
-        const seeded = await seedDemoQueue1234(true);
-        currentNow = seeded?.board?.now_calling;
-        await refreshBoard();
-      }
-      if (!currentNow) return;
-
-      const targetId = currentNow.ticket_id;
-      const startAttempts = currentNow.call_attempts || 1;
-      const totalCalls = currentNow.max_calls || 5;
-      // Step calls up to 5/5, then one final recall triggers #1 <-> #2 swap (1 2 3 4 -> 2 1 3 4)
-      const stepsRemaining = Math.max(1, totalCalls - startAttempts + 1);
-      for (let i = 0; i < stepsRemaining; i++) {
-        if (simAbortRef.current) break;
-        await new Promise((r) => setTimeout(r, 950));
-        if (simAbortRef.current) break;
-        await recallPatientNow(targetId);
-        await refreshBoard();
-      }
-    } finally {
-      setBusyAction(null);
-    }
   };
 
   const handleSearch = async (e: React.FormEvent) => {
@@ -307,34 +266,6 @@ export default function QueueBoardPage() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              onClick={handleSeedDemo1234}
-              disabled={busyAction !== null}
-              style={{
-                padding: '6px 12px', borderRadius: 4,
-                border: '1px solid rgba(56, 151, 255, 0.45)',
-                background: 'rgba(56, 151, 255, 0.14)', color: '#3897ff',
-                fontFamily: "'Space Grotesk'", fontSize: 11, fontWeight: 800,
-                letterSpacing: '.06em', textTransform: 'uppercase', cursor: 'pointer',
-              }}
-            >
-              {busyAction === 'demo' ? 'LOADING 1-2-3-4...' : 'LOAD 1-2-3-4 DEMO'}
-            </button>
-            <button
-              type="button"
-              onClick={handleSimulate5Calls}
-              disabled={busyAction !== null}
-              style={{
-                padding: '6px 12px', borderRadius: 4,
-                border: '1px solid rgba(255, 159, 10, 0.5)',
-                background: 'rgba(255, 159, 10, 0.16)', color: '#ff9f0a',
-                fontFamily: "'Space Grotesk'", fontSize: 11, fontWeight: 800,
-                letterSpacing: '.06em', textTransform: 'uppercase', cursor: 'pointer',
-              }}
-            >
-              {busyAction === 'simulate' ? 'RUNNING 5 CALLS...' : 'LIVE 5-CALL SWAP DEMO'}
-            </button>
             <span style={{
               fontFamily: "'Space Grotesk'", fontSize: 11, fontWeight: 700,
               padding: '4px 10px', borderRadius: 4,
@@ -403,18 +334,20 @@ export default function QueueBoardPage() {
                     }}>
                       #{idx + 1}
                     </span>
-                    <span style={{ fontFamily: "'Bebas Neue'", fontSize: 17, color: '#fff', letterSpacing: '.04em' }}>
-                      {item.token_number}
-                    </span>
-                    <span style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: 'rgba(255,255,255,0.7)' }}>
-                      {isCalling
-                        ? `CALL ${item.call_attempts || 1}/${maxCalls}${wasPromoted ? ' · PROMOTED' : ''}`
-                        : steppedBack
-                        ? 'STEPPED BACK (5 CALLS)'
-                        : idx === 1 && now
-                        ? 'NEXT'
-                        : 'WAIT'}
-                    </span>
+                    <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.15 }}>
+                      <span style={{ fontFamily: "'Bebas Neue'", fontSize: 17, color: '#fff', letterSpacing: '.04em' }}>
+                        {item.patient_name || item.token_number}
+                      </span>
+                      <span style={{ fontFamily: "'Space Grotesk'", fontSize: 10, fontWeight: 700, color: 'rgba(255,255,255,0.7)', letterSpacing: '.05em' }}>
+                        {item.token_number} &bull; {isCalling
+                          ? `CALL ${item.call_attempts || 1}/${maxCalls}${wasPromoted ? ' · PROMOTED' : ''}`
+                          : steppedBack
+                          ? 'STEPPED BACK (5 CALLS)'
+                          : idx === 1 && now
+                          ? 'NEXT'
+                          : 'WAIT'}
+                      </span>
+                    </div>
                   </motion.div>
                 </React.Fragment>
               );
@@ -457,26 +390,40 @@ export default function QueueBoardPage() {
                 transition={{ duration: 0.35 }}
                 style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: 460 }}
               >
-                {/* Token Box */}
+                {/* Patient Name (Called Aloud First) */}
                 <div style={{
-                  padding: '8px 28px', background: 'rgba(217,22,54,0.16)',
-                  border: '2px solid #D91636', borderRadius: 10, marginBottom: 12,
+                  padding: '10px 28px', background: 'rgba(217,22,54,0.16)',
+                  border: '2px solid #D91636', borderRadius: 10, marginBottom: 10,
                 }}>
                   <h2 style={{
-                    fontFamily: "'Bebas Neue'", fontSize: 'clamp(46px, 5.5vw, 68px)',
-                    letterSpacing: '.06em', color: '#fff', lineHeight: 1, margin: 0,
+                    fontFamily: "'Bebas Neue'", fontSize: 'clamp(40px, 5vw, 62px)',
+                    letterSpacing: '.04em', color: '#fff', lineHeight: 1.05, margin: 0,
                   }}>
-                    {now.token_number}
+                    {now.patient_name || now.token_number}
                   </h2>
                 </div>
 
-                {/* Patient Name */}
-                <p style={{
-                  fontFamily: "'Space Grotesk'", fontSize: 'clamp(22px, 2.3vw, 30px)', fontWeight: 700,
-                  color: '#fff', marginBottom: 10,
+                {/* Token Code Below Name */}
+                <div style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 8,
+                  padding: '4px 14px', borderRadius: 6,
+                  background: 'rgba(255,255,255,0.06)',
+                  border: '1px solid rgba(255,255,255,0.18)',
+                  marginBottom: 12,
                 }}>
-                  {now.patient_name}
-                </p>
+                  <span style={{
+                    fontFamily: "'Space Grotesk'", fontSize: 11, fontWeight: 700,
+                    color: 'rgba(255,255,255,0.55)', letterSpacing: '.1em', textTransform: 'uppercase',
+                  }}>
+                    CODE
+                  </span>
+                  <span style={{
+                    fontFamily: "'Space Grotesk'", fontSize: 17, fontWeight: 800,
+                    color: '#fff', letterSpacing: '.08em',
+                  }}>
+                    {now.token_number}
+                  </span>
+                </div>
 
                 {/* Priority + Department */}
                 <div style={{ display: 'flex', gap: 10, marginBottom: 14, flexWrap: 'wrap', justifyContent: 'center' }}>
@@ -781,7 +728,7 @@ export default function QueueBoardPage() {
                                   fontFamily: "'Bebas Neue'", fontSize: 25, color: '#fff',
                                   letterSpacing: '.04em', lineHeight: 1.05, margin: 0,
                                 }}>
-                                  {ticket.token_number}
+                                  {ticket.patient_name || ticket.token_number}
                                 </p>
                                 <StatusBadge type={ticket.priority_level} />
                                 {isSteppedBack && (
@@ -810,7 +757,7 @@ export default function QueueBoardPage() {
                                 fontFamily: "'Space Grotesk'", fontSize: 13,
                                 color: 'var(--text-secondary)', margin: '2px 0 0',
                               }}>
-                                {ticket.patient_name} &bull; {ticket.department_name}
+                                CODE: <strong style={{ color: '#fff', letterSpacing: '.06em' }}>{ticket.token_number}</strong> &bull; {ticket.department_name}
                               </p>
                             </div>
                           </div>
@@ -856,12 +803,13 @@ export default function QueueBoardPage() {
                         <div key={t.ticket_id} style={{
                           padding: '4px 12px', background: 'rgba(52, 199, 89, 0.1)',
                           border: '1px solid rgba(52, 199, 89, 0.3)', borderRadius: 4,
+                          display: 'flex', flexDirection: 'column', lineHeight: 1.2,
                         }}>
                           <span style={{ fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, color: '#fff' }}>
-                            {t.token_number}
+                            {t.patient_name || t.token_number}
                           </span>
-                          <span style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: '#34c759', marginLeft: 6 }}>
-                            {t.patient_name}
+                          <span style={{ fontFamily: "'Space Grotesk'", fontSize: 10, color: '#34c759', fontWeight: 700 }}>
+                            {t.token_number}
                           </span>
                         </div>
                       ))}
@@ -882,12 +830,13 @@ export default function QueueBoardPage() {
                         <div key={t.ticket_id} style={{
                           padding: '4px 12px', background: 'rgba(255, 159, 10, 0.1)',
                           border: '1px solid rgba(255, 159, 10, 0.3)', borderRadius: 4,
+                          display: 'flex', flexDirection: 'column', lineHeight: 1.2,
                         }}>
                           <span style={{ fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, color: '#ff9f0a' }}>
-                            {t.token_number}
+                            {t.patient_name || t.token_number}
                           </span>
-                          <span style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: 'rgba(255,255,255,0.6)', marginLeft: 6 }}>
-                            {t.patient_name}
+                          <span style={{ fontFamily: "'Space Grotesk'", fontSize: 10, color: 'rgba(255,255,255,0.6)', fontWeight: 700 }}>
+                            {t.token_number}
                           </span>
                         </div>
                       ))}
@@ -921,13 +870,13 @@ export default function QueueBoardPage() {
                   <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'var(--text-secondary)', letterSpacing: '.15em' }}>
                     TICKET SEARCH MATCH
                   </span>
-                  <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 44, color: '#fff', marginBottom: 4 }}>{searchedTicket.token_number}</h3>
+                  <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 42, color: '#fff', marginBottom: 2 }}>{searchedTicket.patient_name || searchedTicket.token_number}</h3>
+                  <p style={{ fontFamily: "'Space Grotesk'", fontSize: 14, fontWeight: 700, color: 'rgba(255,255,255,.75)', marginBottom: 10, letterSpacing: '.08em' }}>
+                    CODE: {searchedTicket.token_number}
+                  </p>
                   <p style={{ fontFamily: "'Space Grotesk'", fontSize: 18, fontWeight: 700, color: '#D91636', marginBottom: 8 }}>
                     STATUS: {searchedTicket.status.replace('_', ' ')}
                     {searchedTicket.rss_rank && searchedTicket.rss_rank > 0 ? ` (RANK #${searchedTicket.rss_rank})` : ''}
-                  </p>
-                  <p style={{ fontFamily: "'Space Grotesk'", fontSize: 16, color: 'rgba(255,255,255,.8)', marginBottom: 4 }}>
-                    PATIENT: {searchedTicket.patient_name}
                   </p>
                   {searchedTicket.patient_phone && (
                     <p style={{ fontFamily: "'Space Grotesk'", fontSize: 14, color: 'var(--text-secondary)', marginBottom: 16 }}>

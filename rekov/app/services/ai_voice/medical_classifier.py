@@ -70,16 +70,19 @@ DEPT_RULES: Dict[str, List[Tuple[str, float]]] = {
         ("knee pain", 3.4), ("back pain", 3.2), ("spine", 3.2), ("sprain", 3.0),
         ("dislocation", 3.6), ("arthritis", 3.4), ("shoulder", 2.4), ("ankle", 2.6),
         ("wrist", 2.6), ("hip", 2.4), ("orthopedics", 3.6), ("ortho", 3.0),
-        ("haddi", 3.4), ("ghutna", 3.2), ("kamar", 3.0), ("peeth", 2.8), ("jodon", 3.2),
-        ("हड्डी", 3.4), ("घुटने", 3.2), ("कमर दर्द", 3.4), ("जोड़ों", 3.2), ("मोच", 3.2),
+        ("haddi", 3.4), ("ghutna", 3.2), ("kamar", 3.0), ("peeth", 2.8), ("jodon", 3.2), ("moch", 3.4),
+        ("हड्डी", 3.4), ("घुटने", 3.2), ("कमर दर्द", 3.4), ("जोड़ों", 3.2), ("मोच", 3.2), ("पैर में दर्द", 3.2),
     ],
     "dep_gastro": [
-        ("stomach pain", 3.5), ("abdominal pain", 3.5), ("acidity", 3.2), ("gastritis", 3.4),
-        ("ulcer", 3.4), ("diarrhea", 3.4), ("loose motion", 3.4), ("vomiting", 3.0),
-        ("constipation", 3.2), ("indigestion", 3.2), ("liver", 3.2), ("jaundice", 3.6),
-        ("hepatitis", 3.6), ("bloating", 2.8), ("nausea", 2.6), ("gas", 2.4),
-        ("pet dard", 3.5), ("kabz", 3.2), ("dast", 3.2), ("ulti", 2.8), ("pilia", 3.4),
-        ("पेट दर्द", 3.5), ("एसिडिटी", 3.2), ("कब्ज", 3.2), ("दस्त", 3.2), ("उल्टी", 2.8),
+        ("stomach pain", 3.6), ("stomach upset", 3.6), ("upset stomach", 3.6), ("abdominal pain", 3.5),
+        ("acidity", 3.2), ("gastritis", 3.4), ("ulcer", 3.4), ("diarrhea", 3.4), ("loose motion", 3.5),
+        ("vomiting", 3.0), ("constipation", 3.2), ("indigestion", 3.4), ("food poisoning", 3.8),
+        ("liver", 3.2), ("jaundice", 3.6), ("hepatitis", 3.6), ("bloating", 2.8), ("nausea", 2.6),
+        ("gas", 2.4), ("stomach", 3.0), ("tummy", 3.0), ("digestion", 3.0),
+        ("pet kharab", 4.0), ("pet dard", 3.8), ("pet", 2.8), ("kabz", 3.2), ("dast", 3.4),
+        ("ulti", 3.0), ("pilia", 3.4), ("badhazmi", 3.6), ("hazma", 3.2), ("pait", 3.0),
+        ("पेट खराब", 4.0), ("पेट दर्द", 3.8), ("पेट", 2.8), ("एसिडिटी", 3.2), ("कब्ज", 3.2),
+        ("दस्त", 3.4), ("उल्टी", 3.0), ("अपच", 3.4), ("बदहजमी", 3.6), ("गैस", 2.8),
     ],
     "dep_ophta": [
         ("eye pain", 3.8), ("blurry vision", 3.8), ("blurred vision", 3.8), ("cataract", 3.8),
@@ -92,7 +95,8 @@ DEPT_RULES: Dict[str, List[Tuple[str, float]]] = {
         ("sinus", 3.4), ("sinusitis", 3.6), ("tonsil", 3.6), ("tonsils", 3.6),
         ("sore throat", 3.2), ("throat pain", 3.2), ("blocked nose", 3.2), ("snoring", 2.8),
         ("ear", 2.6), ("nose", 2.4), ("throat", 2.6), ("ent", 3.4),
-        ("kaan", 3.2), ("naak", 2.6), ("gala", 3.0), ("कान", 3.4), ("नाक", 2.8), ("गला", 3.0),
+        ("kaan", 3.2), ("naak", 2.6), ("gala", 3.0), ("gala kharab", 3.8), ("khichkhich", 3.0),
+        ("कान", 3.4), ("नाक", 2.8), ("गला", 3.0), ("गला खराब", 3.8),
     ],
     "dep_derm": [
         ("skin rash", 3.8), ("rash", 3.2), ("rashes", 3.2), ("itching", 3.2),
@@ -173,22 +177,79 @@ GREET_WORDS = {
 }
 
 LANG_HI_WORDS = [
-    "mujhe", "mera", "mere", "hai", "hain", "ho", "chahiye", "dard", "bukhar",
-    "khoon", "pet", "seena", "naak", "kaan", "ghutna", "peeth", "khansi", "madad",
-    "takleef", "kamzori", "chakkar", "ulti", "kaise", "kya", "bataye", "batao",
+    "mujhe", "mera", "mere", "hai", "hain", "ho", "hogya", "gaya", "gya", "raha", "rahi", "rha",
+    "chahiye", "dard", "bukhar", "khoon", "pet", "pait", "sar", "sir", "gala", "seena", "naak",
+    "kaan", "ghutna", "peeth", "kamar", "khansi", "jukham", "madad", "takleef", "kamzori", "chakkar",
+    "ulti", "kharab", "aankh", "khujli", "moch", "dast", "nind", "peshab", "saans", "dawa",
+    "kaise", "kya", "bataye", "batao", "btao", "kuch", "bahut", "thoda", "zyada", "aaj", "subah",
+    "raat", "kal", "dikkat", "pareshani", "theek", "thik", "nhi", "nahi",
 ]
+
+# Common Roman-Hindi / Hinglish typos & phonetic spelling normalizations
+_HINGLISH_FIXES: List[Tuple[str, str]] = [
+    (r"\bspet\b|\bpeet\b|\bpait\b", "pet"),
+    (r"\bkharaab\b|\bkhrab\b|\bkharb\b|\bkhraab\b", "kharab"),
+    (r"\bhogya\b|\bhogaya\b|\bho\s+gya\b|\bhoraha\b|\bhorha\b|\bhora\b", "ho gaya"),
+    (r"\bbukhaar\b|\bbhukhar\b|\bbhukar\b|\bbukar\b", "bukhar"),
+    (r"\bkhaansi\b|\bkhanshi\b|\bkhasi\b", "khansi"),
+    (r"\bjukam\b|\bzukaam\b|\bzukam\b|\bjukhaam\b|\bnazla\b", "jukham"),
+    (r"\bchakar\b|\bchhakkar\b|\bchakkr\b", "chakkar"),
+    (r"\bultee\b|\boolti\b", "ulti"),
+    (r"\bseene\b|\bsine\b|\bsina\b|\bchhati\b|\bchati\b", "seena"),
+    (r"\bghutne\b|\bgutna\b", "ghutna"),
+    (r"\baankhon\b|\bankhon\b|\bankh\b|\baakh\b", "aankh"),
+    (r"\bkhujali\b|\bkujli\b", "khujli"),
+    (r"\bneend\b", "nind"),
+    (r"\bsaans\b|\bsans\b", "saans"),
+    (r"\bgale\b|\bgalaa\b", "gala"),
+    (r"\bsar\s+bhari\b|\bsir\s+bhari\b|\bmatha\s+dard\b", "sar dard"),
+    (r"\bpet\s+me\s+dard\b|\bpet\s+mein\s+dard\b|\bpet\s+m\s+dard\b", "pet dard"),
+    (r"\bpet\s+kharab\b|\bpet\s+bigad\b|\bhazma\s+kharab\b|\bbadhazmi\b", "pet kharab"),
+    (r"\bgala\s+kharab\b|\bgale\s+me\s+dard\b", "gala kharab"),
+    (r"\bloose\s+motion\b|\bpatli\s+tatti\b", "loose motion dast"),
+]
+
+_DEPT_CLINICAL_GLOSS: Dict[str, str] = {
+    "dep_emg": "emergency or critical trauma",
+    "dep_card": "chest or heart concern",
+    "dep_pulm": "breathing or lung issue",
+    "dep_neuro": "headache, migraine, or dizziness",
+    "dep_ortho": "bone, joint, back, or sprain pain",
+    "dep_gastro": "stomach upset, acidity, or digestive issue",
+    "dep_ophta": "eye or vision issue",
+    "dep_ent": "ear, nose, or throat issue",
+    "dep_derm": "skin rash, allergy, or itching",
+    "dep_gyn": "women health or maternity concern",
+    "dep_ped": "child or pediatric care",
+    "dep_uro": "urinary or kidney concern",
+    "dep_onc": "oncology or tumor screening",
+    "dep_psych": "sleep, stress, or mental wellness",
+    "dep_pharm": "medicines or pharmacy pickup",
+    "dep_gen": "fever, cold, cough, or general checkup",
+}
+
+
+def normalize_bilingual_text(text: str) -> str:
+    """Normalize common Hindi/Hinglish spellings & typos into clean clinical keywords."""
+    out = (text or "").lower().strip()
+    if not out:
+        return ""
+    for pat, repl in _HINGLISH_FIXES:
+        out = re.sub(pat, repl, out)
+    return re.sub(r"\s{2,}", " ", out).strip()
+
 
 _ALL_VOCAB: Dict[str, Tuple[str, float]] = {}
 for _dep, _pairs in DEPT_RULES.items():
     for _phrase, _w in _pairs:
-        if " " not in _phrase and re.match(r"^[a-z]{4,}$", _phrase):
+        if " " not in _phrase and re.match(r"^[a-z]{3,}$", _phrase) and _phrase not in {"eye", "leg", "arm", "hip", "kid", "fit", "flu"}:
             _ALL_VOCAB[_phrase] = (_dep, _w * 0.72)
 
 
 def _detect_lang(text: str) -> str:
     if any("\u0900" <= ch <= "\u097F" for ch in text):
         return "hi"
-    lower = text.lower()
+    lower = normalize_bilingual_text(text)
     hi_hits = sum(1 for k in LANG_HI_WORDS if re.search(r"\b" + re.escape(k) + r"\b", lower))
     if hi_hits >= 1:
         return "hinglish"
@@ -215,7 +276,8 @@ def classify(text: str, hf_token: Optional[str] = None) -> dict:
         }
 
     lang = _detect_lang(text)
-    lower = text.lower().strip()
+    raw_lower = text.lower().strip()
+    lower = normalize_bilingual_text(raw_lower)
     tokens = re.findall(r"[a-zA-Z\u0900-\u097F']+", lower)
 
     # Confirm / Deny fast path
@@ -268,12 +330,14 @@ def classify(text: str, hf_token: Optional[str] = None) -> dict:
         "think", "right", "first", "please", "check", "start", "phone", "number",
         "email", "report", "patient", "doctor", "hospital", "today", "tomorrow",
         "maybe", "really", "actually", "going", "doing", "having", "wrong",
+        "kinda", "kind", "little", "feeling", "good", "hello", "sorry", "thanks",
     }
     if max(scores.values()) < 2.0:
         for tok in tokens:
             if len(tok) < 4 or not tok.isascii() or tok in fuzzy_skip:
                 continue
-            close = difflib.get_close_matches(tok, _ALL_VOCAB.keys(), n=1, cutoff=0.82)
+            cutoff = 0.86 if len(tok) == 4 else 0.78
+            close = difflib.get_close_matches(tok, _ALL_VOCAB.keys(), n=1, cutoff=cutoff)
             if close:
                 dep, w = _ALL_VOCAB[close[0]]
                 scores[dep] += w
@@ -313,19 +377,18 @@ def classify(text: str, hf_token: Optional[str] = None) -> dict:
     is_emg = best_dept_id == "dep_emg" or (scores["dep_card"] >= 3.5 and any(w in lower for w in ("severe", "tight", "breath", "sweating", "behosh", "collapse")))
     has_high_cue = any(cue in lower for cue in HIGH_URGENCY_CUES)
 
-    if is_emg:
+    if is_emg or has_high_cue:
         urgency = "HIGH"
-    elif has_high_cue or best_score >= 5.0:
-        urgency = "HIGH"
-    elif best_dept_id != "dep_gen" or best_score >= 3.0:
+    elif best_dept_id != "dep_gen" or best_score >= 2.8:
         urgency = "MEDIUM"
     else:
         urgency = "LOW"
 
     dept_name, dept_code = DEPT_META.get(best_dept_id, ("General Medicine", "GEN"))
     confidence = round(min(0.99, 0.58 + (best_score / 10.0)), 2)
+    clinical_meaning = _DEPT_CLINICAL_GLOSS.get(best_dept_id, dept_name)
 
-    print(f"[CLASSIFIER] {best_dept_id} ({dept_name}) score={best_score:.1f} urgency={urgency} terms={matched[best_dept_id]}")
+    print(f"[CLASSIFIER] {best_dept_id} ({dept_name}) score={best_score:.1f} urgency={urgency} lang={lang} terms={matched[best_dept_id]}")
     return {
         "intent": "MEDICAL",
         "department": dept_name,
@@ -336,5 +399,7 @@ def classify(text: str, hf_token: Optional[str] = None) -> dict:
         "confidence": confidence,
         "lang": lang,
         "matched_terms": matched[best_dept_id][:5],
+        "clinical_meaning": clinical_meaning,
+        "normalized_text": lower,
         "source": "weighted_clinical_classifier",
     }

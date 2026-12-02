@@ -79,9 +79,21 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[FAILED] RSS Ranking Scheduler: {e}")
 
+    # Start Telegram Bot lifecycle when TELEGRAM_BOT_TOKEN is configured
+    try:
+        from tgbot import start_telegram_bot_if_configured
+        start_telegram_bot_if_configured()
+    except Exception as e:
+        print(f"[WARN] Telegram bot startup skipped: {e}")
+
     print("--------------------------------------\n")
     yield
     # Shutdown
+    try:
+        from tgbot import stop_telegram_bot
+        stop_telegram_bot()
+    except Exception:
+        pass
     if _AWAKE_OK and _awake_keeper:
         _awake_keeper.stop()
 
@@ -111,6 +123,7 @@ from app.routers import awake as awake_router
 from app.routers import rss as rss_router
 from rekovbot.telegram.router import router as telegram_router
 from rekovbot.whatsapp.router import router as whatsapp_router
+from rekovbot.hub_router import router as bot_hub_router
 
 app.include_router(health.router, prefix=settings.API_V1_STR)
 app.include_router(kiosk.router, prefix=settings.API_V1_STR)
@@ -128,6 +141,7 @@ app.include_router(awake_router.router, prefix=f"{settings.API_V1_STR}")
 app.include_router(rss_router.router, prefix=f"{settings.API_V1_STR}")
 app.include_router(telegram_router, prefix=f"{settings.API_V1_STR}/bot")
 app.include_router(whatsapp_router, prefix=f"{settings.API_V1_STR}/bot")
+app.include_router(bot_hub_router, prefix=f"{settings.API_V1_STR}/bot")
 
 @app.get("/")
 def root():

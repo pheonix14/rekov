@@ -510,12 +510,14 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
     clinic_phone = ""
     if vlm.get("doctor_name"):
         doc_c = _clean_name_candidate(str(vlm["doctor_name"]), allow_doctor_line=True)
+        doc_c = re.sub(r"^(?:dr\.?\s+|doctor\s+)+", "", doc_c, flags=re.IGNORECASE).strip()
         if doc_c:
             doctor_name = f"Dr. {doc_c}"
     if not doctor_name:
         for ln in lines[:12]:
             if _DOCTOR_LINE_RE.search(ln):
                 doc_c = _clean_name_candidate(ln, allow_doctor_line=True)
+                doc_c = re.sub(r"^(?:dr\.?\s+|doctor\s+)+", "", doc_c, flags=re.IGNORECASE).strip()
                 if doc_c:
                     doctor_name = f"Dr. {doc_c}"
                     break
@@ -753,8 +755,17 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
 
     department_id = ""
     department_name = ""
+    doctor_id = ""
+    doctor_specialty = ""
+    doctor_room = ""
+    matched_doctor_db = False
+    matched_department_db = False
     hint_text = f"{vlm.get('department', '')} {' '.join(symptoms)} {text}".strip()
-    if doc_type in ("Medical Prescription / Lab Report", "General Document", "REKOV Queue Receipt") or symptoms or vlm.get("department"):
+    is_clinical_doc = (
+        doc_type in ("Medical Prescription / Lab Report", "General Document", "REKOV Queue Receipt")
+        or bool(doctor_name or symptoms or vlm.get("department"))
+    )
+    if is_clinical_doc:
         try:
             from app.services.ai_voice.voice_service import _get_dept_name, _match_department
             matched_dep = _match_department(hint_text, "en")
@@ -765,6 +776,27 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
                 department_name = _get_dept_name(matched_dep)
         except Exception:
             pass
+        try:
+            from app.services.queue_service import queue_service
+            cat_match = queue_service.match_scanned_catalog(
+                raw_text=text,
+                scanned_doctor=doctor_name,
+                scanned_department_id=department_id,
+                scanned_department_text=str(vlm.get("department") or ""),
+                symptoms=symptoms,
+            )
+            if cat_match.get("doctor_id"):
+                doctor_id = str(cat_match["doctor_id"])
+                doctor_name = str(cat_match.get("doctor_name") or doctor_name)
+                doctor_specialty = str(cat_match.get("doctor_specialty") or "")
+                doctor_room = str(cat_match.get("doctor_room") or "")
+                matched_doctor_db = bool(cat_match.get("matched_doctor_db"))
+            if cat_match.get("department_id"):
+                department_id = str(cat_match["department_id"])
+                department_name = str(cat_match.get("department_name") or department_name)
+                matched_department_db = bool(cat_match.get("matched_department_db"))
+        except Exception:
+            pass
 
     # Build Google-Card-style classified summary chips
     classified_fields: List[Dict[str, str]] = [
@@ -773,7 +805,11 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
     if clinic_name:
         classified_fields.append({"label": "Clinic / Hospital", "value": clinic_name, "group": "classification"})
     if doctor_name:
-        classified_fields.append({"label": "Doctor (Header)", "value": doctor_name, "group": "classification"})
+        if matched_doctor_db:
+            doc_val = f"{doctor_name} ({doctor_room})" if doctor_room else doctor_name
+            classified_fields.append({"label": "Doctor (DB Matched)", "value": doc_val, "group": "clinical"})
+        else:
+            classified_fields.append({"label": "Doctor (Header)", "value": doctor_name, "group": "classification"})
     if clinic_phone:
         classified_fields.append({"label": "Clinic Phone", "value": clinic_phone, "group": "classification"})
     if patient_name:
@@ -804,7 +840,11 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
 
     return {
         "patient_name": patient_name,
+        "doctor_id": doctor_id or None,
         "doctor_name": doctor_name or None,
+        "doctor_specialty": doctor_specialty or None,
+        "doctor_room": doctor_room or None,
+        "matched_doctor_db": matched_doctor_db,
         "clinic_name": clinic_name or None,
         "clinic_phone": clinic_phone or None,
         "phone": phone,
@@ -816,6 +856,7 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
         "insurance_id": insurance_id or None,
         "department_id": department_id or None,
         "department_name": department_name or None,
+        "matched_department_db": matched_department_db,
         "vitals": vitals or None,
         "symptoms": symptoms,
         "needs_review": needs_handwriting_review,

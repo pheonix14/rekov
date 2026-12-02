@@ -12,9 +12,13 @@ selection, ticket booking, Qwen solution engine, and receipt QR delivery pipelin
 
 from __future__ import annotations
 
+import datetime
+import json
 import re
+import uuid
 from typing import Any, Dict, Optional
 
+from app.core.database import BotSession, SessionLocal
 from app.services.ai_voice.voice_service import (
     generate_voice_response,
     get_session_history,
@@ -23,7 +27,8 @@ from app.services.ai_voice.voice_service import (
 
 
 def _extract_wa_digits(phone_or_chat_id: str) -> str:
-    digits = re.sub(r"\D", "", str(phone_or_chat_id or ""))
+    local = str(phone_or_chat_id or "").split("@", 1)[0].split(":", 1)[0]
+    digits = re.sub(r"\D", "", local)
     if len(digits) >= 10:
         return digits[-10:]
     return digits
@@ -37,21 +42,171 @@ def format_reply_for_whatsapp(text: str) -> str:
     return re.sub(r"\*\*(.+?)\*\*", r"*\1*", cleaned)
 
 
-def build_whatsapp_session_id(phone_or_chat_id: str) -> str:
-    digits = re.sub(r"\D", "", str(phone_or_chat_id or ""))
+def _normalize_wa_code(raw_code: Optional[str] = None) -> str:
+    if raw_code:
+        cleaned = re.sub(r"[^A-Za-z0-9]", "", raw_code.upper())
+        if cleaned.startswith("REGWA"):
+            cleaned = cleaned[5:]
+        elif cleaned.startswith("WA"):
+            cleaned = cleaned[2:]
+        if cleaned:
+            return f"WA-{cleaned[:8]}"
+    return f"WA-{uuid.uuid4().hex[:6].upper()}"
+
+
+def build_whatsapp_session_id(phone_or_chat_id: str, code: Optional[str] = None) -> str:
+    digits = _extract_wa_digits(phone_or_chat_id)
     slug = digits if digits else re.sub(r"[^a-zA-Z0-9_-]", "", str(phone_or_chat_id or "guest"))
+    if code:
+        clean_code = re.sub(r"[^a-zA-Z0-9_-]", "", code.lower())
+        return f"wa_{slug or 'guest'}_{clean_code}"
     return f"wa_{slug or 'guest'}"
 
 
-def reset_whatsapp_bot_session(phone_or_chat_id: str, lang: str = "en") -> Dict[str, Any]:
-    """Reset a WhatsApp user's registration conversation and return a fresh greeting."""
-    sid = build_whatsapp_session_id(phone_or_chat_id)
+def _load_wa_bot_session(chat_key: str) -> Optional[BotSession]:
+    db = SessionLocal()
+    try:
+        return (
+            db.query(BotSession)
+            .filter(BotSession.platform == "whatsapp", BotSession.chat_id == chat_key)
+            .order_by(BotSession.updated_at.desc())
+            .first()
+        )
+    except Exception:
+        return None
+    finally:
+        db.close()
+
+
+def _upsert_wa_bot_session(
+    chat_key: str,
+    *,
+    session_id: str,
+    reg_id: str,
+    step: Optional[str] = None,
+    name: Optional[str] = None,
+    phone: Optional[str] = None,
+    symptoms: Optional[str] = None,
+    ticket_id: Optional[str] = None,
+    token_number: Optional[str] = None,
+    reg_number: Optional[str] = None,
+    pdf_sent: Optional[bool] = None,
+) -> Dict[str, Any]:
+    db = SessionLocal()
+    try:
+        now = datetime.datetime.utcnow()
+        rec = (
+            db.query(BotSession)
+            .filter(BotSession.platform == "whatsapp", BotSession.session_id == session_id)
+            .first()
+        )
+        if not rec:
+            state: Dict[str, Any] = {
+                "reg_id": reg_id,
+                "session_id": session_id,
+                "step": step or "ask_name",
+                "phone": phone or chat_key,
+            }
+            rec = BotSession(
+                session_id=session_id,
+                platform="whatsapp",
+                chat_id=chat_key,
+                state=json.dumps(state, ensure_ascii=False),
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(rec)
+        else:
+            try:
+                state = json.loads(rec.state or "{}")
+            except Exception:
+                state = {}
+
+        state["reg_id"] = reg_id or state.get("reg_id") or _normalize_wa_code()
+        state["session_id"] = session_id
+        if step is not None:
+            state["step"] = step
+        if name:
+            state["name"] = name
+        if phone:
+            state["phone"] = phone
+        if symptoms:
+            state["symptoms"] = symptoms
+        if ticket_id:
+            state["ticket_id"] = ticket_id
+        if token_number:
+            state["token_number"] = token_number
+        if reg_number:
+            state["reg_number"] = reg_number
+        if pdf_sent is not None:
+            state["pdf_sent"] = bool(pdf_sent)
+
+        rec.state = json.dumps(state, ensure_ascii=False)
+        rec.updated_at = now
+        db.commit()
+        return state
+    except Exception:
+        return {"reg_id": reg_id, "session_id": session_id, "step": step or "ask_name"}
+    finally:
+        db.close()
+
+
+def _resolve_active_wa_session(phone_or_chat_id: str, force_new: bool = False, requested_code: Optional[str] = None) -> tuple[str, str]:
+    chat_key = _extract_wa_digits(phone_or_chat_id) or re.sub(r"[^a-zA-Z0-9_-]", "", str(phone_or_chat_id or "guest"))
+    if not force_new:
+        existing = _load_wa_bot_session(chat_key)
+        if existing:
+            try:
+                st = json.loads(existing.state or "{}")
+            except Exception:
+                st = {}
+            return existing.session_id, str(st.get("reg_id") or _normalize_wa_code())
+
+    reg_id = _normalize_wa_code(requested_code)
+    sid = build_whatsapp_session_id(chat_key, reg_id if force_new or requested_code else None)
+    _upsert_wa_bot_session(chat_key, session_id=sid, reg_id=reg_id, phone=chat_key, step="ask_name")
+    return sid, reg_id
+
+
+def reset_whatsapp_bot_session(phone_or_chat_id: str, lang: str = "en", requested_code: Optional[str] = None) -> Dict[str, Any]:
+    """Start or reset a WhatsApp user's registration with a managed WA registration ID."""
+    chat_key = _extract_wa_digits(phone_or_chat_id) or re.sub(r"[^a-zA-Z0-9_-]", "", str(phone_or_chat_id or "guest"))
+    sid, reg_id = _resolve_active_wa_session(chat_key, force_new=True, requested_code=requested_code)
     res = start_guided_greeting(session_id=sid, lang=lang, reset=True)
+    base_reply = format_reply_for_whatsapp(res.get("reply", ""))
+    greeting = f"Chat Reg ID: *{reg_id}*\n\n{base_reply}" if base_reply else f"Chat Reg ID: *{reg_id}*\nWelcome to MediVERSE Hospital!"
     return {
         **res,
-        "reply": format_reply_for_whatsapp(res.get("reply", "")),
+        "session_id": sid,
+        "reg_id": reg_id,
+        "reply": greeting,
         "channel": "whatsapp",
     }
+
+
+def _sync_wa_session_from_result(chat_key: str, sid: str, reg_id: str, res: Dict[str, Any]) -> None:
+    try:
+        from app.services.ai_voice.voice_service import get_session_data
+
+        sdata = get_session_data(sid)
+        intake = sdata.get("intake") or {}
+        last_t = sdata.get("last_ticket") or (res.get("action_data") if res.get("action") == "BOOK_TICKET" else {}) or {}
+        stage = str(res.get("intake_stage") or intake.get("stage") or "START")
+        step = "done" if stage == "COMPLETED" else stage.lower()
+        _upsert_wa_bot_session(
+            chat_key,
+            session_id=sid,
+            reg_id=reg_id,
+            step=step,
+            name=intake.get("patient_name") or last_t.get("patient_name"),
+            phone=intake.get("patient_phone") or chat_key,
+            symptoms=intake.get("problem_text"),
+            ticket_id=last_t.get("ticket_id"),
+            token_number=last_t.get("token_number"),
+            reg_number=last_t.get("reg_number") or intake.get("reg_number"),
+        )
+    except Exception:
+        pass
 
 
 def handle_whatsapp_bot_message(
@@ -61,16 +216,26 @@ def handle_whatsapp_bot_message(
     lang: str = "auto",
 ) -> Dict[str, Any]:
     """
-    Process an incoming WhatsApp text message through the shared MediVERSE chatbot engine.
-    Ready to be wired directly to a WAHA incoming-message webhook later.
+    Process an incoming WhatsApp text message through the shared MediVERSE chatbot engine,
+    generating and tracking a managed WhatsApp Registration ID per registration session.
     """
-    sid = build_whatsapp_session_id(phone_or_chat_id)
+    chat_key = _extract_wa_digits(phone_or_chat_id) or re.sub(r"[^a-zA-Z0-9_-]", "", str(phone_or_chat_id or "guest"))
     phone10 = _extract_wa_digits(phone_or_chat_id)
     msg = (incoming_text or "").strip()
+
+    # Detect deep-link QR payload like "hi REG-WA-A1B2C3" or "/start reg_A1B2C3"
+    m_code = re.match(r"^(?:hi|hello|start|/start|register|/register)\s+((?:REG[-_]?)?(?:WA[-_]?)?[A-Za-z0-9]{4,12})$", msg, re.IGNORECASE)
+    if m_code:
+        return reset_whatsapp_bot_session(
+            phone_or_chat_id,
+            lang="hi" if lang.startswith("hi") else "en",
+            requested_code=m_code.group(1),
+        )
 
     if not msg:
         return reset_whatsapp_bot_session(phone_or_chat_id, lang="hi" if lang.startswith("hi") else "en")
 
+    sid, reg_id = _resolve_active_wa_session(chat_key, force_new=False)
     screen_ctx = {
         "page": "whatsapp_bot",
         "channel": "whatsapp",
@@ -83,9 +248,16 @@ def handle_whatsapp_bot_message(
         user_message=msg,
         screen_context=screen_ctx,
     )
+    _sync_wa_session_from_result(chat_key, sid, reg_id, result)
+    formatted_reply = format_reply_for_whatsapp(result.get("reply", ""))
+    if result.get("intake_stage") == "ASK_NAME" and len(get_session_history(sid)) <= 2 and reg_id not in formatted_reply:
+        formatted_reply = f"Chat Reg ID: *{reg_id}*\n\n{formatted_reply}"
+
     return {
         **result,
-        "reply": format_reply_for_whatsapp(result.get("reply", "")),
+        "session_id": sid,
+        "reg_id": reg_id,
+        "reply": formatted_reply,
         "raw_reply": result.get("reply", ""),
         "channel": "whatsapp",
         "history_len": len(get_session_history(sid)),

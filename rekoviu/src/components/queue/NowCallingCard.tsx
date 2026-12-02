@@ -13,7 +13,8 @@ export const NowCallingCard: React.FC<NowCallingCardProps> = ({ ticket }) => {
   useEffect(() => {
     if (ticket && ticket.ticket_id !== lastAnnouncedId && audioEnabled) {
       if ('speechSynthesis' in window) {
-        const text = `Token number ${ticket.token_number}, please proceed to ${ticket.room_number}`;
+        const spokenWho = ticket.patient_name?.trim() || `Token number ${ticket.token_number}`;
+        const text = `${spokenWho}, please proceed to ${ticket.room_number}`;
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.rate = 0.9;
         utterance.pitch = 1;
@@ -51,9 +52,14 @@ export const NowCallingCard: React.FC<NowCallingCardProps> = ({ ticket }) => {
           Now Calling
         </div>
         
-        <h1 className="text-8xl lg:text-[10rem] font-black tracking-tighter text-white mb-6 drop-shadow-2xl">
-          {ticket.token_number}
+        <h1 className="text-6xl lg:text-8xl font-black tracking-tight text-white mb-4 drop-shadow-2xl">
+          {ticket.patient_name || ticket.token_number}
         </h1>
+
+        <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-slate-950/60 border border-cyan-500/40 text-cyan-200 text-sm font-bold tracking-widest uppercase mb-6">
+          <span>CODE</span>
+          <span className="text-white">{ticket.token_number}</span>
+        </div>
         
         <div className="w-32 h-1.5 bg-cyan-500/30 rounded-full mb-8" />
         

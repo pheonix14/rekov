@@ -9,6 +9,8 @@ import { useKiosk } from '@/contexts/KioskContext';
 export default function KioskDoctorPage() {
   const {
     combos,
+    departments,
+    selectedDepId,
     selectedDocId,
     selectDoctor,
     selectedCombos,
@@ -17,10 +19,12 @@ export default function KioskDoctorPage() {
     getSelectedDoctor,
     getBaseFee,
     getTotalFee,
+    scanAutofillMeta,
     navigateWithTransition,
   } = useKiosk();
 
   const selectedDoc = getSelectedDoctor();
+  const matchedDept = departments.find((d) => d.id === selectedDepId);
 
   const handleBack = () => {
     navigateWithTransition('/kiosk/service', {
@@ -50,6 +54,28 @@ export default function KioskDoctorPage() {
       onBack={handleBack}
       onNext={handleNext}
     >
+      {(scanAutofillMeta?.autoFilledDoctor || scanAutofillMeta?.autoFilledDept) && (matchedDept || selectedDoc) && (
+        <div
+          style={{
+            marginBottom: 10,
+            padding: '8px 14px',
+            borderRadius: 12,
+            background: 'rgba(48, 209, 88, 0.12)',
+            border: '1px solid rgba(48, 209, 88, 0.45)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: '#86efac', fontWeight: 700 }}>
+            Matched from scanned document:
+            {matchedDept ? ` ${matchedDept.name}` : ''}
+            {selectedDoc ? ` • ${selectedDoc.name} (${selectedDoc.room_number})` : ''}
+          </span>
+        </div>
+      )}
       <div
         style={{
           display: 'grid',

@@ -1,11 +1,14 @@
 import { Department, Doctor, HealthComboPackage, TicketCreateRequest, QueueTicket, QueueBoardResponse } from '../types';
 
-function getApiBase(): string {
-  if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
+export function getApiBase(): string {
   if (typeof window !== 'undefined') {
-    return `${window.location.origin}/api/v1`;
+    const { origin, hostname, port, protocol } = window.location;
+    if (port === '3002') {
+      return `${protocol}//${hostname}:3000/api/v1`;
+    }
+    return `${origin}/api/v1`;
   }
-  return 'http://localhost:3000/api/v1';
+  return process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
 }
 
 const getBaseUrl = () => getApiBase();
@@ -129,15 +132,171 @@ export async function createTicket(payload: TicketCreateRequest): Promise<QueueT
 export async function getTicketStatus(ticketId: string): Promise<QueueTicket> {
   const baseUrl = getApiBase();
   try {
+    const directRes = await fetch(`${baseUrl}/queue/ticket/${encodeURIComponent(ticketId)}`, { cache: 'no-store' });
+    if (directRes.ok) {
+      return await directRes.json();
+    }
+  } catch {}
+  try {
     const res = await fetch(`${baseUrl}/receptionist/tickets/search?query=${encodeURIComponent(ticketId)}`, { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       const tickets: QueueTicket[] = data.tickets ?? data ?? [];
-      const match = tickets.find((t: QueueTicket) => t.ticket_id === ticketId);
+      const match = tickets.find((t: QueueTicket) => t.ticket_id === ticketId || t.token_number === ticketId);
       if (match) return match;
     }
   } catch {}
   throw new Error(`Ticket ${ticketId} not found`);
+}
+
+export interface ScanDoctorReceiptResponse {
+  ok: boolean;
+  verified: boolean;
+  message: string;
+  ticket: QueueTicket;
+  scanned_payload?: {
+    lookup?: string;
+    candidates?: string[];
+    decoded?: Record<string, any> | null;
+  };
+}
+
+export interface UpgradeDoctorReceiptPayload {
+  ticket_id: string;
+  diagnosis?: string;
+  prescription?: string;
+  doctor_notes?: string;
+  extra_items?: Array<{ label: string; amount: number }>;
+  base_fee?: number;
+  doctor_id?: string;
+  doctor_name?: string;
+  mark_status?: string;
+  send_whatsapp?: boolean;
+  telegram_chat_id?: string;
+}
+
+export interface UpgradeDoctorReceiptResponse {
+  ok: boolean;
+  message: string;
+  ticket: QueueTicket;
+  pdf_url: string;
+  whatsapp_dispatch?: Record<string, any> | null;
+  telegram_dispatch?: Record<string, any> | null;
+}
+
+export async function scanDoctorReceipt(
+  qrData: string,
+  opts?: { doctor_id?: string; doctor_name?: string; mark_status?: string }
+): Promise<ScanDoctorReceiptResponse> {
+  return api.post('/doctors/scan-receipt', {
+    qr_data: qrData,
+    doctor_id: opts?.doctor_id,
+    doctor_name: opts?.doctor_name,
+    mark_status: opts?.mark_status,
+  });
+}
+
+export async function scanDoctorReceiptImage(
+  file: File,
+  opts?: { doctor_id?: string; doctor_name?: string; mark_status?: string }
+): Promise<ScanDoctorReceiptResponse> {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (opts?.doctor_id) formData.append('doctor_id', opts.doctor_id);
+  if (opts?.doctor_name) formData.append('doctor_name', opts.doctor_name);
+  if (opts?.mark_status) formData.append('mark_status', opts.mark_status);
+
+  const res = await fetch(`${getApiBase()}/doctors/scan-receipt-image`, {
+    method: 'POST',
+    body: formData,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.detail || `QR image scan failed (${res.status})`);
+  }
+  return data;
+}
+
+export async function upgradeDoctorReceipt(
+  payload: UpgradeDoctorReceiptPayload
+): Promise<UpgradeDoctorReceiptResponse> {
+  return api.post('/doctors/receipt/upgrade', payload);
+}
+
+export function getDoctorReceiptPdfUrl(ticketId: string, refresh = false): string {
+  const baseUrl = getApiBase();
+  return `${baseUrl}/doctors/receipt/${encodeURIComponent(ticketId)}/pdf${refresh ? '?refresh=true' : ''}`;
+}
+
+export interface BotChannelsResponse {
+  whatsapp: {
+    enabled: boolean;
+    provider: string;
+    bot_phone: string;
+    bot_display_phone: string;
+    invite_id: string;
+    wa_link: string;
+    qr_url: string;
+  };
+  telegram: {
+    enabled: boolean;
+    bot_username: string;
+    invite_id: string;
+    start_param: string;
+    bot_link: string;
+    qr_url: string;
+  };
+}
+
+export interface BotRegistrationItem {
+  platform: 'whatsapp' | 'telegram' | string;
+  reg_id: string;
+  session_id: string;
+  chat_id: string;
+  username?: string;
+  patient_name: string;
+  patient_phone: string;
+  symptoms: string;
+  stage: string;
+  ticket_id: string;
+  token_number: string;
+  reg_number: string;
+  pdf_sent: boolean;
+  pdf_exists: boolean;
+  pdf_url: string;
+  updated_at: string;
+}
+
+export interface BotRegistrationsResponse {
+  total: number;
+  whatsapp_count: number;
+  telegram_count: number;
+  completed_count: number;
+  items: BotRegistrationItem[];
+}
+
+export async function getBotChannels(): Promise<BotChannelsResponse> {
+  const res = await fetch(`${getApiBase()}/bot/channels`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Failed to load chat channels (${res.status})`);
+  return res.json();
+}
+
+export async function getBotRegistrations(platform?: string): Promise<BotRegistrationsResponse> {
+  const qs = platform && platform !== 'all' ? `?platform=${encodeURIComponent(platform)}` : '';
+  return api.get(`/bot/registrations${qs}`);
+}
+
+export async function resendBotRegistrationPdf(
+  platform: string,
+  chatId: string,
+  ticketId?: string
+): Promise<any> {
+  const qs = ticketId ? `?ticket_id=${encodeURIComponent(ticketId)}` : '';
+  return api.post(`/bot/registrations/${encodeURIComponent(platform)}/${encodeURIComponent(chatId)}/resend-pdf${qs}`, {});
+}
+
+export async function resetBotRegistration(platform: string, chatId: string): Promise<any> {
+  return api.post(`/bot/registrations/${encodeURIComponent(platform)}/${encodeURIComponent(chatId)}/reset`, {});
 }
 
 export function getQueueStreamUrl(): string {
@@ -185,21 +344,6 @@ export async function skipAndPromoteTicket(ticketId: string): Promise<any> {
     return await res.json();
   } catch (err) {
     console.error('Skip & promote error:', err);
-    return null;
-  }
-}
-
-export async function seedDemoQueue1234(clearExisting = true): Promise<any> {
-  try {
-    const res = await fetch(`${getApiBase()}/rss/demo-1234`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clear_existing: clearExisting }),
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch (err) {
-    console.error('Seed demo queue error:', err);
     return null;
   }
 }
@@ -282,24 +426,46 @@ export async function chatWithVoiceAssistant(
   }
 }
 
-export async function synthesizeTTSAudio(
-  text: string, 
-  voice?: string
-): Promise<string | null> {
+export interface TTSMetaResponse {
+  audio_base64: string | null;
+  provider: string;
+  elevenlabs_configured: boolean;
+}
+
+export async function synthesizeTTSWithMeta(
+  text: string,
+  voice?: string,
+  signal?: AbortSignal,
+): Promise<TTSMetaResponse> {
   try {
     const baseUrl = getApiBase();
     const res = await fetch(`${baseUrl}/ai_voice/tts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, voice })
+      body: JSON.stringify({ text, voice }),
+      signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) return { audio_base64: null, provider: 'http_error', elevenlabs_configured: false };
     const data = await res.json();
-    return data.audio_base64 || null;
-  } catch (err) {
-    console.warn('Backend TTS fetch error:', err);
-    return null;
+    return {
+      audio_base64: data.audio_base64 || null,
+      provider: String(data.provider || 'none'),
+      elevenlabs_configured: Boolean(data.elevenlabs_configured),
+    };
+  } catch (err: any) {
+    if (err?.name !== 'AbortError') {
+      console.warn('Backend TTS fetch error:', err);
+    }
+    return { audio_base64: null, provider: err?.name === 'AbortError' ? 'aborted' : 'error', elevenlabs_configured: false };
   }
+}
+
+export async function synthesizeTTSAudio(
+  text: string,
+  voice?: string,
+): Promise<string | null> {
+  const res = await synthesizeTTSWithMeta(text, voice);
+  return res.audio_base64;
 }
 
 export async function fetchSyncStatus(): Promise<any> {
@@ -332,10 +498,26 @@ export async function triggerSync(): Promise<any> {
   return await res.json();
 }
 
+function getStaffHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  if (typeof window !== 'undefined') {
+    try {
+      const role = window.localStorage.getItem('user_role');
+      const token = window.localStorage.getItem('auth_token');
+      if (role) headers['X-Staff-Role'] = role;
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    } catch {}
+  }
+  return headers;
+}
+
 export const api = {
   get: async (path: string) => {
     const baseUrl = getApiBase();
-    const res = await fetch(`${baseUrl}${path}`, { cache: 'no-store' });
+    const res = await fetch(`${baseUrl}${path}`, {
+      cache: 'no-store',
+      headers: getStaffHeaders(),
+    });
     if (!res.ok) throw new Error(`API GET ${path} failed`);
     return await res.json();
   },
@@ -343,7 +525,7 @@ export const api = {
     const baseUrl = getApiBase();
     const res = await fetch(`${baseUrl}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body)
     });
     if (!res.ok) throw new Error(`API POST ${path} failed`);
@@ -353,7 +535,7 @@ export const api = {
     const baseUrl = getApiBase();
     const res = await fetch(`${baseUrl}${path}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body)
     });
     if (!res.ok) throw new Error(`API PUT ${path} failed`);
@@ -362,7 +544,8 @@ export const api = {
   delete: async (path: string) => {
     const baseUrl = getApiBase();
     const res = await fetch(`${baseUrl}${path}`, {
-      method: 'DELETE'
+      method: 'DELETE',
+      headers: getStaffHeaders(),
     });
     if (!res.ok) throw new Error(`API DELETE ${path} failed`);
     return await res.json();
@@ -371,6 +554,7 @@ export const api = {
     const baseUrl = getApiBase();
     const res = await fetch(`${baseUrl}${path}`, {
       method: 'POST',
+      headers: getStaffHeaders(),
       body: formData
     });
     if (!res.ok) {

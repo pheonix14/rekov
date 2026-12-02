@@ -3,9 +3,18 @@
 import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL ||
-  (typeof window !== 'undefined' ? `${window.location.origin}/api/v1` : 'http://localhost:3000/api/v1');
+function getApiBase(): string {
+  if (typeof window !== 'undefined') {
+    const { origin, hostname, port, protocol } = window.location;
+    if (port === '3002') {
+      return `${protocol}//${hostname}:3000/api/v1`;
+    }
+    return `${origin}/api/v1`;
+  }
+  return process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
+}
+
+const API_URL = getApiBase();
 
 const DEPARTMENTS = [
   { id: 'dep_gen', name: 'General Clinic / OPD' },
@@ -42,7 +51,7 @@ function MobileFormContent() {
       .then(r => r.json())
       .then(data => {
         if (data.status === 'EXPIRED') setSessionStatus('expired');
-        else if (data.status === 'SUBMITTED') router.replace(`/mobile-form/upload?session=${sessionId}`);
+        else if (data.status === 'SUBMITTED') router.replace(`/mobile-form/upload/?session=${encodeURIComponent(sessionId)}`);
         else setSessionStatus('valid');
       })
       .catch(() => setSessionStatus('expired'));
@@ -50,8 +59,9 @@ function MobileFormContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.patient_name || !form.patient_phone) {
-      setError('Name and phone are required.');
+    const cleanPhone = form.patient_phone.replace(/\D/g, '');
+    if (!form.patient_name.trim() || !/^\d{10}$/.test(cleanPhone)) {
+      setError('Full name and a valid 10-digit phone number are required.');
       return;
     }
     setSubmitting(true);
@@ -66,7 +76,7 @@ function MobileFormContent() {
         const err = await res.json();
         throw new Error(err.detail || 'Submission failed');
       }
-      router.push(`/mobile-form/upload?session=${sessionId}`);
+      router.push(`/mobile-form/upload/?session=${encodeURIComponent(sessionId || '')}`);
     } catch (e: any) {
       setError(e.message || 'Something went wrong. Please try again.');
     } finally {
@@ -147,9 +157,12 @@ function MobileFormContent() {
           </label>
           <input
             type="tel"
-            placeholder="+91 98765 43210"
+            inputMode="numeric"
+            pattern="[0-9]{10}"
+            maxLength={10}
+            placeholder="10-digit mobile number"
             value={form.patient_phone}
-            onChange={e => setForm(f => ({ ...f, patient_phone: e.target.value }))}
+            onChange={e => setForm(f => ({ ...f, patient_phone: e.target.value.replace(/\D/g, '').slice(0, 10) }))}
             required
             style={inputStyle}
           />

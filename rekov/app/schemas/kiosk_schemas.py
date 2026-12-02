@@ -1,6 +1,35 @@
-from pydantic import BaseModel, Field
-from typing import Optional, List
+import re
+from pydantic import BaseModel, Field, field_validator
+from typing import Optional, List, Tuple
 from datetime import datetime
+
+_PLACEHOLDER_NAMES = {
+    "guest", "guest patient", "walk-in", "walk in", "walk-in guest", "walkin",
+    "patient", "user", "unknown", "none", "na", "n/a", "anonymous", "self", "null",
+}
+
+
+_SKIPPED_PHONE_SENTINEL = "0000000000"
+
+
+def validate_patient_identity(full_name: str, phone: str) -> Tuple[str, str]:
+    """Enforce real patient name and 10-digit phone number (or explicit skip sentinel '0000000000')."""
+    clean_name = re.sub(r"\s+", " ", (full_name or "").strip())
+    if (
+        len(clean_name) < 2
+        or clean_name.lower() in _PLACEHOLDER_NAMES
+        or not re.search(r"[A-Za-z\u0900-\u097F]", clean_name)
+    ):
+        raise ValueError("Valid patient full name is required before generating a ticket or receipt.")
+
+    clean_phone = (phone or "").strip()
+    if clean_phone == "":
+        clean_phone = _SKIPPED_PHONE_SENTINEL
+    if clean_phone == _SKIPPED_PHONE_SENTINEL:
+        return clean_name, clean_phone
+    if len(clean_phone) != 10 or not all("0" <= c <= "9" for c in clean_phone) or len(set(clean_phone)) <= 1:
+        raise ValueError("Phone number must be exactly 10 valid digits (10 digits only).")
+    return clean_name, clean_phone
 
 class Department(BaseModel):
     id: str
@@ -66,6 +95,26 @@ class PatientRegistration(BaseModel):
     insurance_member: bool = False
     insurance_id: Optional[str] = None
 
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, v: str) -> str:
+        clean = re.sub(r"\s+", " ", (v or "").strip())
+        if len(clean) < 2 or clean.lower() in _PLACEHOLDER_NAMES or not re.search(r"[A-Za-z\u0900-\u097F]", clean):
+            raise ValueError("Valid patient full name is required.")
+        return clean
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone_10_digits(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if clean == "":
+            return _SKIPPED_PHONE_SENTINEL
+        if clean == _SKIPPED_PHONE_SENTINEL:
+            return clean
+        if len(clean) != 10 or not all("0" <= c <= "9" for c in clean) or len(set(clean)) <= 1:
+            raise ValueError("Phone number must be exactly 10 valid digits (10 digits only)")
+        return clean
+
 class TicketCreateRequest(BaseModel):
     department_id: str
     doctor_id: Optional[str] = None
@@ -75,6 +124,7 @@ class TicketCreateRequest(BaseModel):
     payment_method: str = "EXPRESS_CARD"
     session_id: Optional[str] = None
     attached_docs: List[dict] = Field(default_factory=list)
+    skip_auto_whatsapp: bool = False
 
 class QueueTicket(BaseModel):
     ticket_id: str
@@ -86,6 +136,10 @@ class QueueTicket(BaseModel):
     room_number: str
     patient_name: str
     patient_phone: Optional[str] = None
+    patient_age: Optional[int] = None
+    patient_gender: Optional[str] = None
+    session_id: Optional[str] = None
+    attached_docs: List[dict] = Field(default_factory=list)
     status: str  # WAITING, IN_CONSULTATION, COMPLETED, CANCELLED, SKIPPED
     priority_level: str  # EMERGENCY, URGENT, STANDARD
     triage_score: int
@@ -103,6 +157,17 @@ class QueueTicket(BaseModel):
     rss_rank: int = 0
     no_show_count: int = 0
     promotion_note: Optional[str] = None
+    visit_verified: bool = False
+    verified_at: Optional[str] = None
+    verified_by: Optional[str] = None
+    verified_doctor_id: Optional[str] = None
+    receipt_version: int = 1
+    diagnosis: Optional[str] = None
+    prescription: Optional[str] = None
+    doctor_notes: Optional[str] = None
+    extra_items: List[dict] = Field(default_factory=list)
+    base_fee: Optional[float] = None
+    upgraded_at: Optional[str] = None
 
 class RSSMeta(BaseModel):
     model_name: str = "RSS (Ranking & Scheduling System)"

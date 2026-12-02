@@ -1,0 +1,94 @@
+"""
+rekov/app/services/turn_notification_service.py
+===============================================
+Unified omnichannel turn alert dispatcher for MediVERSE Queue.
+Sends notifications over BOTH WhatsApp and Telegram whenever a patient's
+turn arrives (NOW_CALLING), is upcoming (~5 mins), or steps back to #2.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any, Optional
+
+_TURN_DEDUPE_LOCK = threading.Lock()
+_RECENT_TURN_ALERTS: dict[tuple[str, str, int], float] = {}
+
+
+def _should_send_alert(ticket_id: str, event_type: str, call_attempt: int, ttl: float = 15.0) -> bool:
+    if not ticket_id:
+        return True
+    key = (ticket_id, event_type, int(call_attempt or 0))
+    now = time.monotonic()
+    with _TURN_DEDUPE_LOCK:
+        # Prune stale entries
+        stale = [k for k, ts in _RECENT_TURN_ALERTS.items() if now - ts > 120.0]
+        for k in stale:
+            _RECENT_TURN_ALERTS.pop(k, None)
+        last_ts = _RECENT_TURN_ALERTS.get(key)
+        if last_ts is not None and (now - last_ts) < ttl:
+            return False
+        _RECENT_TURN_ALERTS[key] = now
+        return True
+
+
+def notify_patient_turn(
+    ticket: Any,
+    *,
+    event_type: str = "now_calling",
+    stepped_back_promoted_token: Optional[str] = None,
+) -> dict[str, Any]:
+    """Synchronously dispatch WhatsApp + Telegram turn notifications for a ticket."""
+    tid = str(getattr(ticket, "ticket_id", None) or (ticket.get("ticket_id") if isinstance(ticket, dict) else "") or "")
+    attempts = int(getattr(ticket, "call_attempts", None) or (ticket.get("call_attempts") if isinstance(ticket, dict) else 0) or 0)
+    if not _should_send_alert(tid, event_type, attempts):
+        return {"ok": True, "deduped": True}
+
+    wa_res: dict[str, Any] = {"ok": False, "skipped": True}
+    tg_res: dict[str, Any] = {"ok": False, "skipped": True}
+
+    try:
+        from app.services.whatsapp_service import (
+            send_now_calling_dm_async,
+            send_stepped_back_dm_async,
+            send_upcoming_turn_dm,
+        )
+
+        if event_type == "upcoming":
+            wa_res = send_upcoming_turn_dm(ticket)
+        elif stepped_back_promoted_token:
+            send_stepped_back_dm_async(ticket, stepped_back_promoted_token)
+            wa_res = {"ok": True, "queued": True}
+        else:
+            send_now_calling_dm_async(ticket)
+            wa_res = {"ok": True, "queued": True}
+    except Exception as exc:
+        wa_res = {"ok": False, "error": str(exc)}
+
+    try:
+        from tgbot.storage import send_telegram_turn_notification
+
+        tg_res = send_telegram_turn_notification(
+            ticket,
+            event_type=event_type,
+            stepped_back_promoted_token=stepped_back_promoted_token,
+        )
+    except Exception as exc:
+        tg_res = {"ok": False, "error": str(exc)}
+
+    return {"ok": bool(wa_res.get("ok") or tg_res.get("ok")), "whatsapp": wa_res, "telegram": tg_res}
+
+
+def notify_patient_turn_async(
+    ticket: Any,
+    *,
+    event_type: str = "now_calling",
+    stepped_back_promoted_token: Optional[str] = None,
+) -> None:
+    threading.Thread(
+        target=notify_patient_turn,
+        args=(ticket,),
+        kwargs={"event_type": event_type, "stepped_back_promoted_token": stepped_back_promoted_token},
+        daemon=True,
+    ).start()

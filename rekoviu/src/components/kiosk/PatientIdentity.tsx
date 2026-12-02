@@ -4,10 +4,21 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useGesture } from '@/contexts/GestureContext';
 import { DocumentScannerModal, DocumentScanResult } from './DocumentScannerModal';
 
+export interface ScanAutofillBadge {
+  documentType?: string | null;
+  matchedDoctorName?: string | null;
+  matchedDeptName?: string | null;
+  matchedDoctorDb?: boolean;
+  matchedDepartmentDb?: boolean;
+}
+
 interface PatientIdentityProps {
   name: string;
   phone: string;
   onChange: (field: 'name' | 'phone', value: string) => void;
+  phoneSkipped?: boolean;
+  onSkipPhone?: (skip: boolean) => void;
+  scanAutofill?: ScanAutofillBadge | null;
 }
 
 // ── QWERTY rows ───────────────────────────────────────────────────────────────
@@ -20,10 +31,17 @@ const NUMPAD_ROWS = [
   ['1','2','3'],
   ['4','5','6'],
   ['7','8','9'],
-  ['+','0','⌫'],
+  ['CLR','0','⌫'],
 ];
 
-export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, onChange }) => {
+export const PatientIdentity: React.FC<PatientIdentityProps> = ({
+  name,
+  phone,
+  onChange,
+  phoneSkipped = false,
+  onSkipPhone,
+  scanAutofill = null,
+}) => {
   const { enabled: gestureEnabled } = useGesture();
 
   // Active field defaults to 'name' so user can start typing immediately
@@ -33,6 +51,27 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scanSummary, setScanSummary] = useState<string | null>(null);
   const recognitionRef = useRef<any>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const phoneInputRef = useRef<HTMLInputElement | null>(null);
+  const activeFieldRef = useRef<'name' | 'phone'>('name');
+  const nameRef = useRef<string>(name);
+  const phoneRef = useRef<string>(phone);
+  const onChangeRef = useRef(onChange);
+  activeFieldRef.current = activeField;
+  nameRef.current = name;
+  phoneRef.current = phone;
+  onChangeRef.current = onChange;
+
+  const focusField = useCallback((field: 'name' | 'phone') => {
+    setActiveField(field);
+    activeFieldRef.current = field;
+    if (typeof window !== 'undefined') {
+      requestAnimationFrame(() => {
+        if (field === 'name') nameInputRef.current?.focus();
+        else phoneInputRef.current?.focus();
+      });
+    }
+  }, []);
 
   // ── Voice: continuous keep-alive until field loses focus ──────────────────
   const startVoice = (field: 'name' | 'phone') => {
@@ -90,12 +129,12 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
             }
             onChange('name', cur.trimEnd());
           } else {
-            let cur = phone;
+            let cur = phone.replace(/\D/g, '').slice(0, 10);
             for (const w of words) {
               const low = w.toLowerCase();
               if (low === 'backspace' || low === 'delete') cur = cur.slice(0, -1);
               else if (low === 'clear' || low === 'clear all') cur = '';
-              else cur += w.replace(/\D/g, '');
+              else cur = (cur + w.replace(/\D/g, '')).slice(0, 10);
             }
             onChange('phone', cur);
           }
@@ -128,34 +167,53 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
 
   // ── Keyboard key press handler ───────────────────────────────────────────
   const pressKey = useCallback((key: string) => {
-    const cur = activeField === 'name' ? name : phone;
+    const field = activeFieldRef.current;
+    const cur = field === 'name' ? nameRef.current : phoneRef.current;
     let nextVal = cur;
     if (key === '⌫') {
       nextVal = cur.slice(0, -1);
+    } else if (key === 'CLR' || key === 'CLEAR') {
+      nextVal = '';
     } else if (key === 'SPACE') {
       nextVal = cur + ' ';
     } else {
       nextVal = cur + key;
     }
-    onChange(activeField, nextVal);
+    if (field === 'phone') {
+      nextVal = nextVal.replace(/\D/g, '').slice(0, 10);
+      phoneRef.current = nextVal;
+      if (nextVal.length > 0 && phoneSkipped) {
+        onSkipPhone?.(false);
+      }
+    } else {
+      nameRef.current = nextVal;
+    }
+    onChangeRef.current(field, nextVal);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('kiosk-screen-update', {
           detail: {
             page: window.location.pathname,
             step: 'Step 1: Patient Identity',
-            active_field: activeField,
+            active_field: field,
             typing_value: nextVal,
-            patient_name: activeField === 'name' ? nextVal : name,
-            patient_phone: activeField === 'phone' ? nextVal : phone,
+            patient_name: field === 'name' ? nextVal : nameRef.current,
+            patient_phone: field === 'phone' ? nextVal : phoneRef.current,
           },
         })
       );
     }
-  }, [activeField, name, phone, onChange]);
+  }, [onSkipPhone, phoneSkipped]);
 
-  // ── Physical Keyboard Support for Seamless Typing ─────────────────────────
+  // ── Physical Keyboard Support & Initial Name Input Focus ─────────────────
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    requestAnimationFrame(() => {
+      if (!document.querySelector('[role="dialog"], [data-floating-board="true"]')) {
+        nameInputRef.current?.focus();
+      }
+    });
+
     const handleKeyDown = (e: KeyboardEvent) => {
       // Never intercept keys typed inside inputs, overlays, FloatingBoard, or Document Scanner
       if (
@@ -180,21 +238,21 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
         e.preventDefault();
         pressKey('⌫');
       } else if (e.key === ' ' || e.key === 'Spacebar') {
-        if (activeField === 'name') {
+        if (activeFieldRef.current === 'name') {
           e.preventDefault();
           pressKey('SPACE');
         }
-      } else if (e.key === 'Tab' || e.key === 'Enter') {
+      } else if (e.key === 'Tab') {
         e.preventDefault();
-        setActiveField(prev => (prev === 'name' ? 'phone' : 'name'));
+        focusField(activeFieldRef.current === 'name' ? 'phone' : 'name');
       } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (activeField === 'name') {
-          if (/^[a-zA-Z\s.'-]$/.test(e.key)) {
+        if (activeFieldRef.current === 'name') {
+          if (/^[a-zA-Z\u0900-\u097F0-9\s.'-]$/.test(e.key)) {
             e.preventDefault();
-            pressKey(e.key.toUpperCase());
+            pressKey(e.key);
           }
-        } else if (activeField === 'phone') {
-          if (/^[0-9+]$/.test(e.key)) {
+        } else if (activeFieldRef.current === 'phone') {
+          if (/^[0-9]$/.test(e.key)) {
             e.preventDefault();
             pressKey(e.key);
           }
@@ -204,7 +262,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeField, pressKey]);
+  }, [focusField, pressKey]);
 
   // ── Styles ────────────────────────────────────────────────────────────────
   const inputStyle: React.CSSProperties = {
@@ -423,7 +481,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
           {/* ── Name Field ── */}
           <div
             style={activeField === 'name' ? fieldWrapActive : fieldWrap}
-            onClick={() => setActiveField('name')}
+            onClick={() => focusField('name')}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
               <label style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(12px, 1.2vw, 14px)', color: '#D91636', letterSpacing: '.12em', textTransform: 'uppercase', fontWeight: 700 }}>
@@ -437,17 +495,23 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <input
+                ref={nameInputRef}
                 type="text"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
                 placeholder="e.g. Jane Doe"
                 value={name}
                 onChange={e => onChange('name', e.target.value)}
+                onKeyDown={e => e.stopPropagation()}
                 onFocus={() => setActiveField('name')}
                 style={inputStyle}
               />
               <button
+                type="button"
                 onClick={e => {
                   e.stopPropagation();
-                  setActiveField('name');
+                  focusField('name');
                   listening && activeField === 'name' ? stopVoice() : startVoice('name');
                 }}
                 style={micBtn(listening && activeField === 'name')}
@@ -474,31 +538,83 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
           {/* ── Phone Field ── */}
           <div
             style={activeField === 'phone' ? fieldWrapActive : fieldWrap}
-            onClick={() => setActiveField('phone')}
+            onClick={() => focusField('phone')}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8 }}>
               <label style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(12px, 1.2vw, 14px)', color: '#D91636', letterSpacing: '.12em', textTransform: 'uppercase', fontWeight: 700 }}>
                 PHONE NUMBER
               </label>
-              {activeField === 'phone' && (
-                <span style={{ fontSize: 11, color: '#D91636', fontFamily: "'Space Grotesk'", fontWeight: 700, letterSpacing: '.06em' }}>
-                  ACTIVE
-                </span>
-              )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {onSkipPhone && (
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      const nextSkip = !phoneSkipped;
+                      onSkipPhone(nextSkip);
+                      focusField(nextSkip ? 'name' : 'phone');
+                    }}
+                    style={{
+                      padding: '3px 9px',
+                      borderRadius: 999,
+                      border: phoneSkipped
+                        ? '1px solid rgba(48, 209, 88, 0.55)'
+                        : '1px solid rgba(255, 255, 255, 0.24)',
+                      background: phoneSkipped ? 'rgba(48, 209, 88, 0.14)' : 'rgba(255, 255, 255, 0.06)',
+                      color: phoneSkipped ? '#86efac' : 'rgba(255, 255, 255, 0.8)',
+                      fontFamily: "'Space Grotesk'",
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      letterSpacing: '.06em',
+                      textTransform: 'uppercase',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {phoneSkipped ? 'SKIPPED • TAP TO ENTER' : 'SKIP NUMBER'}
+                  </button>
+                )}
+                {phone.length > 0 && (
+                  <span style={{ fontSize: 11, color: phone.replace(/\D/g, '').length === 10 ? '#10B981' : '#F59E0B', fontFamily: "'JetBrains Mono', monospace", fontWeight: 700 }}>
+                    {phone.replace(/\D/g, '').length}/10
+                  </span>
+                )}
+                {activeField === 'phone' && (
+                  <span style={{ fontSize: 11, color: '#D91636', fontFamily: "'Space Grotesk'", fontWeight: 700, letterSpacing: '.06em' }}>
+                    ACTIVE
+                  </span>
+                )}
+              </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <input
+                ref={phoneInputRef}
                 type="tel"
-                placeholder="10-digit mobile number"
+                inputMode="numeric"
+                pattern="[0-9]{10}"
+                maxLength={10}
+                placeholder={phoneSkipped ? 'Phone number skipped (optional)' : '10-digit mobile number'}
                 value={phone}
-                onChange={e => onChange('phone', e.target.value)}
-                onFocus={() => setActiveField('phone')}
-                style={inputStyle}
+                onChange={e => {
+                  const clean = e.target.value.replace(/\D/g, '').slice(0, 10);
+                  if (clean && phoneSkipped) onSkipPhone?.(false);
+                  onChange('phone', clean);
+                }}
+                onKeyDown={e => e.stopPropagation()}
+                onFocus={() => {
+                  if (phoneSkipped) onSkipPhone?.(false);
+                  setActiveField('phone');
+                }}
+                style={{
+                  ...inputStyle,
+                  opacity: phoneSkipped && !phone ? 0.55 : 1,
+                }}
               />
               <button
+                type="button"
                 onClick={e => {
                   e.stopPropagation();
-                  setActiveField('phone');
+                  if (phoneSkipped) onSkipPhone?.(false);
+                  focusField('phone');
                   listening && activeField === 'phone' ? stopVoice() : startVoice('phone');
                 }}
                 style={micBtn(listening && activeField === 'phone')}
@@ -550,15 +666,37 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
           }}>
             {scanSummary ? `SCANNED: ${scanSummary.toUpperCase()} • RESCAN DOCUMENT` : 'SCAN DOCUMENT'}
           </p>
+          {scanAutofill && (scanAutofill.matchedDeptName || scanAutofill.matchedDoctorName) && (
+            <p style={{
+              fontFamily: "'Space Grotesk'",
+              fontSize: 11.5,
+              color: '#86efac',
+              fontWeight: 600,
+              margin: '4px 0 0',
+              letterSpacing: '.03em',
+            }}>
+              DB AUTO-FILL READY:
+              {scanAutofill.matchedDeptName ? ` ${scanAutofill.matchedDeptName}` : ''}
+              {scanAutofill.matchedDoctorName ? ` • ${scanAutofill.matchedDoctorName}` : ''}
+            </p>
+          )}
         </button>
 
         <DocumentScannerModal
           isOpen={scannerOpen}
-          onClose={() => setScannerOpen(false)}
+          onClose={() => {
+            setScannerOpen(false);
+            if (!nameRef.current.trim()) {
+              focusField('name');
+            }
+          }}
           onScanApplied={(scanRes: DocumentScanResult) => {
             if (scanRes.patient_name) onChange('name', scanRes.patient_name);
             if (scanRes.phone) onChange('phone', scanRes.phone);
-            setScanSummary(scanRes.document_type || 'Document');
+            const parts = [scanRes.document_type || 'Document'];
+            if (scanRes.department_name) parts.push(scanRes.department_name);
+            if (scanRes.matched_doctor_db && scanRes.doctor_name) parts.push(scanRes.doctor_name);
+            setScanSummary(parts.join(' • '));
           }}
         />
       </div>
@@ -583,8 +721,9 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
             const active = activeField === f;
             return (
               <button
+                type="button"
                 key={f}
-                onClick={() => setActiveField(f)}
+                onClick={() => focusField(f)}
                 style={{
                   padding: '8px 28px',
                   borderRadius: 24,
@@ -743,11 +882,16 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
                       style={{
                         ...kbKeyStyle,
                         flex: 1,
-                        fontSize: 'clamp(28px, 2.5vw, 36px)',
+                        fontSize: k === 'CLR' ? 'clamp(14px, 1.3vw, 18px)' : 'clamp(28px, 2.5vw, 36px)',
+                        letterSpacing: k === 'CLR' ? '.06em' : undefined,
                         ...(k === '⌫' ? {
                           background: 'rgba(255, 80, 80, 0.15)',
                           borderColor: 'rgba(255, 80, 80, 0.4)',
                           color: '#ff6b6b'
+                        } : k === 'CLR' ? {
+                          background: 'rgba(217, 22, 54, 0.14)',
+                          borderColor: 'rgba(217, 22, 54, 0.45)',
+                          color: '#fff'
                         } : {})
                       }}
                     >

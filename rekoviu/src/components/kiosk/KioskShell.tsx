@@ -18,6 +18,7 @@ interface KioskShellProps {
   onNext?: () => void;
   hideFooter?: boolean;
   extraFooterActions?: React.ReactNode;
+  bottomPanel?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -31,6 +32,7 @@ export function KioskShell({
   onNext,
   hideFooter = false,
   extraFooterActions,
+  bottomPanel,
   children,
 }: KioskShellProps) {
   const {
@@ -160,19 +162,6 @@ export function KioskShell({
 
   return (
     <>
-      <style dangerouslySetInnerHTML={{ __html: `
-        .kiosk-step-wrap {
-          position: relative;
-        }
-        @media (min-width: 768px) {
-          .kiosk-session-pill {
-            position: absolute;
-            left: 0;
-            top: 2px;
-            z-index: 2;
-          }
-        }
-      ` }} />
       {(transition.active || uploadState.isOpen) && (
         <div
           aria-hidden="true"
@@ -207,17 +196,17 @@ export function KioskShell({
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
-          paddingTop: 52,
+          paddingTop: 58,
         }}
       >
         <div
           ref={scrollRef}
           data-gesture-scroll="true"
           style={{
-            flex: 1,
+            flex: '0 1 auto',
             minHeight: 0,
             overflowY: 'auto',
-            padding: '0px 28px 4px',
+            padding: '2px 28px 6px',
             touchAction: 'pan-y pinch-zoom',
           }}
           onTouchStart={handleTouchStart}
@@ -229,7 +218,7 @@ export function KioskShell({
               maxWidth: (activeStep === 'vitals' || isIdentity || activeStep === 'details') ? '100%' : maxWidth,
               width: '100%',
               margin: '0 auto',
-              paddingBottom: activeStep === 'vitals' ? 4 : 8,
+              paddingBottom: activeStep === 'vitals' ? 4 : 6,
               transform: `scale(${scale})`,
               transformOrigin: 'top center',
               transition: pinchRef.current
@@ -237,15 +226,13 @@ export function KioskShell({
                 : 'transform 0.2s ease, max-width 0.3s ease',
             }}
           >
-            {/* Top Telemetry + Step Map Row (inline on desktop to eliminate empty top gap) */}
-            <div className="kiosk-step-wrap">
-              {sessionId && (
+            {sessionId && (
+              <div style={{ marginBottom: 4 }}>
                 <div
                   className="kiosk-session-pill"
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
-                    marginBottom: 4,
                     fontFamily: "'Space Grotesk', monospace",
                     fontSize: 10.5,
                     color: 'rgba(255,255,255,0.75)',
@@ -258,17 +245,71 @@ export function KioskShell({
                 >
                   SESSION: {sessionId.slice(0, 8).toUpperCase()}
                 </div>
-              )}
+              </div>
+            )}
 
-            {/* Interactive Clickable Step Map */}
-            <div
+            {children}
+          </div>
+        </div>
+
+        {/* Unified Bottom Action + 5-Step Progress Dock (hugs directly below step content) */}
+        {!hideFooter && !ticket && (
+          <div
+            style={{
+              padding: '10px 28px',
+              marginTop: 4,
+              borderTop: '1px solid var(--border-color)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 12,
+              flexWrap: 'wrap',
+              background: 'var(--bg-main)',
+              backdropFilter: 'blur(12px)',
+              flexShrink: 0,
+            }}
+          >
+            <button
+              onClick={onBack}
+              disabled={isBusy}
+              style={{
+                padding: '9px 18px',
+                background: 'none',
+                border: '1px solid var(--border-color)',
+                color: 'var(--text-primary)',
+                fontFamily: "'Space Grotesk'",
+                fontSize: 'clamp(13px, 1.2vw, 16px)',
+                fontWeight: 700,
+                letterSpacing: '.1em',
+                textTransform: 'uppercase',
+                cursor: isBusy ? 'not-allowed' : 'pointer',
+                opacity: isBusy ? 0.4 : 1,
+                transition: 'all 0.2s',
+                flexShrink: 0,
+              }}
+              onMouseEnter={(e) => {
+                if (!isBusy) {
+                  e.currentTarget.style.borderColor = '#D91636';
+                  e.currentTarget.style.color = '#D91636';
+                }
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.borderColor = 'var(--border-color)';
+                e.currentTarget.style.color = 'var(--text-primary)';
+              }}
+            >
+              {backLabel}
+            </button>
+
+            {/* Interactive 5-Step Progress Map */}
+            <nav
+              aria-label="Kiosk steps"
               style={{
                 display: 'flex',
                 justifyContent: 'center',
                 alignItems: 'center',
-                gap: 5,
+                gap: 4,
                 flexWrap: 'wrap',
-                marginBottom: 7,
               }}
             >
               {steps.map((s, idx) => {
@@ -306,29 +347,29 @@ export function KioskShell({
                               ? 'rgba(217, 22, 54, 0.5)'
                               : 'rgba(255,255,255,0.12)'
                         }`,
-                        borderRadius: 11,
-                        padding: '5px 11px',
-                        minWidth: 104,
+                        borderRadius: 10,
+                        padding: '4px 9px',
+                        minWidth: 92,
                         display: 'flex',
                         flexDirection: 'row',
                         alignItems: 'center',
-                        gap: 8,
+                        gap: 7,
                         cursor: isClickable ? 'pointer' : isActive ? 'default' : 'not-allowed',
                         opacity: s.unlocked || isActive ? 1 : 0.45,
                         transition: 'all 0.2s ease',
-                        boxShadow: isActive ? '0 0 18px rgba(217, 22, 54, 0.28)' : 'none',
+                        boxShadow: isActive ? '0 0 16px rgba(217, 22, 54, 0.28)' : 'none',
                       }}
                     >
                       <div
                         style={{
-                          width: 22,
-                          height: 22,
+                          width: 20,
+                          height: 20,
                           borderRadius: '50%',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
                           fontFamily: "'Space Grotesk'",
-                          fontSize: 11.5,
+                          fontSize: 11,
                           fontWeight: 700,
                           background: isActive
                             ? '#D91636'
@@ -345,7 +386,7 @@ export function KioskShell({
                         <span
                           style={{
                             fontFamily: "'Space Grotesk'",
-                            fontSize: 12,
+                            fontSize: 11.5,
                             fontWeight: 700,
                             lineHeight: 1.1,
                             color: isActive || s.complete ? '#ffffff' : 'var(--text-secondary)',
@@ -357,7 +398,7 @@ export function KioskShell({
                         <span
                           style={{
                             fontFamily: "'Space Grotesk'",
-                            fontSize: 9.5,
+                            fontSize: 9,
                             lineHeight: 1.15,
                             color: s.preview
                               ? s.complete
@@ -365,7 +406,7 @@ export function KioskShell({
                                 : '#ff8a9e'
                               : 'rgba(255,255,255,0.4)',
                             marginTop: 1,
-                            maxWidth: 78,
+                            maxWidth: 68,
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
@@ -380,7 +421,7 @@ export function KioskShell({
                       <div
                         className="mobile-hidden"
                         style={{
-                          width: 14,
+                          width: 10,
                           height: 2,
                           background: s.complete
                             ? '#D91636'
@@ -391,60 +432,9 @@ export function KioskShell({
                   </React.Fragment>
                 );
               })}
-            </div>
-            </div>
+            </nav>
 
-            {children}
-          </div>
-        </div>
-
-        {/* Bottom Navigation Bar */}
-        {!hideFooter && !ticket && (
-          <div
-            style={{
-              padding: '9px 28px',
-              marginTop: 0,
-              borderTop: '1px solid var(--border-color)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              background: 'var(--bg-main)',
-              backdropFilter: 'blur(12px)',
-              flexShrink: 0,
-            }}
-          >
-            <button
-              onClick={onBack}
-              disabled={isBusy}
-              style={{
-                padding: '10px 22px',
-                background: 'none',
-                border: '1px solid var(--border-color)',
-                color: 'var(--text-primary)',
-                fontFamily: "'Space Grotesk'",
-                fontSize: 'clamp(14px, 1.35vw, 17px)',
-                fontWeight: 700,
-                letterSpacing: '.1em',
-                textTransform: 'uppercase',
-                cursor: isBusy ? 'not-allowed' : 'pointer',
-                opacity: isBusy ? 0.4 : 1,
-                transition: 'all 0.2s',
-              }}
-              onMouseEnter={(e) => {
-                if (!isBusy) {
-                  e.currentTarget.style.borderColor = '#D91636';
-                  e.currentTarget.style.color = '#D91636';
-                }
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = 'var(--border-color)';
-                e.currentTarget.style.color = 'var(--text-primary)';
-              }}
-            >
-              {backLabel}
-            </button>
-
-            <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexShrink: 0 }}>
               {extraFooterActions}
 
               {onNext && (
@@ -452,12 +442,12 @@ export function KioskShell({
                   onClick={onNext}
                   disabled={nextDisabled || isBusy}
                   style={{
-                    padding: '11px 32px',
+                    padding: '10px 26px',
                     background: isBusy ? 'rgba(180,10,35,0.85)' : '#D91636',
                     border: 'none',
                     color: '#fff',
                     fontFamily: "'Space Grotesk'",
-                    fontSize: 'clamp(16px, 1.7vw, 20px)',
+                    fontSize: 'clamp(14px, 1.4vw, 18px)',
                     fontWeight: 700,
                     letterSpacing: '.1em',
                     textTransform: 'uppercase',
@@ -467,7 +457,7 @@ export function KioskShell({
                     display: 'flex',
                     alignItems: 'center',
                     gap: 10,
-                    minWidth: 180,
+                    minWidth: 160,
                     justifyContent: 'center',
                   }}
                 >
@@ -492,6 +482,24 @@ export function KioskShell({
                   )}
                 </button>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Optional Bottom Dock Below Footer (e.g. Attached Documents Tray) */}
+        {bottomPanel && !ticket && (
+          <div
+            style={{
+              flex: '1 0 auto',
+              minHeight: 0,
+              padding: '8px 28px 12px',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'center',
+            }}
+          >
+            <div style={{ maxWidth: activeStep === 'details' ? '100%' : maxWidth, width: '100%', margin: '0 auto' }}>
+              {bottomPanel}
             </div>
           </div>
         )}

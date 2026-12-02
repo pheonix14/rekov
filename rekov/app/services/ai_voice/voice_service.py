@@ -18,13 +18,19 @@ if _root_env.exists():
     load_dotenv(_root_env)
 
 from app.core.config import settings
-from app.services.ai_voice.medical_classifier import classify as medical_classify
+from app.services.ai_voice.medical_classifier import (
+    DEPT_META,
+    classify as medical_classify,
+    normalize_bilingual_text,
+    _detect_lang as detect_bilingual_lang,
+)
 from app.services.ai_voice.llm_brain import (
     warm_llm_async,
     build_rag_system_prompt,
     generate_llm_reply,
     clean_reply_text,
     clean_room_label,
+    clean_doctor_name,
     clean_fee_value,
 )
 
@@ -89,15 +95,15 @@ def _build_db_context() -> str:
 def _get_dynamic_system_prompt() -> str:
     base_db = _build_db_context()
     
-    # Try fetching recent tickets
+    # Try fetching recent anonymized token queue counts without personal identifiers
     recent_tickets_context = ""
     try:
         from app.services.queue_service import queue_service
         all_tickets = queue_service.get_all_tickets()
         if all_tickets:
-            recent_tickets_context = "\n\n-- RECENT APPOINTMENT TICKETS --\n"
-            for t in sorted(all_tickets, key=lambda x: x.created_at, reverse=True)[:10]:
-                recent_tickets_context += f"  TICKET: {t.token_number} | Patient: {t.patient_name} | Dept: {t.department_name} | Doctor: {t.doctor_name} | Room: {t.room_number}\n"
+            recent_tickets_context = "\n\n-- ACTIVE QUEUE OVERVIEW (ANONYMIZED) --\n"
+            for t in sorted(all_tickets, key=lambda x: x.created_at, reverse=True)[:8]:
+                recent_tickets_context += f"  TOKEN: {t.token_number} | Dept: {t.department_name} | Doctor: {t.doctor_name} | Room: {t.room_number} | Status: {t.status}\n"
     except Exception:
         pass
 
@@ -176,6 +182,7 @@ def _save_session_disk(session_id: str) -> None:
             "dept_id": sess.get("dept_id"),
             "doctor": sess.get("doctor"),
             "patient_name": sess.get("patient_name"),
+            "preferred_lang": sess.get("preferred_lang"),
             "intake": sess.get("intake"),
             "booked_tickets": (sess.get("booked_tickets") or [])[-10:],
         }
@@ -215,20 +222,19 @@ def get_session_history(session_id: str) -> List[dict]:
     return []
 
 def _detect_language(text: str) -> str:
-    """Detect script/language from text."""
+    """Detect script/language from text, including Romanized Hinglish."""
     for ch in text:
         cp = ord(ch)
         if 0x0900 <= cp <= 0x097F: return "hi"
         if 0x0980 <= cp <= 0x09FF: return "bn"
         if 0x0B80 <= cp <= 0x0BFF: return "ta"
         if 0x0C00 <= cp <= 0x0C7F: return "te"
-        if 0x0900 <= cp <= 0x097F: return "mr"  # Devanagari shared
         if 0x0A80 <= cp <= 0x0AFF: return "gu"
         if 0x0C80 <= cp <= 0x0CFF: return "kn"
         if 0x0D00 <= cp <= 0x0D7F: return "ml"
         if 0x0A00 <= cp <= 0x0A7F: return "pa"
         if 0x0600 <= cp <= 0x06FF: return "ur"
-    return "en"
+    return detect_bilingual_lang(text)
 
 
 # Keyword-to-department mapping covering English + Hindi + common Hinglish + regional dialects
@@ -262,8 +268,8 @@ _DEPT_KEYWORDS = {
         "hi": ["aankh", "ankhon", "aakh", "dhundhla", "chashma", "ankhon me chhubhan", "eye pain"],
     },
     "dep_ent": {
-        "en": ["ear", "nose", "throat", "sinus", "snoring", "deaf", "hearing", "tonsil"],
-        "hi": ["kaan", "naak", "gala", "kan me dard", "naak band", "gala kharab", "tonsil"],
+        "en": ["ear", "nose", "throat", "sore throat", "sinus", "snoring", "deaf", "hearing", "tonsil"],
+        "hi": ["kaan", "naak", "gala", "kan me dard", "naak band", "gala kharab", "tonsil", "khichkhich"],
     },
     "dep_derm": {
         "en": ["skin", "rash", "allergy", "itch", "pimple", "hair", "dermatology", "fungal"],
@@ -274,8 +280,8 @@ _DEPT_KEYWORDS = {
         "hi": ["mahila", "period", "mc problem", "pregnancy", "garbh", "pet me dard lady"],
     },
     "dep_gastro": {
-        "en": ["stomach", "liver", "digestion", "acidity", "gas", "constipation", "diarrhea", "ulcer"],
-        "hi": ["pet", "gas", "acidity", "kabz", "khana nahi pach raha", "pet dard", "kabaj"],
+        "en": ["stomach", "upset stomach", "stomach upset", "food poisoning", "indigestion", "liver", "digestion", "acidity", "gas", "constipation", "diarrhea", "loose motion", "ulcer"],
+        "hi": ["pet", "pet kharab", "badhazmi", "hazma", "gas", "acidity", "kabz", "khana nahi pach raha", "pet dard", "kabaj", "dast", "marod", "apach"],
     },
     "dep_pulm": {
         "en": ["asthma", "lungs", "breathing", "wheezing", "chest tightness", "respiratory"],
@@ -312,6 +318,7 @@ _DEPT_KEYWORDS = {
 # Replies in detected language (ZERO EMOJIS)
 _GREETINGS = {
     "en": "Hi! What health issue can I help you with today?",
+    "hinglish": "Namaste! Aaj main aapki sehat se judi kya madad kar sakta hoon?",
     "hi": "नमस्ते! आज मैं आपकी क्या मदद कर सकता हूँ?",
     "bn": "নমস্কার! আমি RITMO সহায়ক। আজ আপনার কী সমস্যা?",
     "ta": "வணக்கம்! நான் RITMO உதவியாளர். இன்று என்ன உதவி வேண்டும்?",
@@ -326,8 +333,8 @@ _GREETINGS = {
 
 
 def _match_department(text: str, lang: str) -> str | None:
-    """Match user text to a department ID using comprehensive symptom rules."""
-    lower = text.lower()
+    """Match user text (including Hindi/Hinglish typos) to a department ID using clinical rules."""
+    lower = normalize_bilingual_text(text)
     # Check all departments in prioritized clinical order
     dept_order = ["dep_emg", "dep_card", "dep_ortho", "dep_neuro", "dep_pulm", "dep_gastro",
                   "dep_ophta", "dep_ent", "dep_derm", "dep_gyn", "dep_psych", "dep_uro",
@@ -425,25 +432,34 @@ def classify_speech_intent(user_message: str, hf_api_token: str | None) -> dict:
             "is_nonsense": is_nonsense,
             "lang": lang,
             "department": result.get("department", "General Medicine"),
+            "dept_id": result.get("dept_id"),
+            "code": result.get("code", "GEN"),
             "urgency": result.get("urgency", "LOW"),
             "is_emergency": is_emergency,
+            "matched_terms": result.get("matched_terms", []),
+            "normalized_text": result.get("normalized_text", user_message),
+            "clinical_meaning": result.get("clinical_meaning", ""),
         }
     except Exception as e:
         print(f"[CLASSIFIER] Error: {e} — using basic heuristic")
         lang = _detect_language(user_message)
-        lower = user_message.lower()
+        lower = normalize_bilingual_text(user_message)
         words = lower.split()
         confirm_words = ["yes", "haan", "ha", "sure", "ok", "okay", "theek", "bilkul", "proceed", "confirm"]
         deny_words = ["no", "nahi", "nahin", "naa", "cancel", "mat", "ruko"]
         emg_words = ["emergency", "accident", "unconscious", "behosh", "girgya", "naali", "bachao", "bleeding"]
         if any(w in words for w in confirm_words) and len(words) <= 4:
-            return {"intent": "CONFIRM", "is_nonsense": False, "lang": lang, "department": "General Medicine", "urgency": "LOW", "is_emergency": False}
+            return {"intent": "CONFIRM", "is_nonsense": False, "lang": lang, "department": "General Medicine", "dept_id": "dep_gen", "code": "GEN", "urgency": "LOW", "is_emergency": False, "matched_terms": [], "normalized_text": lower, "clinical_meaning": ""}
         if any(w in words for w in deny_words) and len(words) <= 3:
-            return {"intent": "DENY", "is_nonsense": False, "lang": lang, "department": "General Medicine", "urgency": "LOW", "is_emergency": False}
+            return {"intent": "DENY", "is_nonsense": False, "lang": lang, "department": "General Medicine", "dept_id": "dep_gen", "code": "GEN", "urgency": "LOW", "is_emergency": False, "matched_terms": [], "normalized_text": lower, "clinical_meaning": ""}
         is_emg = any(kw in lower for kw in emg_words)
         return {"intent": "MEDICAL", "is_nonsense": False, "lang": lang,
                 "department": "Emergency" if is_emg else "General Medicine",
-                "urgency": "HIGH" if is_emg else "LOW", "is_emergency": is_emg}
+                "dept_id": "dep_emg" if is_emg else "dep_gen",
+                "code": "EMG" if is_emg else "GEN",
+                "urgency": "HIGH" if is_emg else "LOW", "is_emergency": is_emg,
+                "matched_terms": [],
+                "normalized_text": lower, "clinical_meaning": ""}
 
 
 def _extract_name_from_text(text: str, is_explicit_name_turn: bool = False) -> str:
@@ -487,10 +503,12 @@ def _extract_name_from_text(text: str, is_explicit_name_turn: bool = False) -> s
 
 
 def _extract_phone_from_text(text: str) -> str:
-    """Extract 10-digit mobile number from digits or spoken number words."""
-    digits = re.sub(r"\D", "", text)
-    if len(digits) >= 10:
-        return digits[-10:]
+    """Extract an exact 10-digit mobile number from digits or spoken number words, or '' if invalid."""
+    digits = re.sub(r"\D", "", text or "")
+    if len(digits) == 10:
+        return digits
+    if len(digits) > 10:
+        return ""
     num_map = {
         "zero": "0", "shunya": "0", "sunya": "0", "one": "1", "ek": "1", "two": "2", "do": "2",
         "three": "3", "teen": "3", "four": "4", "char": "4", "chaar": "4",
@@ -499,17 +517,15 @@ def _extract_phone_from_text(text: str) -> str:
         "nine": "9", "nau": "9", "no": "9"
     }
     extracted_digits = []
-    for w in text.lower().replace("-", " ").replace(",", " ").split():
+    for w in (text or "").lower().replace("-", " ").replace(",", " ").split():
         if w in num_map:
             extracted_digits.append(num_map[w])
         elif w.isdigit():
             extracted_digits.append(w)
     combined = "".join(extracted_digits)
-    if len(combined) >= 10:
-        return combined[-10:]
-    elif len(combined) >= 4:
+    if len(combined) == 10:
         return combined
-    return digits if digits else "9876543210"
+    return ""
 
 
 def _extract_age_from_text(text: str) -> int:
@@ -533,18 +549,18 @@ def _booking_reply(t_dict: dict, lang: str) -> str:
     """Build the post-booking confirmation reply cleanly without forced IVR prompts."""
     name = t_dict["patient_name"]
     token = t_dict["token_number"]
-    doc = t_dict["doctor_name"]
+    doc = clean_doctor_name(t_dict.get("doctor_name"))
     dept = t_dict["department_name"]
     room_lbl = clean_room_label(t_dict["room_number"])
     if lang in ["hi", "hinglish"]:
         return (
             f"Badhai ho {name} ji! Aapka token {token} confirm ho gaya hai — "
-            f"Dr. {doc} ({dept}), {room_lbl}. "
+            f"{doc} ({dept}), {room_lbl}. "
             f"Aapki digital receipt screen par taiyar hai. Kya aur koi madad chahiye?"
         )
     return (
         f"Your appointment token {token} is confirmed for {name} "
-        f"with Dr. {doc} in {dept} ({room_lbl}). Your digital receipt is ready on screen. "
+        f"with {doc} in {dept} ({room_lbl}). Your digital receipt is ready on screen. "
         f"Let me know if you need anything else."
     )
 
@@ -552,20 +568,28 @@ def _booking_reply(t_dict: dict, lang: str) -> str:
 def _execute_ticket_booking(
     dept_id: str = "dep_gen",
     doctor_id: str | None = None,
-    patient_name: str = "Guest Patient",
-    patient_phone: str = "9999999999",
+    patient_name: str = "",
+    patient_phone: str = "",
     patient_age: int = 30,
+    patient_gender: str = "O",
     priority: str = "STANDARD",
     reg_number: str | None = None,
+    session_id: str | None = None,
+    attached_docs: list | None = None,
+    skip_auto_whatsapp: bool = False,
 ) -> dict:
     """
     Directly creates the ticket in SQLite via queue_service.
-    Generates real token number (e.g. GEN-1, CARD-1), logs to receipts.csv,
-    updates offline JSON snapshots and returns the complete ticket dict.
+    Strictly requires real patient name + 10-digit phone number (no guest/dummy fallbacks).
     """
+    from app.services.queue_service import queue_service
+    from app.schemas.kiosk_schemas import (
+        TicketCreateRequest, PatientRegistration, VitalsInput, validate_patient_identity
+    )
+
+    clean_name, phone_val = validate_patient_identity(patient_name, patient_phone)
+
     try:
-        from app.services.queue_service import queue_service
-        from app.schemas.kiosk_schemas import TicketCreateRequest, PatientRegistration, VitalsInput
 
         if not dept_id or dept_id not in queue_service.departments:
             dept_id = "dep_gen"
@@ -574,10 +598,6 @@ def _execute_ticket_booking(
             best_doc = _get_best_doctor(dept_id)
             if best_doc and "id" in best_doc:
                 doctor_id = best_doc["id"]
-
-        clean_name = (patient_name or "Guest Patient").strip()
-        if clean_name.lower() in ["patient", "user", "me", "myself", "mera", "self", "kiosk", "none", "guest"]:
-            clean_name = "Guest Patient"
 
         vitals = None
         if priority == "EMERGENCY" or dept_id == "dep_emg":
@@ -592,11 +612,14 @@ def _execute_ticket_booking(
             patient=PatientRegistration(
                 national_id=f"VOICE-{uuid.uuid4().hex[:6].upper()}",
                 full_name=clean_name,
-                phone=patient_phone or "9999999999",
+                phone=phone_val,
                 age=patient_age or 30,
-                gender="O"
+                gender=(patient_gender or "O"),
             ),
-            payment_method="EXPRESS_CARD"
+            payment_method="EXPRESS_CARD",
+            session_id=session_id,
+            attached_docs=attached_docs or [],
+            skip_auto_whatsapp=skip_auto_whatsapp,
         )
 
         ticket = queue_service.create_ticket(req)
@@ -633,6 +656,7 @@ def _execute_ticket_booking(
         return {
             "ticket_id": ticket.ticket_id,
             "reg_number": reg_number or "",
+            "session_id": session_id or ticket.session_id or "",
             "token_number": ticket.token_number,
             "department_id": ticket.department_id,
             "department_name": ticket.department_name,
@@ -648,6 +672,8 @@ def _execute_ticket_booking(
             "created_at": ticket.created_at,
             "estimated_call_time": ticket.estimated_call_time
         }
+    except ValueError:
+        raise
     except Exception as err:
         print(f"[AI Voice] Error executing ticket booking in queue_service: {err}")
         return {
@@ -658,8 +684,8 @@ def _execute_ticket_booking(
             "doctor_id": doctor_id or "",
             "doctor_name": "Duty Specialist",
             "room_number": "Room 101",
-            "patient_name": patient_name or "Guest Patient",
-            "patient_phone": patient_phone or "9999999999",
+            "patient_name": clean_name,
+            "patient_phone": phone_val,
             "status": "WAITING",
             "priority_level": priority,
             "triage_score": 1,
@@ -690,6 +716,42 @@ def _hydrate_session_from_client(
         if len(history) > 1 and sess_data.get("offline_step") in (None, "greeting"):
             sess_data["offline_step"] = "done" if sess_data.get("last_ticket") else "ask_symptom"
 
+    # Reconstruct clinical context from client history if server reloaded mid-conversation
+    if history and not sess_data.get("last_clinical_context") and not sess_data.get("last_ticket"):
+        for m in reversed(history):
+            if m.get("role") != "user":
+                continue
+            txt = (m.get("content") or "").strip()
+            if not txt:
+                continue
+            h_cls = medical_classify(txt)
+            if h_cls.get("intent") == "MEDICAL" and h_cls.get("matched_terms"):
+                d_id = h_cls.get("dept_id") or "dep_gen"
+                doc = _get_best_doctor(d_id)
+                sess_data["last_clinical_context"] = {
+                    "dept_id": d_id,
+                    "department": h_cls.get("department") or _get_dept_name(d_id),
+                    "dept_code": h_cls.get("code") or DEPT_META.get(d_id, ("General Medicine", "GEN"))[1],
+                    "problem_text": txt,
+                    "normalized_text": h_cls.get("normalized_text", txt),
+                    "urgency": h_cls.get("urgency", "MEDIUM"),
+                    "matched_terms": h_cls.get("matched_terms", []),
+                    "doctor_id": doc.get("id", "") if doc else "",
+                    "doctor_name": doc.get("name", "Duty Specialist") if doc else "Duty Specialist",
+                    "lang": h_cls.get("lang", "en"),
+                }
+                if not sess_data.get("pending_action"):
+                    sess_data["pending_action"] = {
+                        "action": "BOOK_TICKET",
+                        "stage": "AWAITING_CONFIRM",
+                        "dept_id": d_id,
+                        "doctor_id": doc.get("id", "") if doc else "",
+                        "doctor_name": doc.get("name", "Duty Specialist") if doc else "Duty Specialist",
+                        "patient_name": "",
+                        "priority": "EMERGENCY" if d_id == "dep_emg" else "STANDARD",
+                    }
+                break
+
 
 def _reply_and_save(sid: str, history: List[dict], reply: str, **extra) -> dict:
     """Append assistant turn if needed, sanitize formatting, persist session to disk, and return response dict."""
@@ -708,31 +770,430 @@ def _reply_and_save(sid: str, history: List[dict], reply: str, **extra) -> dict:
         out["backend"] = extra["backend"]
     if "intake_stage" in extra:
         out["intake_stage"] = extra["intake_stage"]
+    if "quick_replies" in extra and extra["quick_replies"] is not None:
+        out["quick_replies"] = extra["quick_replies"]
     return out
+
+
+_LANGUAGE_CHOICES: Dict[str, tuple[str, str, str]] = {
+    "english": ("en-IN", "en", "English"),
+    "eng": ("en-IN", "en", "English"),
+    "angrezi": ("en-IN", "en", "English"),
+    "hindi": ("hi-IN", "hi", "Hindi"),
+    "हिन्दी": ("hi-IN", "hi", "Hindi"),
+    "हिंदी": ("hi-IN", "hi", "Hindi"),
+    "hinglish": ("hi-IN", "hinglish", "Hindi"),
+    "tamil": ("ta-IN", "ta", "Tamil"),
+    "தமிழ்": ("ta-IN", "ta", "Tamil"),
+    "telugu": ("te-IN", "te", "Telugu"),
+    "bengali": ("bn-IN", "bn", "Bengali"),
+    "bangla": ("bn-IN", "bn", "Bengali"),
+    "kannada": ("kn-IN", "kn", "Kannada"),
+    "marathi": ("mr-IN", "mr", "Marathi"),
+    "gujarati": ("gu-IN", "gu", "Gujarati"),
+    "punjabi": ("pa-IN", "pa", "Punjabi"),
+    "malayalam": ("ml-IN", "ml", "Malayalam"),
+}
+
+
+def _extract_requested_language(text: str) -> Optional[tuple[str, str, str]]:
+    raw = (text or "").strip().lower()
+    if not raw:
+        return None
+    for kw, info in _LANGUAGE_CHOICES.items():
+        if any(ord(c) > 127 for c in kw):
+            if kw in raw:
+                return info
+        elif re.search(rf"\b{re.escape(kw)}\b", raw):
+            return info
+    return None
+
+
+def _build_language_set_response(
+    sid: str,
+    sess_data: dict,
+    history: List[dict],
+    sp_lang: str,
+    short_l: str,
+    label: str,
+) -> dict:
+    from app.services.ai_voice.intake_flow import get_random_greeting
+
+    sess_data["preferred_lang"] = sp_lang
+    intake = sess_data.setdefault("intake", {})
+    intake["lang"] = short_l if short_l in ("hi", "hinglish") else "en"
+    prev_stage = intake.get("stage") or "START"
+    next_stage = "ASK_NAME" if prev_stage in ("CHOOSE_LANGUAGE", "START", "") else prev_stage
+    intake["stage"] = next_stage
+    if short_l in ("hi", "hinglish"):
+        reply = (
+            f"Theek hai, bhasha {label} par set kar di gayi hai. {get_random_greeting('hi')}"
+        )
+    else:
+        reply = (
+            f"Okay, language set to {label}. First, please tell me your full name (first and last name) so we can begin your registration."
+        )
+    return _reply_and_save(
+        sid,
+        history,
+        reply,
+        action="SET_LANGUAGE",
+        action_data={"speech_lang": sp_lang, "lang": short_l, "label": label},
+        backend="fast:language-lock",
+        intake_stage=next_stage,
+    )
 
 
 def start_guided_greeting(
     session_id: Optional[str] = None,
-    lang: str = "en",
+    lang: str = "en-IN",
     reset: bool = False,
 ) -> dict:
-    """Return an instant warm AI greeting without trapping the user in a rigid name loop."""
+    """Start at the interactive Main Menu (1. Booking, 2. See Existing Status, 3. Check Doctors) with clickable options."""
+    from app.services.ai_voice.intake_flow import MENU_QUICK_REPLIES, _menu_reply_text
+
     sid, history = get_or_create_session(session_id)
     sess_data = get_session_data(sid)
-    if reset or not (sess_data.get("intake") or {}).get("stage"):
-        sess_data["intake"] = {"stage": "START"}
     norm_lang = "hi" if (lang or "").lower().startswith("hi") else "en"
-    greet_msg = (
-        "Namaste! Main RITMO AI assistant hoon. Aap apni takleef, doctors ya fees pooch sakte hain, ya appointment book karne ke liye bol sakte hain."
-        if norm_lang == "hi"
-        else "Hello! I am your RITMO hospital AI assistant. Ask me about symptoms, available doctors, fees, or tell me if you want to book an appointment."
-    )
+    if reset or not (sess_data.get("intake") or {}).get("stage"):
+        sess_data["intake"] = {"stage": "MAIN_MENU", "lang": norm_lang}
+        sess_data["preferred_lang"] = lang or "en-IN"
+    cur_stage = (sess_data.get("intake") or {}).get("stage") or "MAIN_MENU"
+    greet_msg = _menu_reply_text(norm_lang)
     return _reply_and_save(
         sid,
         history,
         greet_msg,
-        backend="fast:greeting",
-        intake_stage=sess_data["intake"].get("stage", "START"),
+        quick_replies=MENU_QUICK_REPLIES,
+        backend="scripted:main-menu",
+        intake_stage=cur_stage,
+    )
+
+
+def handle_chat_file_upload(
+    *,
+    session_id: Optional[str],
+    file_bytes: bytes,
+    filename: str,
+    content_type: str = "",
+    purpose: str = "auto",
+    screen_context: Optional[dict] = None,
+) -> dict:
+    """
+    Unified file handler for Web UI / Telegram / WhatsApp chat uploads:
+      - In status mode (or when purpose='status_receipt'): decodes QR code from PDF/image receipt,
+        looks up live ticket & queue position, and answers via Qwen.
+      - In booking document upload (or general document mode): persists PDF/image onto server
+        under `rekov/data/patient_docs/{session_id}/` + MobileSession DB and prompts Done/Skip.
+    """
+    sid, history = get_or_create_session(session_id)
+    sess_data = get_session_data(sid)
+    intake = sess_data.setdefault("intake", {})
+    stage = str(intake.get("stage") or "START")
+    lang = intake.get("lang") or "en"
+    hf_api_token = (
+        settings.CONFIG.get("hf_token")
+        or settings.CONFIG.get("HF_TOKEN")
+        or getattr(settings, "HF_TOKEN", "")
+        or os.getenv("HUGGINGFACE_API_KEY")
+        or os.getenv("HF_TOKEN")
+        or os.getenv("HF_API_TOKEN")
+        or ""
+    )
+
+    is_status_upload = (
+        purpose == "status_receipt"
+        or stage in ("STATUS_WAIT_RECEIPT", "STATUS_ACTIVE")
+    )
+
+    # Also auto-detect receipt QR uploads when outside document upload stages
+    if not is_status_upload and stage not in ("ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR"):
+        from app.services.receipt_qr_service import decode_qr_payload_from_bytes, lookup_ticket_and_queue_info
+        decoded_raw, _ = decode_qr_payload_from_bytes(file_bytes, filename, content_type)
+        if decoded_raw:
+            cand_tck, _ = lookup_ticket_and_queue_info(decoded_raw)
+            if cand_tck:
+                is_status_upload = True
+
+    if is_status_upload:
+        from app.services.receipt_qr_service import (
+            answer_status_with_qwen,
+            decode_qr_payload_from_bytes,
+            lookup_ticket_and_queue_info,
+        )
+
+        decoded_raw, method = decode_qr_payload_from_bytes(file_bytes, filename, content_type)
+        if not decoded_raw:
+            intake["stage"] = "STATUS_WAIT_RECEIPT"
+            return _reply_and_save(
+                sid,
+                history,
+                f"I checked **{filename or 'that file'}** (`{method}`), but couldn't read a receipt QR code or Ticket ID from it.\n"
+                f"Please upload a clearer receipt PDF/QR photo or type your Token Number (e.g. `GEN-106`).",
+                action="PROMPT_RECEIPT_UPLOAD",
+                action_data={"session_id": sid, "purpose": "status_receipt"},
+                quick_replies=[
+                    {"label": "Upload Another Receipt", "value": "__UPLOAD_RECEIPT__", "variant": "primary"},
+                    {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+                ],
+                backend="status:qr-unreadable",
+                intake_stage="STATUS_WAIT_RECEIPT",
+            )
+
+        tck, qinfo = lookup_ticket_and_queue_info(decoded_raw)
+        if not tck:
+            intake["stage"] = "STATUS_WAIT_RECEIPT"
+            return _reply_and_save(
+                sid,
+                history,
+                f"Decoded QR payload (`{decoded_raw}`), but no active ticket was found in today's queue.\n"
+                f"Please check the receipt or type another Token Number / 10-digit Phone.",
+                quick_replies=[
+                    {"label": "Upload Another Receipt", "value": "__UPLOAD_RECEIPT__", "variant": "primary"},
+                    {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+                ],
+                backend="status:ticket-not-found",
+                intake_stage="STATUS_WAIT_RECEIPT",
+            )
+
+        intake["stage"] = "STATUS_ACTIVE"
+        intake["status_ticket_id"] = tck.ticket_id
+        ans, btag = answer_status_with_qwen(
+            ticket=tck,
+            queue_info=qinfo,
+            user_query=f"Check ticket status decoded from uploaded receipt QR ({filename})",
+            history=history,
+            lang=lang,
+            hf_api_token=hf_api_token,
+        )
+        return _reply_and_save(
+            sid,
+            history,
+            ans,
+            action="TICKET_STATUS",
+            action_data={"ticket": tck.model_dump() if hasattr(tck, "model_dump") else {}, "queue_info": qinfo, "qr_method": method},
+            quick_replies=[
+                {"label": "Refresh Status", "value": tck.token_number, "variant": "accent"},
+                {"label": "Upload Another Receipt", "value": "__UPLOAD_RECEIPT__", "variant": "secondary"},
+                {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+            ],
+            backend=btag,
+            intake_stage="STATUS_ACTIVE",
+        )
+
+    # Otherwise persist PDF/image document onto server for booking/visit attachment
+    from app.routers.mobile_session import persist_session_document
+    from app.services.whatsapp_manager import get_session_uploaded_documents
+
+    resolved_mime = content_type or "application/pdf"
+    doc_type = "document"
+    detected_lbl = "Document"
+    try:
+        from app.services.document_scanner import scan_document_bytes
+
+        scan = scan_document_bytes(file_bytes=file_bytes, filename=filename, content_type=resolved_mime) or {}
+        if scan.get("category"):
+            doc_type = str(scan["category"]).lower()
+        if scan.get("document_type"):
+            detected_lbl = str(scan["document_type"])
+    except Exception:
+        pass
+
+    saved = persist_session_document(
+        session_id=sid,
+        file_bytes=file_bytes,
+        filename=filename or "document.pdf",
+        content_type=resolved_mime,
+        doc_type=doc_type,
+        patient_name=intake.get("patient_name") or (screen_context or {}).get("patient_name"),
+        patient_phone=intake.get("patient_phone") or (screen_context or {}).get("patient_phone"),
+        department_id=intake.get("dept_id"),
+    )
+    all_docs = get_session_uploaded_documents(sid)
+    if stage in ("ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR"):
+        intake["stage"] = "UPLOAD_DOCS_QR"
+    out_stage = str(intake.get("stage") or stage)
+    return {
+        **_reply_and_save(
+            sid,
+            history,
+            f"Saved **{saved.get('name')}** ({detected_lbl}) on server! Total attached: **{len(all_docs)}**.\n"
+            f"Send/upload more PDFs/images if needed, or click **Done Uploading** to review your booking.",
+            action="SHOW_DOCUMENT_UPLOAD",
+            action_data={
+                "session_id": sid,
+                "upload_path": f"/mobile-form/upload?session={sid}",
+                "docs": all_docs,
+            },
+            quick_replies=[
+                {"label": f"Done Uploading ({len(all_docs)})", "value": "Done", "variant": "primary"},
+                {"label": "Upload Another File", "value": "__UPLOAD_DOC__", "variant": "secondary"},
+            ],
+            backend="scripted:doc-saved",
+            intake_stage=out_stage,
+        ),
+        "uploaded_document": {**saved, "document_type": detected_lbl},
+    }
+
+
+def _find_doctor_in_text(text: str, doctors: List[dict]) -> Optional[dict]:
+    """Match a specifically mentioned doctor in text (full name or surname >=4 chars)."""
+    lower = (text or "").lower()
+    if not lower or not doctors:
+        return None
+    for doc in doctors:
+        raw_name = re.sub(r"^(?:dr\.?|doctor)\s+", "", str(doc.get("name") or "").lower()).strip()
+        if raw_name and raw_name in lower:
+            return doc
+        parts = [p for p in raw_name.split() if len(p) >= 4]
+        if any(re.search(r"\b" + re.escape(p) + r"\b", lower) for p in parts):
+            return doc
+    return None
+
+
+def _wants_scripted_booking(
+    core_message: str,
+    raw_lower: str,
+    classification: dict,
+    pending: Optional[dict],
+    last_clinical: Optional[dict],
+    matched_dept: Optional[str],
+    mentioned_doctor: Optional[dict],
+) -> bool:
+    """Detect when the user knows what they want to do and wants scripted registration."""
+    lower = (core_message or "").lower().strip()
+    combined = f"{raw_lower} {lower}"
+
+    explicit_action = bool(
+        re.search(
+            r"\b(?:help\s+me\s+book|book\s+it|book\s+me|book\s+now|please\s+book|want\s+to\s+book|need\s+to\s+book|"
+            r"wanna\s+book|can\s+you\s+book|start\s+booking|start\s+registration|register\s+me|"
+            r"book\s+kar(?:o|na)?|book\s+kr|karwa\s+do|chalo\s+book|token\s+chahiye|appointment\s+chahiye|ticket\s+banao)\b",
+            combined,
+        )
+    )
+    if explicit_action:
+        return True
+
+    has_book_noun = bool(re.search(r"\b(?:book|booking|register|registration|appointment|token|ticket|schedule)\b", combined))
+    info_question = bool(
+        re.search(
+            r"\b(?:who\s+is|which\s+doctor|how\s+much|what\s+is\s+the\s+(?:fee|cost|price|wait|timing)|"
+            r"available|kaun|kitna|kitne|kya\s+karu|what\s+should\s+i\s+do|advice|remedy)\b",
+            combined,
+        )
+    )
+    if has_book_noun and not info_question:
+        return True
+
+    has_known_context = bool(
+        (pending and pending.get("stage") == "AWAITING_CONFIRM")
+        or (last_clinical and last_clinical.get("dept_id"))
+        or mentioned_doctor
+        or (matched_dept and matched_dept != "dep_gen" and has_book_noun)
+    )
+    if classification.get("intent") == "CONFIRM" and has_known_context:
+        return True
+
+    return False
+
+
+def _begin_scripted_intake_from_context(
+    *,
+    sid: str,
+    sess_data: dict,
+    history: List[dict],
+    core_message: str,
+    lang: str,
+    sc_name: str,
+    classification: dict,
+    matched_dept: Optional[str],
+    mentioned_doctor: Optional[dict],
+) -> dict:
+    """Initialize and launch scripted multi-step registration without running Qwen."""
+    from app.services.ai_voice.intake_flow import _clean_candidate_name
+
+    intake = sess_data.setdefault("intake", {})
+    prior_ctx = dict(sess_data.get("last_clinical_context") or {})
+
+    dept_id = (
+        (mentioned_doctor.get("department_id") if mentioned_doctor else None)
+        or (matched_dept if matched_dept and matched_dept != "dep_gen" else None)
+        or prior_ctx.get("dept_id")
+        or matched_dept
+    )
+    if not dept_id and classification.get("matched_terms"):
+        dept_id = classification.get("dept_id")
+
+    dept_name = (
+        (_get_dept_name(dept_id) if dept_id else "")
+        or prior_ctx.get("department")
+        or ""
+    )
+    dept_code = DEPT_META.get(dept_id or "", ("", ""))[1] or prior_ctx.get("dept_code", "")
+
+    problem_text = prior_ctx.get("problem_text") or (
+        core_message if (classification.get("matched_terms") or dept_id) else ""
+    )
+
+    ctx_lang = lang if lang in ("hi", "hinglish") else (prior_ctx.get("lang") or "en")
+    intake["lang"] = ctx_lang
+    intake["showing_all_doctors"] = False
+    if problem_text:
+        intake["prefill_problem"] = problem_text
+    if dept_id:
+        intake["prefill_dept_id"] = dept_id
+        intake["prefill_department"] = dept_name
+        intake["prefill_dept_code"] = dept_code
+        intake["prefill_urgency"] = (
+            prior_ctx.get("urgency")
+            or (classification.get("urgency") if classification.get("matched_terms") else None)
+            or "MEDIUM"
+        )
+        intake["prefill_terms"] = (
+            prior_ctx.get("matched_terms")
+            or classification.get("matched_terms")
+            or []
+        )
+    if mentioned_doctor:
+        intake["preferred_doctor"] = mentioned_doctor.get("name")
+
+    sess_data["pending_action"] = None
+
+    dept_note = f" for {dept_name}" if dept_name else ""
+    dept_note_hi = f" ({dept_name})" if dept_name else ""
+    valid_sc_name = _clean_candidate_name(sc_name) if sc_name else ""
+
+    if valid_sc_name:
+        intake["patient_name"] = valid_sc_name
+        intake["stage"] = "CONFIRM_NAME"
+        prompt = (
+            f"Theek hai, main aapka registration{dept_note_hi} step by step shuru kar raha hoon. Screen par aapka naam {valid_sc_name} dikh raha hai — kya yeh sahi hai? Haan ya Nahi bolein."
+            if ctx_lang in ("hi", "hinglish")
+            else f"Sure, I will walk you through the quick booking steps{dept_note}. I see your name on screen as {valid_sc_name} — is that correct? Please say Yes or No."
+        )
+        return _reply_and_save(
+            sid,
+            history,
+            prompt,
+            is_ivr_mode=True,
+            backend="scripted:start-intake",
+            intake_stage="CONFIRM_NAME",
+        )
+
+    intake["stage"] = "ASK_NAME"
+    prompt = (
+        f"Theek hai! Main aapka registration{dept_note_hi} kuch aasan sawalon se poora karwa dunga. Sabse pehle, kripya apna poora naam (pehla aur aakhri naam) batayein?"
+        if ctx_lang in ("hi", "hinglish")
+        else f"Sure! I will walk you through quick scripted booking questions{dept_note}. First, what is your full name (first and last name)?"
+    )
+    return _reply_and_save(
+        sid,
+        history,
+        prompt,
+        is_ivr_mode=True,
+        backend="scripted:start-intake",
+        intake_stage="ASK_NAME",
     )
 
 
@@ -757,7 +1218,9 @@ def generate_voice_response(
     sc_field = screen_context.get("active_field", "name")
     sc_typing = screen_context.get("typing_value", "")
     sc_name = screen_context.get("patient_name", "") or (sc_typing if sc_field == "name" else "")
-    sc_phone = screen_context.get("patient_phone", "") or (sc_typing if sc_field == "phone" else "")
+    raw_sc_phone = str(screen_context.get("patient_phone", "") or (sc_typing if sc_field == "phone" else "")).strip()
+    sc_phone_digits = re.sub(r"\D", "", raw_sc_phone)
+    sc_phone = sc_phone_digits if len(sc_phone_digits) == 10 else ""
 
     # Guard against immediate voice cancellation ("stop stop stop" / "cancel chat")
     raw_stop_low = (user_message or "").lower().strip()
@@ -775,10 +1238,22 @@ def generate_voice_response(
             backend="fast:cancel",
         )
 
+    # Keep session's comfort language synced from client if explicitly provided and not already chosen
+    req_speech_lang = str(screen_context.get("speech_lang") or "").strip()
+    if req_speech_lang and req_speech_lang != "auto" and not sess_data.get("preferred_lang"):
+        sess_data["preferred_lang"] = req_speech_lang
+
     # Guard against stray noise / filler words like 'and', 'if', 'the', 'uh', 'hmm', 'huh'
     pending_stage = (sess_data.get("pending_action") or {}).get("stage")
     intake_stage = (sess_data.get("intake") or {}).get("stage")
-    if pending_stage != "COLLECT_NAME" and intake_stage not in ("ASK_NAME", "CONFIRM_NAME"):
+    _guided_set = {
+        "MAIN_MENU", "ASK_NAME", "CONFIRM_NAME", "ASK_AGE", "CONFIRM_AGE",
+        "ASK_PHONE", "WA_PHONE_CHOICE", "CONFIRM_PHONE", "ASK_GENDER", "CONFIRM_GENDER",
+        "CHOOSE_DOCTOR", "ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR", "REVIEW_DETAILS",
+        "CHANGE_FIELD_PICK", "CONFIRM_REGISTRATION", "STATUS_WAIT_RECEIPT",
+        "STATUS_ACTIVE", "CHECK_DOCTORS_AI", "CHOOSE_LANGUAGE",
+    }
+    if pending_stage not in ("COLLECT_NAME", "COLLECT_PHONE") and intake_stage not in _guided_set:
         from app.services.ai_voice.stt_service import is_meaningful_utterance, extract_core_utterance
         if not is_meaningful_utterance(user_message):
             lang_guess = _detect_language(user_message)
@@ -842,6 +1317,24 @@ def generate_voice_response(
             # Re-run the intended message seamlessly through the AI!
             return generate_voice_response(sid, intended, screen_context=screen_context)
 
+    # Language Selection Stage (at start of chat: "skip" stays in English, or named language transfers comfort language)
+    if intake_stage == "CHOOSE_LANGUAGE":
+        req_lang_info = _extract_requested_language(user_message)
+        if req_lang_info is not None:
+            return _build_language_set_response(sid, sess_data, history, *req_lang_info)
+        if re.search(r"\b(skip|no|nope|nahi|stay|continue|same|default|ok|okay|done|pass|next)\b", raw_user_lower):
+            return _build_language_set_response(sid, sess_data, history, "en-IN", "en", "English")
+        # User went straight to symptoms/booking ("book me", "Dalwinder Singh", "need heart doctor") -> lock default EN-IN & continue
+        sess_data["preferred_lang"] = req_speech_lang or "en-IN"
+        sess_data.setdefault("intake", {})["stage"] = "START"
+        intake_stage = "START"
+
+    # Explicit mid-chat language switch request ("change language to hindi", "switch to english")
+    if re.search(r"\b(?:change|switch|transfer|set)\b.*\b(?:language|bhasha)\b|\b(?:speak|talk)\s+in\s+(?:hindi|english|tamil|telugu|bengali|kannada|marathi|gujarati|punjabi|malayalam)\b", raw_user_lower):
+        req_lang_info = _extract_requested_language(user_message)
+        if req_lang_info is not None:
+            return _build_language_set_response(sid, sess_data, history, *req_lang_info)
+
     # Meta memory recall ("what did i say" / "last message") without breaking active intake
     if any(k in raw_user_lower for k in ("last message", "what did i say", "repeat that", "say again")):
         prior_msgs = [m for m in history[:-1] if m.get("role") in ("user", "assistant")]
@@ -855,14 +1348,19 @@ def generate_voice_response(
                 backend="scripted:memory-recall",
             )
 
-    # Run guided multi-step intake when started via /greet (ASK_NAME) or in an active guided form step
+    # Run guided omnichannel state machine when active or triggered from menu/booking/status/doctors
     active_guided_stages = {
-        "ASK_NAME", "CONFIRM_NAME", "ASK_PHONE", "ASK_PROBLEM", "CONFIRM_PROBLEM",
-        "ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR", "CHOOSE_DOCTOR",
-        "CONFIRM_DOCTOR", "CONFIRM_REGISTRATION",
+        "MAIN_MENU", "ASK_NAME", "CONFIRM_NAME", "ASK_AGE", "CONFIRM_AGE",
+        "ASK_PHONE", "WA_PHONE_CHOICE", "CONFIRM_PHONE", "ASK_GENDER", "CONFIRM_GENDER",
+        "CHOOSE_DOCTOR", "ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR", "REVIEW_DETAILS",
+        "CHANGE_FIELD_PICK", "CONFIRM_REGISTRATION", "STATUS_WAIT_RECEIPT",
+        "STATUS_ACTIVE", "CHECK_DOCTORS_AI",
     }
     if intake_stage in active_guided_stages or any(
-        p in raw_user_lower for p in ("guided registration", "step by step register", "register step by step")
+        p in raw_user_lower for p in (
+            "guided registration", "step by step register", "register step by step",
+            "main menu", "see existing status", "check doctors",
+        )
     ):
         try:
             from app.services.ai_voice.intake_flow import handle_guided_intake
@@ -888,20 +1386,46 @@ def generate_voice_response(
     classification = classify_speech_intent(core_message, hf_api_token)
     intent = classification.get("intent", "MEDICAL")
     is_nonsense = classification.get("is_nonsense", False)
-    lang = classification.get("lang", _detect_language(core_message))
+    comfort_pref = (sess_data.get("preferred_lang") or req_speech_lang or "en-IN").strip().lower()
+    has_devanagari_text = any(0x0900 <= ord(c) <= 0x097F for c in core_message)
+    cls_lang = classification.get("lang", _detect_language(core_message))
+    if has_devanagari_text or cls_lang in ("hi", "hinglish"):
+        lang = cls_lang
+    elif comfort_pref.startswith("hi"):
+        lang = "hi"
+    elif comfort_pref.startswith("en"):
+        # Honor user's English comfort language for English utterances
+        lang = "en"
+    else:
+        lang = cls_lang
 
-    # Fast-path clean greetings ("hello", "hi", "hey", "namaste", "good morning") so AI replies instantly without stalling
+    # Fast-path clean greetings ("hi", "hello", "namaste") OR bare menu picks ("1", "2", "3"): launch Main Menu / selected flow
     greet_tokens = re.findall(r"[a-zA-Z\u0900-\u097F]+", user_lower)
     pure_greet_words = {
         "hi", "hello", "hey", "hii", "hiii", "helo", "namaste", "namaskar",
         "good", "morning", "afternoon", "evening", "there", "assistant", "ritmo", "mediverse",
     }
-    if pending_stage != "COLLECT_NAME" and greet_tokens and all(t in pure_greet_words for t in greet_tokens) and not _match_department(core_message, lang):
-        if lang in ("hi", "hinglish") or "namaste" in greet_tokens or "namaskar" in greet_tokens:
-            greet_reply = "Namaste! Main RITMO hospital assistant hoon. Aaj main aapki kya madad kar sakta hoon? Apne lakshan ya kaunse doctor chahiye woh bataein."
-        else:
-            greet_reply = "Hello! I am the RITMO hospital assistant. How can I help you today? You can tell me your symptoms or which doctor you need."
-        return _reply_and_save(sid, history, greet_reply, is_ivr_mode=False, backend="fast:greeting")
+    if pending_stage != "COLLECT_NAME" and (
+        user_lower in ("1", "2", "3")
+        or (greet_tokens and all(t in pure_greet_words for t in greet_tokens) and not _match_department(core_message, lang))
+    ):
+        from app.services.ai_voice.intake_flow import handle_guided_intake
+        hi_greet = lang in ("hi", "hinglish") or "namaste" in greet_tokens or "namaskar" in greet_tokens
+        sess_data.setdefault("intake", {})["stage"] = "MAIN_MENU"
+        sess_data["intake"]["lang"] = "hi" if hi_greet else "en"
+        depts_live, docs_live, _ = _get_live_catalog()
+        return handle_guided_intake(
+            sid=sid,
+            sess_data=sess_data,
+            history=history,
+            user_message=core_message,
+            depts=depts_live,
+            docs=docs_live,
+            screen_context=screen_context,
+            hf_api_token=hf_api_token,
+            book_ticket_cb=_execute_ticket_booking,
+            reply_and_save_cb=_reply_and_save,
+        )
 
     # Real-Time Screen & Typing Vision Response Handler
     user_lower = core_message.lower()
@@ -942,10 +1466,10 @@ def generate_voice_response(
         for k in ["my token", "token number", "which room", "room number", "which doctor", "my appointment", "did i book", "what was booked", "last booking"]
     ):
         t_num = last_ticket.get("token_number", "?")
-        doc_n = last_ticket.get("doctor_name", "your doctor")
+        doc_n = clean_doctor_name(last_ticket.get("doctor_name", "your doctor"))
         rm_n = clean_room_label(last_ticket.get("room_number", "?"))
         p_n = last_ticket.get("patient_name", "you")
-        reply = f"Your appointment token {t_num} for {p_n} is with Dr. {doc_n} in {rm_n}. Would you like your receipt or anything else?"
+        reply = f"Your appointment token {t_num} for {p_n} is with {doc_n} in {rm_n}. Would you like your receipt or anything else?"
         return _reply_and_save(sid, history, reply)
 
     if any(k in user_lower for k in ["last message", "what did i say", "forget", "remember me", "repeat that", "say again"]):
@@ -953,7 +1477,7 @@ def generate_voice_response(
         last_u = next((m["content"] for m in reversed(prior_msgs) if m["role"] == "user"), None)
         last_a = next((m["content"] for m in reversed(prior_msgs) if m["role"] == "assistant"), None)
         if last_ticket:
-            reply = f"Earlier you asked '{last_u or 'to book'}' and I confirmed token {last_ticket.get('token_number', '?')} with Dr. {last_ticket.get('doctor_name', '?')} ({clean_room_label(last_ticket.get('room_number', '?'))})."
+            reply = f"Earlier you asked '{last_u or 'to book'}' and I confirmed token {last_ticket.get('token_number', '?')} with {clean_doctor_name(last_ticket.get('doctor_name'))} ({clean_room_label(last_ticket.get('room_number', '?'))})."
         elif last_u or last_a:
             reply = f"Last you said '{last_u or ''}' and I replied: {last_a or ''}"
         else:
@@ -987,15 +1511,95 @@ def generate_voice_response(
         if any(w in words_tok for w in confused_words) and len(words_tok) <= 3:
             # Keep post_booking context intact instead of resetting!
             t_num = (last_ticket or {}).get("token_number", "?")
-            doc_n = (last_ticket or {}).get("doctor_name", "your doctor")
+            doc_n = clean_doctor_name((last_ticket or {}).get("doctor_name"))
             rm_n = clean_room_label((last_ticket or {}).get("room_number", "?"))
-            reply = f"Your appointment token {t_num} with Dr. {doc_n} ({rm_n}) is already confirmed. Say 'receipt' to download it, ask a question, or say 'no' if you're all set."
+            reply = f"Your appointment token {t_num} with {doc_n} ({rm_n}) is already confirmed. Say 'receipt' to download it, ask a question, or say 'no' if you're all set."
             return _reply_and_save(sid, history, reply)
 
         sess_data["post_booking"] = None
 
     # 3. Handle Active Multi-Turn Patient Registration State Machine
     pending = sess_data.get("pending_action")
+
+    def _finalize_or_prompt_identity(
+        *,
+        dept_id_arg: str,
+        doctor_id_arg: Optional[str],
+        cand_name: str,
+        cand_phone: str,
+        priority_arg: str,
+        custom_prefix: str = "",
+    ) -> dict:
+        from app.schemas.kiosk_schemas import validate_patient_identity
+        clean_nm = (cand_name or "").strip()
+        clean_ph = (cand_phone or "").strip()
+
+        if not clean_nm or len(clean_nm.split()) < 2:
+            sess_data["pending_action"] = {
+                "action": "BOOK_TICKET",
+                "stage": "COLLECT_NAME",
+                "dept_id": dept_id_arg,
+                "doctor_id": doctor_id_arg or "",
+                "patient_phone": clean_ph,
+                "priority": priority_arg,
+            }
+            _save_session_disk(sid)
+            ask_nm = (
+                "No receipt can be generated without your full name and 10-digit number. Kripya apna poora naam (pehla aur aakhri naam) batayein."
+                if lang in ["hi", "hinglish"]
+                else "No receipt can be generated without your full name and 10-digit phone number. Please provide your full name (first and last name) first."
+            )
+            return _reply_and_save(sid, history, ask_nm, backend="fast:need-fullname")
+
+        try:
+            valid_nm, valid_ph = validate_patient_identity(clean_nm, clean_ph)
+        except ValueError:
+            sess_data["pending_action"] = {
+                "action": "BOOK_TICKET",
+                "stage": "COLLECT_PHONE",
+                "dept_id": dept_id_arg,
+                "doctor_id": doctor_id_arg or "",
+                "patient_name": clean_nm,
+                "priority": priority_arg,
+            }
+            _save_session_disk(sid)
+            ask_ph = (
+                f"Dhanyawaad, {clean_nm}! Ticket aur receipt banane ke liye apna 10-digit mobile number (sirf 10 ank) batayein."
+                if lang in ["hi", "hinglish"]
+                else f"Thanks, {clean_nm}! Before generating your ticket and receipt, please say or enter your 10-digit phone number (10 digits only)."
+            )
+            return _reply_and_save(sid, history, ask_ph, backend="fast:need-phone10")
+
+        t_dict = _execute_ticket_booking(
+            dept_id=dept_id_arg,
+            doctor_id=doctor_id_arg,
+            patient_name=valid_nm,
+            patient_phone=valid_ph,
+            patient_age=30,
+            priority=priority_arg,
+        )
+        sess_data["pending_action"] = None
+        sess_data["post_booking"] = True
+        sess_data["offline_step"] = "done"
+        sess_data["last_ticket_id"] = t_dict["ticket_id"]
+        sess_data["last_ticket"] = t_dict
+
+        reply_txt = custom_prefix if len(custom_prefix) >= 10 else _booking_reply(t_dict, lang)
+        return _reply_and_save(
+            sid,
+            history,
+            reply_txt,
+            action="BOOK_TICKET",
+            action_data={
+                "ticket": t_dict,
+                "token_number": t_dict["token_number"],
+                "ticket_id": t_dict["ticket_id"],
+                "doctor_name": t_dict["doctor_name"],
+                "room_number": t_dict["room_number"],
+                "department_name": t_dict["department_name"],
+                "total_fee": t_dict["total_fee"],
+            },
+        )
 
     # Rejection ("NO", "NAHI", "CANCEL") during pending booking
     if intent == "DENY" and pending:
@@ -1006,105 +1610,80 @@ def generate_voice_response(
             reply = "No problem, I cancelled that booking. Let me know if you'd like to check another doctor or ask anything else."
         return _reply_and_save(sid, history, reply, backend="fast:cancel")
 
-    # Step A: User provides name during COLLECT_NAME stage -> Reject single words & book only when >= 2 words!
+    # Step A: User provides name during COLLECT_NAME stage -> Reject single words & require 10-digit phone next!
     if pending and pending.get("stage") == "COLLECT_NAME":
         patient_name = _extract_name_from_text(user_message, is_explicit_name_turn=True)
         if not patient_name or len(patient_name.split()) < 2:
             retry_msg = (
                 "Kripya apna poora naam (pehla aur aakhri naam dono, jaise 'Raju Verma') batayein — ek shabd ka naam maanya nahi hai."
                 if lang in ["hi", "hinglish"]
-                else "Please provide your full name (both first and last name, e.g. 'Raju Verma') — single words aren't accepted as a name."
+                else "Please provide your full name (both first and last name, e.g. 'Dalwinder Singh') — single words aren't accepted as a name."
             )
             return _reply_and_save(sid, history, retry_msg, backend="fast:name-retry")
-        dept_id = pending.get("dept_id", "dep_gen")
-        doctor_id = pending.get("doctor_id")
-        priority = pending.get("priority", "STANDARD")
-
-        t_dict = _execute_ticket_booking(
-            dept_id=dept_id,
-            doctor_id=doctor_id,
-            patient_name=patient_name,
-            patient_phone=sc_phone or "9999999999",
-            patient_age=30,
-            priority=priority
+        return _finalize_or_prompt_identity(
+            dept_id_arg=pending.get("dept_id", "dep_gen"),
+            doctor_id_arg=pending.get("doctor_id"),
+            cand_name=patient_name,
+            cand_phone=sc_phone or str(pending.get("patient_phone") or ""),
+            priority_arg=pending.get("priority", "STANDARD"),
         )
-        sess_data["pending_action"] = None
-        sess_data["post_booking"] = True
-        sess_data["offline_step"] = "done"
-        sess_data["last_ticket_id"] = t_dict["ticket_id"]
-        sess_data["last_ticket"] = t_dict
 
-        reply = _booking_reply(t_dict, lang)
+    # Step A2: User provides 10-digit phone number during COLLECT_PHONE stage -> 10 digits only!
+    if pending and pending.get("stage") == "COLLECT_PHONE":
+        from app.services.ai_voice.intake_flow import _extract_phone_number
+        digits, cnt = _extract_phone_number(user_message)
+        if cnt != 10 or len(set(digits)) <= 1:
+            retry_ph = (
+                "Mobile number theek 10 ankon ka hona chahiye (10 digits only). Bina sahi 10-digit number ke receipt nahi ban sakti."
+                if lang in ["hi", "hinglish"]
+                else f"Phone number must be exactly 10 digits (10 digits only; caught {cnt}). No receipt can be generated without a valid 10-digit phone number."
+            )
+            return _reply_and_save(sid, history, retry_ph, backend="fast:phone10-retry")
+        return _finalize_or_prompt_identity(
+            dept_id_arg=pending.get("dept_id", "dep_gen"),
+            doctor_id_arg=pending.get("doctor_id"),
+            cand_name=str(pending.get("patient_name") or sc_name or ""),
+            cand_phone=digits,
+            priority_arg=pending.get("priority", "STANDARD"),
+        )
+
+    # Step B: User Confirms ("YES", "HAAN") only for immediate urgent emergency triage
+    if intent == "CONFIRM" and pending and pending.get("stage") == "AWAITING_CONFIRM" and (
+        pending.get("priority") == "EMERGENCY" or pending.get("dept_id") == "dep_emg"
+    ):
+        p_name = pending.get("patient_name") or sc_name
+        return _finalize_or_prompt_identity(
+            dept_id_arg=pending.get("dept_id", "dep_gen"),
+            doctor_id_arg=pending.get("doctor_id"),
+            cand_name=p_name,
+            cand_phone=sc_phone or str(pending.get("patient_phone") or ""),
+            priority_arg=pending.get("priority", "STANDARD"),
+        )
+
+    # Step C: Direct receipt / ABHA / emergency fast-track triggers (requires valid ticket with name + 10-digit phone)
+    if any(w in user_lower for w in ["receipt", "invoice", "bill", "download pdf"]):
+        lt = sess_data.get("last_ticket")
+        if isinstance(lt, dict) and lt.get("ticket_id"):
+            try:
+                from app.schemas.kiosk_schemas import validate_patient_identity
+                validate_patient_identity(lt.get("patient_name", ""), lt.get("patient_phone", ""))
+                reply = "I am pulling up your digital receipt right now."
+                history.append({"role": "assistant", "content": reply})
+                return {
+                    "session_id": sid,
+                    "reply": reply,
+                    "action": "GENERATE_RECEIPT",
+                    "action_data": {"ticket_id": lt["ticket_id"]},
+                    "is_ivr_mode": False,
+                }
+            except ValueError:
+                pass
         return _reply_and_save(
             sid,
             history,
-            reply,
-            action="BOOK_TICKET",
-            action_data={
-                "ticket": t_dict,
-                "token_number": t_dict["token_number"],
-                "ticket_id": t_dict["ticket_id"],
-                "doctor_name": t_dict["doctor_name"],
-                "room_number": t_dict["room_number"],
-                "department_name": t_dict["department_name"],
-                "total_fee": t_dict["total_fee"]
-            },
+            "No receipt can be generated without a confirmed booking with your full name and 10-digit phone number. Say 'book me' to register.",
+            backend="fast:receipt-blocked",
         )
-
-    # Step B: User Confirms ("YES", "HAAN", "BOOK IT") to a proposed doctor/department
-    if intent == "CONFIRM" and pending and pending.get("stage") == "AWAITING_CONFIRM":
-        p_name = pending.get("patient_name") or sc_name
-        if p_name and p_name.lower() not in ["", "patient", "user", "guest patient", "none"]:
-            t_dict = _execute_ticket_booking(
-                dept_id=pending.get("dept_id", "dep_gen"),
-                doctor_id=pending.get("doctor_id"),
-                patient_name=p_name,
-                patient_phone=sc_phone or "9999999999",
-                patient_age=30,
-                priority=pending.get("priority", "STANDARD")
-            )
-            sess_data["pending_action"] = None
-            sess_data["post_booking"] = True
-            sess_data["offline_step"] = "done"
-            sess_data["last_ticket_id"] = t_dict["ticket_id"]
-            sess_data["last_ticket"] = t_dict
-
-            reply = _booking_reply(t_dict, lang)
-            return _reply_and_save(
-                sid,
-                history,
-                reply,
-                action="BOOK_TICKET",
-                action_data={
-                    "ticket": t_dict,
-                    "token_number": t_dict["token_number"],
-                    "ticket_id": t_dict["ticket_id"],
-                    "doctor_name": t_dict["doctor_name"],
-                    "room_number": t_dict["room_number"],
-                    "department_name": t_dict["department_name"],
-                    "total_fee": t_dict["total_fee"]
-                },
-            )
-        else:
-            pending["stage"] = "COLLECT_NAME"
-            _save_session_disk(sid)
-            if lang in ["hi", "hinglish"]:
-                reply = "Zaroor! Appointment token ke liye kripya apna poora naam (pehla aur aakhri naam) bataein."
-            else:
-                reply = "Sure! Please tell me your full name (first and last name) for your appointment token."
-            return _reply_and_save(sid, history, reply)
-
-    # Step C: Direct receipt / ABHA / emergency fast-track triggers
-    if any(w in user_lower for w in ["receipt", "invoice", "bill", "download pdf"]) and sess_data.get("last_ticket_id"):
-        reply = "I am pulling up your digital receipt right now."
-        history.append({"role": "assistant", "content": reply})
-        return {
-            "session_id": sid,
-            "reply": reply,
-            "action": "GENERATE_RECEIPT",
-            "action_data": {"ticket_id": sess_data["last_ticket_id"]},
-            "is_ivr_mode": False,
-        }
 
     if any(w in user_lower for w in ["abha", "upload document", "medical report", "abha card"]):
         reply = "Please scan the ABHA QR code on screen to securely upload your health card or medical records."
@@ -1126,13 +1705,24 @@ def generate_voice_response(
     except Exception:
         pass
 
-    matched_dept = _match_department(core_message, lang)
+    normalized_core = classification.get("normalized_text") or normalize_bilingual_text(core_message)
+    mentioned_doctor = _find_doctor_in_text(core_message, doctors)
+    matched_dept = _match_department(normalized_core, lang)
+    if not matched_dept and mentioned_doctor:
+        matched_dept = mentioned_doctor.get("department_id")
+    if not matched_dept and classification.get("intent") == "MEDICAL":
+        matched_dept = classification.get("dept_id")
     if not matched_dept and classification.get("intent") == "MEDICAL":
         name_to_id = {
-            "Emergency": "dep_emg", "Cardiology": "dep_card", "Orthopedics": "dep_ortho",
-            "Pediatrics": "dep_ped", "Neurology": "dep_neuro", "Dermatology": "dep_derm",
-            "ENT": "dep_ent", "Gastroenterology": "dep_gastro", "General Medicine": "dep_gen",
-            "Pharmacy": "dep_pharm",
+            "Emergency": "dep_emg", "Emergency Triage": "dep_emg",
+            "Cardiology": "dep_card", "Orthopedics": "dep_ortho",
+            "Pediatrics": "dep_ped", "Neurology": "dep_neuro",
+            "Ophthalmology": "dep_ophta", "Dermatology": "dep_derm",
+            "ENT": "dep_ent", "ENT Care": "dep_ent",
+            "Gynecology": "dep_gyn", "Gastroenterology": "dep_gastro",
+            "Oncology": "dep_onc", "Pulmonology": "dep_pulm",
+            "Psychiatry": "dep_psych", "Urology": "dep_uro",
+            "General Medicine": "dep_gen", "Pharmacy": "dep_pharm",
         }
         matched_dept = name_to_id.get(classification.get("department", ""))
 
@@ -1158,24 +1748,130 @@ def generate_voice_response(
         history.append({"role": "assistant", "content": reply})
         return {"session_id": sid, "reply": reply, "action": None, "action_data": None, "is_ivr_mode": False}
 
+    # Transition to scripted registration questions once the user knows what they're dealing with & wants to book (Zero AI)
+    if _wants_scripted_booking(
+        core_message=core_message,
+        raw_lower=raw_user_lower,
+        classification=classification,
+        pending=pending,
+        last_clinical=sess_data.get("last_clinical_context"),
+        matched_dept=matched_dept,
+        mentioned_doctor=mentioned_doctor,
+    ):
+        return _begin_scripted_intake_from_context(
+            sid=sid,
+            sess_data=sess_data,
+            history=history,
+            core_message=core_message,
+            lang=lang,
+            sc_name=sc_name,
+            classification=classification,
+            matched_dept=matched_dept,
+            mentioned_doctor=mentioned_doctor,
+        )
+
+    from app.services.ai_voice.llm_brain import get_active_ai_mode
+
+    explicit_qwen = "qwen" in core_message.lower()
+    active_mode = get_active_ai_mode()
+    if active_mode == "simple" and not explicit_qwen:
+        if any(k in raw_user_lower for k in ("department", "departments", "clinic", "specialty")):
+            dept_names = ", ".join(d.get("name", "?") for d in departments[:12])
+            return _reply_and_save(
+                sid,
+                history,
+                f"MediVERSE Hospital has {len(departments)} departments: {dept_names}. Click Ask to Qwen anytime if you need AI help comparing options.",
+                backend="simple:catalog-departments",
+            )
+        if matched_dept or any(k in raw_user_lower for k in ("doctor", "doctors", "fee", "fees", "cost", "wait")):
+            scope_docs = [d for d in doctors if (not matched_dept or d.get("department_id") == matched_dept) and str(d.get("is_available", "")).lower() in ("true", "1", "yes")]
+            if not scope_docs:
+                scope_docs = doctors[:4]
+            doc_str = "; ".join(
+                f"{clean_doctor_name(d.get('name'))} ({clean_room_label(d.get('room_number'))}, Rs. {clean_fee_value(d.get('consultation_fee'))})"
+                for d in scope_docs[:4]
+            )
+            return _reply_and_save(
+                sid,
+                history,
+                f"Available specialists right now: {doc_str}. Click Ask to Qwen for clinical guidance or say yes/book to check in.",
+                backend="simple:catalog-doctors",
+            )
+        return _offline_flow(sid, history, core_message, screen_context)
+
+    public_screen_ctx = {
+        k: v
+        for k, v in (screen_context or {}).items()
+        if k not in ("patient_name", "patient_phone", "typing_value")
+    }
+    pii_names = [
+        name for name in (
+            sc_name,
+            (sess_data.get("intake") or {}).get("patient_name"),
+            (last_ticket or {}).get("patient_name") if isinstance(last_ticket, dict) else None,
+        )
+        if name
+    ]
+
     system_prompt = build_rag_system_prompt(
-        user_message=core_message,
+        user_message=normalized_core,
         lang=lang,
         departments=departments,
         doctors=doctors,
         combos=combos,
         recent_tickets=recent_tickets,
-        screen_context=screen_context,
+        screen_context=public_screen_ctx,
         matched_dept_id=matched_dept,
         pending_action=pending,
         last_ticket=sess_data.get("last_ticket"),
+        clinical_hint=classification.get("clinical_meaning") or None,
+        include_pii=False,
     )
+
+    clinical_meaning = classification.get("clinical_meaning") or ""
+    if lang in ("hi", "hinglish") and clinical_meaning:
+        dept_label = _get_dept_name(matched_dept) if matched_dept else "General Medicine"
+        llm_user_message = f"I have {clinical_meaning} ({dept_label}). Which on-duty doctor, room, wait time, and consultation fee?"
+    else:
+        llm_user_message = core_message
+
+    has_catalog_kw = any(k in raw_user_lower for k in ("doctor", "doctors", "fee", "fees", "cost", "wait", "department", "departments", "clinic", "room", "package", "combo", "schedule", "time", "symptom", "pain", "medicine", "help"))
+    if (
+        not explicit_qwen
+        and not matched_dept
+        and not clinical_meaning
+        and not mentioned_doctor
+        and not has_catalog_kw
+        and len(core_message.split()) <= 5
+    ):
+        guide_reply = (
+            "Maaf kijiye, main samjha nahi. Apni takleef (jaise 'bukhar' ya 'chest pain'), doctor/fee pooch sakte hain, ya 'book me' bolkar registration shuru karein."
+            if lang in ("hi", "hinglish")
+            else "I didn't quite catch what you need. You can describe your symptoms (like 'fever' or 'chest pain'), ask about doctors or fees, or say 'book me' to register."
+        )
+        return _reply_and_save(sid, history, guide_reply, backend="fast:clarify-intent")
+
+    llm_history = [
+        m for m in history
+        if not (
+            (lang == "en" and bool(re.search(r"[\u0900-\u097F\u4e00-\u9fff]", str(m.get("content") or ""))))
+            or (
+                m.get("role") == "assistant"
+                and any(
+                    p in (m.get("content") or "").lower()
+                    for p in ("change language", "bhasha badalna", "language set to", "bhasha hindi par set")
+                )
+            )
+        )
+    ]
 
     llm_reply, backend_used = generate_llm_reply(
         system_prompt=system_prompt,
-        history=history,
-        user_message=core_message,
+        history=llm_history,
+        user_message=llm_user_message,
         hf_token=hf_api_token or "",
+        force_qwen=explicit_qwen,
+        extra_pii_names=pii_names,
     )
 
     if not llm_reply:
@@ -1187,7 +1883,46 @@ def generate_voice_response(
     # Strip/execute any structured action tag if emitted by LLM
     action = None
     action_data = None
-    clean_reply = clean_reply_text(reply)
+    clean_reply = clean_reply_text(reply, finish_sentence=True)
+
+    # Guard against tiny 0.5B wrong-script hallucinations, repetitive loops, refusals, or stubs
+    low_clean = clean_reply.lower()
+    has_wrong_script = (lang == "en" and bool(re.search(r"[\u0900-\u097F\u4e00-\u9fff\u0400-\u04ff]", clean_reply)))
+    words_out = [w for w in re.findall(r"[A-Za-z0-9\u0900-\u097F]+", low_clean)]
+    is_gibberish = has_wrong_script or (len(words_out) >= 6 and len(set(words_out)) <= max(2, len(words_out) // 3))
+    has_doc_ref = bool(re.search(r"\bdr\.?\s+[a-z]", low_clean))
+    has_room_or_fee = bool(re.search(r"\b(?:rs\.?\s*\d+|room\s+\d+|er bay)\b", low_clean))
+    is_refusal_or_stub = (
+        is_gibberish
+        or any(p in low_clean for p in ("can't assist", "cannot assist", "sorry, but i can't", "cannot help with", "unable to assist", "which language"))
+        or (matched_dept and classification.get("intent") == "MEDICAL" and (len(clean_reply) < 28 or not (has_doc_ref and has_room_or_fee)))
+    )
+    if is_refusal_or_stub:
+        if matched_dept:
+            doc = mentioned_doctor or _get_best_doctor(matched_dept)
+            d_name = _get_dept_name(matched_dept)
+            cls_lang = classification.get("lang") or lang
+            if doc:
+                doc_n = clean_doctor_name(doc.get("name"))
+                rm_l = clean_room_label(doc.get("room_number"))
+                fee_v = clean_fee_value(doc.get("consultation_fee"))
+                wait_v = doc.get("estimated_wait_minutes", 10)
+                if lang in ("hi", "hinglish") or (not lang.startswith("en") and cls_lang in ("hi", "hinglish")):
+                    clean_reply = (
+                        f"{d_name} ke liye {doc_n} {rm_l} mein available hain (Wait ~{wait_v} min, Fee Rs {fee_v}). "
+                        "Booking shuru karne ke liye 'book' ya 'haan' bolein."
+                    )
+                else:
+                    clean_reply = (
+                        f"For {d_name} ({clinical_meaning or d_name}), {doc_n} is available in {rm_l} "
+                        f"(Consultation Fee: Rs {fee_v}, Wait: ~{wait_v} mins). Would you like to book an appointment?"
+                    )
+        else:
+            clean_reply = (
+                "Maaf kijiye, main clearly samajh nahi paaya. Apni takleef ya kaunse doctor chahiye woh bataein, ya booking ke liye 'book me' bolein."
+                if lang in ("hi", "hinglish")
+                else "I can help you check symptoms, find available doctors & fees, or book an appointment (say 'book me'). How would you like to proceed?"
+            )
 
     if "[BOOK_TICKET]" in clean_reply:
         action = "BOOK_TICKET"
@@ -1205,53 +1940,59 @@ def generate_voice_response(
             llm_cand = ""
         raw_name = llm_cand or sc_name or _extract_name_from_text(user_message, is_explicit_name_turn=True)
         priority = parsed_args.get("priority", "STANDARD")
+        intake_state = sess_data.get("intake") or {}
+        has_valid_phone = bool(re.fullmatch(r"\d{10}", sc_phone or "")) and len(set(sc_phone or "")) > 1
+        is_emg_ticket = priority == "EMERGENCY" or dept_id == "dep_emg"
 
-        if not raw_name or len(raw_name.split()) < 2:
-            sess_data["pending_action"] = {
-                "action": "BOOK_TICKET",
-                "stage": "COLLECT_NAME",
-                "dept_id": dept_id,
-                "doctor_id": doctor_id or "",
-                "priority": priority,
-            }
-            ask_msg = (
-                "Kripya appointment token ke liye apna poora naam (pehla aur aakhri naam) bataein."
-                if lang in ["hi", "hinglish"]
-                else "Please tell me your full name (first and last name) so I can complete your appointment booking."
+        # Never skip multi-step registration (Full Name -> 10-digit Phone -> Symptoms -> Upload Docs -> Doctor -> Confirm) on non-emergency turns
+        if not is_emg_ticket and (
+            intake_state.get("stage") != "COMPLETED"
+            or len((raw_name or "").split()) < 2
+            or not has_valid_phone
+        ):
+            doc_obj = next((d for d in doctors if d.get("id") == doctor_id), None) or mentioned_doctor
+            return _begin_scripted_intake_from_context(
+                sid=sid,
+                sess_data=sess_data,
+                history=history,
+                core_message=core_message,
+                lang=lang,
+                sc_name=raw_name or sc_name,
+                classification=classification,
+                matched_dept=dept_id,
+                mentioned_doctor=doc_obj,
             )
-            return _reply_and_save(sid, history, ask_msg, backend=f"{backend_used}:need-fullname")
 
-        t_dict = _execute_ticket_booking(
-            dept_id=dept_id,
-            doctor_id=doctor_id,
-            patient_name=raw_name,
-            patient_phone=sc_phone or "9999999999",
-            patient_age=30,
-            priority=priority
-        )
-        sess_data["last_ticket_id"] = t_dict["ticket_id"]
-        sess_data["last_ticket"] = t_dict
-        sess_data["post_booking"] = True
-        sess_data["offline_step"] = "done"
-        sess_data["pending_action"] = None
-        action_data = {
-            "ticket": t_dict,
-            "token_number": t_dict["token_number"],
-            "ticket_id": t_dict["ticket_id"],
-            "doctor_name": t_dict["doctor_name"],
-            "room_number": t_dict["room_number"],
-            "department_name": t_dict["department_name"],
-            "total_fee": t_dict["total_fee"]
-        }
         prefix = clean_reply.split("[BOOK_TICKET]")[0].strip()
-        clean_reply = prefix if len(prefix) >= 10 else _booking_reply(t_dict, lang)
+        return _finalize_or_prompt_identity(
+            dept_id_arg=dept_id,
+            doctor_id_arg=doctor_id,
+            cand_name=raw_name,
+            cand_phone=sc_phone or "",
+            priority_arg=priority,
+            custom_prefix=prefix,
+        )
 
     elif "[GENERATE_RECEIPT]" in clean_reply:
-        action = "GENERATE_RECEIPT"
         parts_str = clean_reply.split("[GENERATE_RECEIPT]")[1].strip().split("\n")[0]
         parsed_args = {k: v for part in parts_str.split() if "=" in part for k, v in [part.split("=", 1)]}
-        action_data = {"ticket_id": parsed_args.get("ticket_id") or sess_data.get("last_ticket_id")}
-        clean_reply = clean_reply.split("[GENERATE_RECEIPT]")[0].strip() or "I am generating your digital receipt now."
+        target_tid = parsed_args.get("ticket_id") or sess_data.get("last_ticket_id")
+        lt = sess_data.get("last_ticket")
+        has_verified_identity = False
+        if isinstance(lt, dict) and lt.get("ticket_id") and (not target_tid or lt.get("ticket_id") == target_tid):
+            try:
+                from app.schemas.kiosk_schemas import validate_patient_identity
+                validate_patient_identity(lt.get("patient_name", ""), lt.get("patient_phone", ""))
+                has_verified_identity = True
+                target_tid = lt["ticket_id"]
+            except ValueError:
+                has_verified_identity = False
+        if has_verified_identity and target_tid:
+            action = "GENERATE_RECEIPT"
+            action_data = {"ticket_id": target_tid}
+            clean_reply = clean_reply.split("[GENERATE_RECEIPT]")[0].strip() or "I am generating your digital receipt now."
+        else:
+            clean_reply = "No receipt can be generated without a confirmed booking with your full name and 10-digit phone number. Say 'book me' to register."
 
     # Remember proposed doctor/department silently ONLY if clinical/booking context applies (not casual greetings!)
     is_pure_greeting = intent == "GREETING" or (
@@ -1260,10 +2001,22 @@ def generate_voice_response(
         and not matched_dept
     )
     if not action and not is_pure_greeting:
-        dept_from_reply = _match_department(clean_reply, lang) or matched_dept
+        dept_from_reply = matched_dept or _match_department(clean_reply, lang)
         if dept_from_reply or any(w in clean_reply.lower() for w in ["dr.", "book", "appointment", "token"]):
             final_dept = dept_from_reply or "dep_gen"
-            doc = _get_best_doctor(final_dept)
+            doc = mentioned_doctor or _get_best_doctor(final_dept)
+            sess_data["last_clinical_context"] = {
+                "dept_id": final_dept,
+                "department": _get_dept_name(final_dept),
+                "dept_code": DEPT_META.get(final_dept, ("General Medicine", "GEN"))[1],
+                "problem_text": core_message,
+                "normalized_text": normalized_core,
+                "urgency": classification.get("urgency", "MEDIUM"),
+                "matched_terms": classification.get("matched_terms", []),
+                "doctor_id": doc.get("id", "") if doc else "",
+                "doctor_name": doc.get("name", "Duty Specialist") if doc else "Duty Specialist",
+                "lang": lang,
+            }
             sess_data["pending_action"] = {
                 "action": "BOOK_TICKET",
                 "stage": "AWAITING_CONFIRM",
@@ -1336,14 +2089,7 @@ def _offline_flow(sid: str, history: List[dict], user_message: str, screen_conte
     # Map department string to ID (e.g. "Emergency" -> "dep_emg")
     dept_id = None
     if intent == "MEDICAL" or intent == "CONFIRM":
-        # Rough mapping from classifier to internal ID
-        name_to_id = {
-            "Emergency": "dep_emg", "Cardiology": "dep_card", "Orthopedics": "dep_ortho",
-            "Pediatrics": "dep_ped", "Neurology": "dep_neuro", "Dermatology": "dep_derm",
-            "ENT": "dep_ent", "Gastroenterology": "dep_gastro", "General Medicine": "dep_gen",
-            "Pharmacy": "dep_pharm" # Assuming Pharmacy might be there
-        }
-        dept_id = name_to_id.get(class_dept_name) or _match_department(user_message, lang)
+        dept_id = classification.get("dept_id") or _match_department(user_message, lang)
 
     # Handle greetings / generic hellos
     greet_words = ["hi", "hello", "hey", "hii", "hiii", "namaste", "namaskar", "helo",
@@ -1359,7 +2105,7 @@ def _offline_flow(sid: str, history: List[dict], user_message: str, screen_conte
     if is_greeting:
         last_t = state.get("last_ticket")
         if last_t:
-            reply = f"Hi! Your token {last_t.get('token_number', '?')} with Dr. {last_t.get('doctor_name', '?')} is confirmed. How else can I assist?"
+            reply = f"Hi! Your token {last_t.get('token_number', '?')} with {clean_doctor_name(last_t.get('doctor_name'))} is confirmed. How else can I assist?"
             state["step"] = "done"
         else:
             reply = _GREETINGS.get(lang, _GREETINGS["en"])
@@ -1400,7 +2146,8 @@ def _offline_flow(sid: str, history: List[dict], user_message: str, screen_conte
 
         if any(w in lower for w in yes_words):
             p_name = state.get("patient_name")
-            if p_name and p_name.lower() not in ["", "patient", "guest patient", "none"]:
+            p_phone_digits = re.sub(r"\D", "", str(screen_context.get("patient_phone") or state.get("patient_phone") or ""))
+            if p_name and len(p_name.strip().split()) >= 2 and len(p_phone_digits) == 10 and len(set(p_phone_digits)) > 1:
                 dept_id = state.get("dept_id") or "dep_gen"
                 doctor = state.get("doctor")
                 doc_id = doctor.get("id", "") if doctor else ""
@@ -1410,7 +2157,7 @@ def _offline_flow(sid: str, history: List[dict], user_message: str, screen_conte
                     dept_id=dept_id,
                     doctor_id=doc_id,
                     patient_name=p_name,
-                    patient_phone="9999999999",
+                    patient_phone=p_phone_digits,
                     patient_age=30,
                     priority=priority
                 )
@@ -1429,6 +2176,9 @@ def _offline_flow(sid: str, history: List[dict], user_message: str, screen_conte
                 state["last_ticket_id"] = t_dict["ticket_id"]
                 state["post_booking"] = True
                 state["step"] = "done"
+            elif p_name and len(p_name.strip().split()) >= 2:
+                reply = f"Got it, {p_name}. Please share your 10-digit phone number (10 digits only) to book and generate your receipt."
+                state["step"] = "confirm_phone"
             else:
                 reply = _offline_reply(lang, "confirm_book")
                 state["step"] = "confirm_name"
@@ -1471,34 +2221,82 @@ def _offline_flow(sid: str, history: List[dict], user_message: str, screen_conte
             )
             state["step"] = "confirm_name"
         else:
-            dept_id = state.get("dept_id") or "dep_gen"
-            doctor = state.get("doctor")
-            doc_id = doctor.get("id", "") if doctor else ""
-            priority = "EMERGENCY" if dept_id == "dep_emg" else "STANDARD"
+            state["patient_name"] = patient_name
+            p_phone_digits = re.sub(r"\D", "", str(screen_context.get("patient_phone") or state.get("patient_phone") or ""))
+            if len(p_phone_digits) == 10 and len(set(p_phone_digits)) > 1:
+                dept_id = state.get("dept_id") or "dep_gen"
+                doctor = state.get("doctor")
+                doc_id = doctor.get("id", "") if doctor else ""
+                priority = "EMERGENCY" if dept_id == "dep_emg" else "STANDARD"
 
-            t_dict = _execute_ticket_booking(
-                dept_id=dept_id,
-                doctor_id=doc_id,
-                patient_name=patient_name,
-                patient_phone="9999999999",
-                patient_age=30,
-                priority=priority
-            )
-            action = "BOOK_TICKET"
-            action_data = {
-                "ticket": t_dict,
-                "token_number": t_dict["token_number"],
-                "ticket_id": t_dict["ticket_id"],
-                "doctor_name": t_dict["doctor_name"],
-                "room_number": t_dict["room_number"],
-                "department_name": t_dict["department_name"],
-                "total_fee": t_dict["total_fee"]
-            }
-            reply = _booking_reply(t_dict, lang)
-            state["last_ticket"] = t_dict
-            state["last_ticket_id"] = t_dict["ticket_id"]
-            state["post_booking"] = True
-            state["step"] = "done"
+                t_dict = _execute_ticket_booking(
+                    dept_id=dept_id,
+                    doctor_id=doc_id,
+                    patient_name=patient_name,
+                    patient_phone=p_phone_digits,
+                    patient_age=30,
+                    priority=priority
+                )
+                action = "BOOK_TICKET"
+                action_data = {
+                    "ticket": t_dict,
+                    "token_number": t_dict["token_number"],
+                    "ticket_id": t_dict["ticket_id"],
+                    "doctor_name": t_dict["doctor_name"],
+                    "room_number": t_dict["room_number"],
+                    "department_name": t_dict["department_name"],
+                    "total_fee": t_dict["total_fee"]
+                }
+                reply = _booking_reply(t_dict, lang)
+                state["last_ticket"] = t_dict
+                state["last_ticket_id"] = t_dict["ticket_id"]
+                state["post_booking"] = True
+                state["step"] = "done"
+            else:
+                reply = f"Thanks, {patient_name}! Please provide your 10-digit mobile number (10 digits only) to book and generate your receipt."
+                state["step"] = "confirm_phone"
+
+    elif state["step"] == "confirm_phone":
+        from app.services.ai_voice.intake_flow import _extract_phone_number
+        digits, cnt = _extract_phone_number(user_message)
+        if cnt != 10 or len(set(digits)) <= 1:
+            reply = f"Phone number must be exactly 10 digits (10 digits only; caught {cnt}). No receipt can be generated without a valid 10-digit number."
+            state["step"] = "confirm_phone"
+        else:
+            state["patient_phone"] = digits
+            patient_name = state.get("patient_name") or ""
+            if len(patient_name.strip().split()) < 2:
+                reply = _offline_reply(lang, "confirm_book")
+                state["step"] = "confirm_name"
+            else:
+                dept_id = state.get("dept_id") or "dep_gen"
+                doctor = state.get("doctor")
+                doc_id = doctor.get("id", "") if doctor else ""
+                priority = "EMERGENCY" if dept_id == "dep_emg" else "STANDARD"
+
+                t_dict = _execute_ticket_booking(
+                    dept_id=dept_id,
+                    doctor_id=doc_id,
+                    patient_name=patient_name,
+                    patient_phone=digits,
+                    patient_age=30,
+                    priority=priority
+                )
+                action = "BOOK_TICKET"
+                action_data = {
+                    "ticket": t_dict,
+                    "token_number": t_dict["token_number"],
+                    "ticket_id": t_dict["ticket_id"],
+                    "doctor_name": t_dict["doctor_name"],
+                    "room_number": t_dict["room_number"],
+                    "department_name": t_dict["department_name"],
+                    "total_fee": t_dict["total_fee"]
+                }
+                reply = _booking_reply(t_dict, lang)
+                state["last_ticket"] = t_dict
+                state["last_ticket_id"] = t_dict["ticket_id"]
+                state["post_booking"] = True
+                state["step"] = "done"
 
     elif state["step"] == "done":
         yes_words = ["yes", "haan", "ha", "sure", "ok", "okay", "help", "madad", "chahiye"]
@@ -1519,7 +2317,7 @@ def _offline_flow(sid: str, history: List[dict], user_message: str, screen_conte
             last_t = state.get("last_ticket")
             if last_t:
                 reply = (
-                    f"Your token {last_t.get('token_number', '?')} with Dr. {last_t.get('doctor_name', '?')} "
+                    f"Your token {last_t.get('token_number', '?')} with {clean_doctor_name(last_t.get('doctor_name'))} "
                     f"({clean_room_label(last_t.get('room_number', '?'))}) is confirmed. Say 'receipt' for your pass, "
                     "or tell me another symptom."
                 )
@@ -1532,7 +2330,7 @@ def _offline_flow(sid: str, history: List[dict], user_message: str, screen_conte
     else:
         last_t = state.get("last_ticket")
         if last_t:
-            reply = f"Token {last_t.get('token_number', '?')} is confirmed with Dr. {last_t.get('doctor_name', '?')}. How else can I assist?"
+            reply = f"Token {last_t.get('token_number', '?')} is confirmed with {clean_doctor_name(last_t.get('doctor_name'))}. How else can I assist?"
         elif len(history) > 2:
             reply = _offline_reply(lang, "ask_symptom")
         else:

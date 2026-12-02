@@ -4,6 +4,55 @@ import React from 'react';
 import { QueueTicket } from '@/types';
 import { StatusBadge } from '../common/StatusBadge';
 import { QRCodeSVG } from 'qrcode.react';
+import html2canvas from 'html2canvas';
+import { jsPDF } from 'jspdf';
+import { getApiBase } from '@/services/api';
+
+export async function downloadReceiptAsPdf(
+  element: HTMLElement | null,
+  ticket: QueueTicket
+): Promise<void> {
+  const safeName = (ticket.token_number || ticket.ticket_id || 'receipt')
+    .replace(/[^a-zA-Z0-9._-]/g, '_');
+  const filename = `MediVERSE-receipt-${safeName}.pdf`;
+
+  if (element) {
+    try {
+      try {
+        await (document as any).fonts?.ready;
+      } catch {}
+      const canvas = await html2canvas(element, {
+        scale: 2,
+        backgroundColor: '#ffffff',
+        useCORS: true,
+      });
+      const imgData = canvas.toDataURL('image/png');
+      const pageWidthMm = 120;
+      const marginMm = 8;
+      const imgWidthMm = pageWidthMm - marginMm * 2;
+      const imgHeightMm = (canvas.height * imgWidthMm) / Math.max(1, canvas.width);
+      const pageHeightMm = Math.max(150, imgHeightMm + marginMm * 2);
+
+      const pdf = new jsPDF({
+        orientation: pageWidthMm > pageHeightMm ? 'landscape' : 'portrait',
+        unit: 'mm',
+        format: [pageWidthMm, pageHeightMm],
+      });
+      pdf.addImage(imgData, 'PNG', marginMm, marginMm, imgWidthMm, imgHeightMm, undefined, 'FAST');
+      pdf.save(filename);
+      return;
+    } catch (err) {
+      console.warn('Client PDF export failed, falling back to server PDF:', err);
+    }
+  }
+
+  if (typeof window !== 'undefined' && ticket.ticket_id) {
+    window.open(
+      `${getApiBase()}/doctors/receipt/${encodeURIComponent(ticket.ticket_id)}/pdf`,
+      '_blank'
+    );
+  }
+}
 
 export function buildReceiptUrl(ticket: QueueTicket): string {
   if (typeof window === 'undefined') return '';
@@ -21,9 +70,9 @@ export function buildReceiptUrl(ticket: QueueTicket): string {
       st: ticket.status,
     };
     const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(compact))));
-    return `${window.location.protocol}//${window.location.host}/receipt?id=${encodeURIComponent(ticket.ticket_id)}&d=${encodeURIComponent(encoded)}`;
+    return `${window.location.protocol}//${window.location.host}/receipt/?id=${encodeURIComponent(ticket.ticket_id)}&d=${encodeURIComponent(encoded)}`;
   } catch {
-    return `${window.location.protocol}//${window.location.host}/receipt?id=${encodeURIComponent(ticket.ticket_id)}`;
+    return `${window.location.protocol}//${window.location.host}/receipt/?id=${encodeURIComponent(ticket.ticket_id)}`;
   }
 }
 
@@ -123,7 +172,11 @@ export const DigitalTicketCard: React.FC<DigitalTicketCardProps> = ({
             margin: 0,
           }}
         >
-          CHECK-IN COMPLETE
+          {ticket.visit_verified
+            ? (ticket.receipt_version && ticket.receipt_version > 1
+                ? `UPGRADED RECEIPT • v${ticket.receipt_version}`
+                : 'DOCTOR VISIT VERIFIED')
+            : 'CHECK-IN COMPLETE'}
         </h2>
         <p
           style={{
@@ -190,9 +243,45 @@ export const DigitalTicketCard: React.FC<DigitalTicketCardProps> = ({
           <StatusBadge type={ticket.priority_level} />
         </div>
 
+        {ticket.visit_verified && (
+          <div
+            style={{
+              marginBottom: '12px',
+              padding: '8px 10px',
+              borderRadius: '8px',
+              background: '#ecfdf5',
+              border: '1px solid #10b981',
+              color: '#065f46',
+              fontSize: '11px',
+              fontWeight: 700,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '2px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+              <span>VISIT VERIFIED BY DOCTOR</span>
+              <span>v{ticket.receipt_version || 1}</span>
+            </div>
+            <div style={{ fontWeight: 500, fontSize: '10px', color: '#047857' }}>
+              {ticket.verified_by || ticket.doctor_name}
+              {ticket.verified_at ? ` • ${ticket.verified_at}` : ''}
+            </div>
+          </div>
+        )}
+
         <div>
           {[
             ['Reference ID', ticket.ticket_id],
+            ...(ticket.visit_verified ? [['Visit Status', 'Verified Consultation']] : []),
+            ...(ticket.base_fee != null ? [['Consultation Fee', `Rs ${Number(ticket.base_fee).toFixed(0)}`]] : []),
+            ...((ticket.extra_items || []).map((item) => [
+              item.label || 'Additional Charge',
+              `Rs ${Number(item.amount || 0).toFixed(0)}`,
+            ])),
+            ...((ticket.receipt_version && ticket.receipt_version > 1) || (ticket.extra_items && ticket.extra_items.length > 0)
+              ? [['Total Amount', `Rs ${Number(ticket.total_fee || 0).toFixed(0)}`]]
+              : []),
             ['Patient', ticket.patient_name],
             ['Department', ticket.department_name],
             ['Doctor', ticket.doctor_name || 'Duty Specialist'],
@@ -217,6 +306,45 @@ export const DigitalTicketCard: React.FC<DigitalTicketCardProps> = ({
             </div>
           ))}
         </div>
+
+        {(ticket.diagnosis || ticket.prescription || ticket.doctor_notes) && (
+          <div
+            style={{
+              marginTop: '12px',
+              padding: '10px',
+              borderRadius: '8px',
+              background: '#f8fafc',
+              border: '1px solid #cbd5e1',
+              color: '#0f172a',
+              fontSize: '11px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '6px',
+            }}
+          >
+            <div style={{ fontWeight: 800, fontSize: '10px', letterSpacing: '0.06em', color: '#475569' }}>
+              CLINICAL CONSULTATION RECORD
+            </div>
+            {ticket.diagnosis && (
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '10px', color: '#334155' }}>DIAGNOSIS</div>
+                <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.35 }}>{ticket.diagnosis}</div>
+              </div>
+            )}
+            {ticket.prescription && (
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '10px', color: '#334155' }}>PRESCRIPTION (Rx)</div>
+                <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.35 }}>{ticket.prescription}</div>
+              </div>
+            )}
+            {ticket.doctor_notes && (
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '10px', color: '#334155' }}>DOCTOR ADVICE / NOTES</div>
+                <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.35 }}>{ticket.doctor_notes}</div>
+              </div>
+            )}
+          </div>
+        )}
 
         <div
           style={{

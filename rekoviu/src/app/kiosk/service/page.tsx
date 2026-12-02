@@ -13,6 +13,8 @@ export default function KioskServicePage() {
     getSelectedDepartment,
     isIdentityComplete,
     isServiceComplete,
+    scanAutofillMeta,
+    transition,
     navigateWithTransition,
   } = useKiosk();
 
@@ -38,6 +40,48 @@ export default function KioskServicePage() {
     });
   };
 
+  const handleSkipDepartment = () => {
+    if (transition.active) return;
+    const generalDept = departments.find((d) => d.id === 'dep_gen') || departments[0];
+    const targetId = generalDept?.id || 'dep_gen';
+    const targetName = generalDept?.name || 'General Medicine';
+    selectDepartment(targetId);
+    navigateWithTransition('/kiosk/doctor', {
+      title: 'SKIPPING DEPARTMENT SELECTION...',
+      subtitle: `Assigning ${targetName} and loading available doctors`,
+      fromStep: 'Service',
+      toStep: 'Doctor',
+      recordStep: 'service',
+    });
+  };
+
+  const skipDeptButton = (
+    <button
+      type="button"
+      onClick={handleSkipDepartment}
+      disabled={transition.active}
+      style={{
+        padding: '10px 20px',
+        background: transition.active ? 'rgba(255,255,255,0.03)' : 'transparent',
+        border: '1px solid rgba(255,255,255,0.22)',
+        color: transition.active ? 'rgba(255,255,255,0.25)' : 'rgba(255,255,255,0.75)',
+        fontFamily: "'Space Grotesk'",
+        fontSize: 'clamp(12px, 1.15vw, 14px)',
+        fontWeight: 700,
+        letterSpacing: '.08em',
+        textTransform: 'uppercase',
+        cursor: transition.active ? 'not-allowed' : 'pointer',
+        transition: 'all 0.15s',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        whiteSpace: 'nowrap',
+      }}
+    >
+      SKIP DEPARTMENT
+    </button>
+  );
+
   return (
     <KioskShell
       activeStep="service"
@@ -47,7 +91,29 @@ export default function KioskServicePage() {
       nextDisabled={!isServiceComplete}
       onBack={handleBack}
       onNext={handleNext}
+      extraFooterActions={skipDeptButton}
     >
+      {scanAutofillMeta?.autoFilledDept && selectedDept && (
+        <div
+          style={{
+            marginBottom: 10,
+            padding: '8px 14px',
+            borderRadius: 12,
+            background: 'rgba(48, 209, 88, 0.12)',
+            border: '1px solid rgba(48, 209, 88, 0.45)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: '#86efac', fontWeight: 700 }}>
+            Auto-filled from scanned document: {selectedDept.name}
+            {scanAutofillMeta.matchedDoctorName ? ` (${scanAutofillMeta.matchedDoctorName})` : ''}
+          </span>
+        </div>
+      )}
       {!isIdentityComplete && (
         <div
           style={{

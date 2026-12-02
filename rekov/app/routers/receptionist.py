@@ -1,10 +1,10 @@
 from fastapi import APIRouter, HTTPException, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse, PlainTextResponse, JSONResponse
 from typing import List, Dict, Optional, Any
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from app.services.queue_service import queue_service, DATA_DIR
 from app.schemas.kiosk_schemas import Doctor, Department, HealthComboPackage, QueueTicket
-from app.core.database import SessionLocal, TicketModel
+from app.core.database import SessionLocal, TicketModel, MobileSession
 import uuid
 import os
 import io
@@ -84,8 +84,18 @@ def _archive_ticket_to_receptionist(ticket_data: dict):
         t_id = ticket_data.get("ticket_id")
         if t_id:
             fp = os.path.join(TICKETS_DIR, f"{t_id}.json")
+            existing: dict = {}
+            if os.path.isfile(fp):
+                try:
+                    with open(fp, "r", encoding="utf-8") as rf:
+                        loaded = json.load(rf)
+                        if isinstance(loaded, dict):
+                            existing = loaded
+                except Exception:
+                    existing = {}
+            merged = {**existing, **ticket_data}
             with open(fp, "w", encoding="utf-8") as f:
-                json.dump(ticket_data, f, indent=2)
+                json.dump(merged, f, indent=2)
     except Exception:
         pass
 
@@ -125,6 +135,29 @@ class TicketStatusUpdate(BaseModel):
 class PatientUpdateRequest(BaseModel):
     patient_name: Optional[str] = None
     patient_phone: Optional[str] = None
+    patient_age: Optional[int] = None
+    patient_gender: Optional[str] = None
+    session_id: Optional[str] = None
+    attached_docs: Optional[List[dict]] = None
+
+    @field_validator("patient_phone")
+    @classmethod
+    def validate_phone_10_digits(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        clean = v.strip()
+        if len(clean) != 10 or not all("0" <= c <= "9" for c in clean):
+            raise ValueError("Phone number must be exactly 10 digits")
+        return clean
+
+    @field_validator("patient_age")
+    @classmethod
+    def validate_age_range(cls, v: Optional[int]) -> Optional[int]:
+        if v is None:
+            return v
+        if not (1 <= int(v) <= 120):
+            raise ValueError("Age must be between 1 and 120")
+        return int(v)
 
 class AuditEventRequest(BaseModel):
     action: str
@@ -396,18 +429,26 @@ def update_patient_details(ticket_id: str, req: PatientUpdateRequest):
         if not t:
             raise HTTPException(status_code=404, detail="Ticket/Patient not found")
 
-        before_snapshot = f"{t.patient_name} | {t.patient_phone}"
+        before_snapshot = f"{t.patient_name} | {t.patient_phone} | age={getattr(t, 'patient_age', None)} | gender={getattr(t, 'patient_gender', None)}"
         if req.patient_name is not None and req.patient_name.strip():
             t.patient_name = req.patient_name.strip()
         if req.patient_phone is not None:
             t.patient_phone = req.patient_phone.strip()
+        if req.patient_age is not None:
+            t.patient_age = req.patient_age
+        if req.patient_gender is not None and req.patient_gender.strip():
+            t.patient_gender = req.patient_gender.strip()
+        if req.session_id is not None and req.session_id.strip():
+            t.session_id = req.session_id.strip()
+        if req.attached_docs is not None:
+            t.attached_docs = json.dumps(req.attached_docs)
             
         t.synced = False
         db.add(t)
         db.commit()
         db.refresh(t)
         schema_t = queue_service._model_to_schema(t)
-        after_snapshot = f"{t.patient_name} | {t.patient_phone}"
+        after_snapshot = f"{t.patient_name} | {t.patient_phone} | age={t.patient_age} | gender={t.patient_gender}"
         _archive_ticket_to_receptionist(schema_t.dict() if hasattr(schema_t, 'dict') else schema_t.__dict__)
         _log_receptionist_action(
             "PATIENT_AUTOSAVE",
@@ -419,6 +460,140 @@ def update_patient_details(ticket_id: str, req: PatientUpdateRequest):
         return schema_t
     finally:
         db.close()
+
+
+def _merge_ticket_and_session_docs(db, ticket_row: TicketModel) -> tuple[str, List[dict]]:
+    """Ensure ticket has a session_id for QR/file uploads and merge all attached docs."""
+    sid = getattr(ticket_row, "session_id", None) or ""
+    if not sid:
+        sid = f"rec-{ticket_row.ticket_id}"
+        ticket_row.session_id = sid
+
+    now = datetime.datetime.utcnow()
+    ms = db.query(MobileSession).filter(MobileSession.session_id == sid).first()
+    if not ms:
+        ms = MobileSession(
+            session_id=sid,
+            patient_name=ticket_row.patient_name,
+            patient_phone=ticket_row.patient_phone,
+            department_id=ticket_row.department_id,
+            status="SUBMITTED",
+            created_at=now,
+            expires_at=now + datetime.timedelta(hours=12),
+            documents="[]",
+        )
+        db.add(ms)
+    elif ms.expires_at and now > ms.expires_at:
+        ms.expires_at = now + datetime.timedelta(hours=12)
+
+    try:
+        t_docs = json.loads(getattr(ticket_row, "attached_docs", None) or "[]")
+        if not isinstance(t_docs, list):
+            t_docs = []
+    except Exception:
+        t_docs = []
+
+    try:
+        ms_docs = json.loads(ms.documents or "[]")
+        if not isinstance(ms_docs, list):
+            ms_docs = []
+    except Exception:
+        ms_docs = []
+
+    merged: List[dict] = []
+    seen: set[str] = set()
+    for item in t_docs + ms_docs:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("download_url") or item.get("url") or item.get("name") or "")
+        if key and key not in seen:
+            seen.add(key)
+            merged.append(item)
+
+    if json.dumps(merged) != (getattr(ticket_row, "attached_docs", None) or "[]"):
+        ticket_row.attached_docs = json.dumps(merged)
+    db.commit()
+    return sid, merged
+
+
+@router.get("/tickets/{ticket_id}/documents")
+def get_receptionist_ticket_documents(ticket_id: str):
+    """Return attached docs + active phone QR upload session for a ticket."""
+    db = SessionLocal()
+    try:
+        t = db.query(TicketModel).filter(TicketModel.ticket_id == ticket_id).first()
+        if not t:
+            t = db.query(TicketModel).filter(TicketModel.token_number == ticket_id).first()
+        if not t:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+        sid, merged = _merge_ticket_and_session_docs(db, t)
+        return {
+            "ticket_id": t.ticket_id,
+            "token_number": t.token_number,
+            "session_id": sid,
+            "documents": merged,
+        }
+    finally:
+        db.close()
+
+
+@router.post("/tickets/{ticket_id}/documents/upload")
+async def upload_receptionist_ticket_document(
+    ticket_id: str,
+    file: UploadFile = File(...),
+    doc_type: str = Form(default="document"),
+):
+    """Upload a document directly onto a ticket and sync with its QR upload session."""
+    from app.routers.mobile_session import persist_session_document
+    import asyncio
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    db = SessionLocal()
+    try:
+        t = db.query(TicketModel).filter(TicketModel.ticket_id == ticket_id).first()
+        if not t:
+            t = db.query(TicketModel).filter(TicketModel.token_number == ticket_id).first()
+        if not t:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+        sid, _ = _merge_ticket_and_session_docs(db, t)
+        pname, pphone, dep_id, real_tid, token_num = t.patient_name, t.patient_phone, t.department_id, t.ticket_id, t.token_number
+    finally:
+        db.close()
+
+    saved_doc = await asyncio.to_thread(
+        persist_session_document,
+        session_id=sid,
+        file_bytes=file_bytes,
+        filename=file.filename,
+        content_type=file.content_type or "application/octet-stream",
+        doc_type=doc_type,
+        patient_name=pname,
+        patient_phone=pphone,
+        department_id=dep_id,
+    )
+
+    db2 = SessionLocal()
+    try:
+        t2 = db2.query(TicketModel).filter(TicketModel.ticket_id == real_tid).first()
+        _, merged = _merge_ticket_and_session_docs(db2, t2)
+        schema_t = queue_service._model_to_schema(t2)
+        _archive_ticket_to_receptionist(schema_t.dict() if hasattr(schema_t, "dict") else schema_t.__dict__)
+    finally:
+        db2.close()
+
+    _log_receptionist_action(
+        "TICKET_DOC_UPLOAD",
+        f"Uploaded {saved_doc.get('name', 'document')} for {token_num}",
+        entity=token_num,
+    )
+    return {
+        "document": saved_doc,
+        "session_id": sid,
+        "documents": merged,
+    }
 
 
 # =============================================================================

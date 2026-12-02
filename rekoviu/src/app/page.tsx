@@ -6,6 +6,7 @@ import { useLanguage, Language } from '@/contexts/LanguageContext';
 import { useGesture } from '@/contexts/GestureContext';
 import { MediVERSENav } from '@/components/common/MediVERSENav';
 import { SmartQRCard } from '@/components/common/SmartQRCard';
+import { ChatChannelQRCards } from '@/components/common/ChatChannelQRCards';
 
 const LANG_GROUPS = [
   { id: 'primary', tLabel: 'primary_lang', items: [
@@ -81,7 +82,7 @@ export default function Home() {
           max-height: 100vh;
           overflow: hidden;
           display: flex;
-          align-items: center;
+          align-items: stretch;
           justify-content: center;
           background: transparent;
           color: var(--text-primary);
@@ -101,12 +102,22 @@ export default function Home() {
       <div className="home-viewport">
       
       {/* 3-Segment Layout */}
-      <div style={{
-        display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: 24, width: '100%', maxWidth: 1400, justifyContent: 'center', alignItems: 'center'
-      }}>
+      <div
+        className="home-three-col"
+        style={{
+          display: 'flex',
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 24,
+          width: '100%',
+          maxWidth: 1400,
+          justifyContent: 'center',
+          alignItems: 'stretch',
+        }}
+      >
         
         {/* SEGMENT 1 (LEFT): Language Selection */}
-        <div style={{ flex: '1 1 360px', maxWidth: 460, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+        <div style={{ flex: '1 1 360px', maxWidth: 460, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: 6 }}>
             <h2 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 'clamp(34px, 4.2vw, 52px)', lineHeight: 0.95, margin: 0, letterSpacing: '.1em', color: 'var(--text-primary)', textShadow: '0 4px 12px rgba(0,0,0,0.3)' }}>MediVERSE</h2>
           </div>
@@ -207,10 +218,10 @@ export default function Home() {
         </div>
 
         {/* Divider 1 */}
-        <div style={{ width: 1, background: 'var(--border-color)', flexShrink: 0, alignSelf: 'stretch', maxHeight: '72vh' }} className="mobile-hidden" />
+        <div style={{ width: 1, background: 'var(--border-color)', flexShrink: 0, alignSelf: 'center', height: '72vh' }} className="mobile-hidden" />
 
         {/* SEGMENT 2 (MIDDLE): Dedicated Hand Gesture Guidance */}
-        <div style={{ flex: '1 1 380px', maxWidth: 480, display: 'flex', flexDirection: 'column' }}>
+        <div style={{ flex: '1 1 380px', maxWidth: 480, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
           
           <div style={{
             background: 'var(--bg-card)', border: `1.5px solid ${gestureEnabled ? '#00e676' : 'var(--border-color)'}`,
@@ -291,13 +302,26 @@ export default function Home() {
         </div>
 
         {/* Divider 2 */}
-        <div style={{ width: 1, background: 'var(--border-color)', flexShrink: 0, alignSelf: 'stretch', maxHeight: '72vh' }} className="mobile-hidden" />
+        <div style={{ width: 1, background: 'var(--border-color)', flexShrink: 0, alignSelf: 'center', height: '72vh' }} className="mobile-hidden" />
 
-        {/* SEGMENT 3 (RIGHT): Smart Session Registration */}
-        <div style={{ flex: '1 1 360px', maxWidth: 440, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-          
-          {/* Smart Session QR Card */}
+        {/* SEGMENT 3 (RIGHT): Top-Right Smart Session QR + WhatsApp & Telegram Registration QRs */}
+        <div
+          style={{
+            flex: '1 1 360px',
+            maxWidth: 440,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'stretch',
+            justifyContent: 'flex-start',
+            paddingTop: 4,
+            gap: 12,
+          }}
+        >
+          {/* Smart Session QR Card anchored top-right */}
           <SmartQRCard />
+
+          {/* Dual WhatsApp + Telegram Registration QR Panel */}
+          <ChatChannelQRCards />
         </div>
 
       </div>

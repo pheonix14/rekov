@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useLanguage, SUPPORTED_LANGUAGES, Language } from '@/contexts/LanguageContext';
 import { useGesture } from '@/contexts/GestureContext';
+import { AdvanceGestureSettingsRow } from './AdvanceGestureSettingsRow';
+import { readStaffRole, clearStaffSession, StaffRole } from '@/services/staffAuth';
 
 const NAV_ITEMS = [
   { href: '/kiosk', label: 'Kiosk', symbol: '\u25C8' },
@@ -20,16 +22,20 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [isReceptionist, setIsReceptionist] = useState(false);
+  const [staffRole, setStaffRole] = useState<StaffRole>(null);
+  const isReceptionist = staffRole === 'RECEPTIONIST';
+  const isDoctor = staffRole === 'DOCTOR';
   
   // Use the global LanguageContext instead of local state
   const { lang, setLang, t } = useLanguage();
   
-  const { enabled: gestureEnabled, setEnabled: setGestureEnabled, status: gestureStatus } = useGesture();
+  const { enabled: gestureEnabled, setEnabled: setGestureEnabled } = useGesture();
   const [theme, setTheme] = useState('DARK');
   const [currency, setCurrency] = useState('INR');
   const [aiMode, setAiMode] = useState<'local' | 'huggingface' | 'simple'>('local');
+  const [listen247, setListen247] = useState<boolean>(false);
   const [hfToken, setHfToken] = useState('');
+  const [hfReveal, setHfReveal] = useState(false);
 
   const getApiUrl = () => {
     if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
@@ -38,16 +44,7 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
   };
 
   useEffect(() => {
-    const syncRole = () => {
-      try {
-        setIsReceptionist(
-          localStorage.getItem('user_role') === 'RECEPTIONIST' ||
-          Boolean(pathname && pathname.startsWith('/receptionist'))
-        );
-      } catch {
-        setIsReceptionist(Boolean(pathname && pathname.startsWith('/receptionist')));
-      }
-    };
+    const syncRole = () => setStaffRole(readStaffRole(pathname));
     syncRole();
     window.addEventListener('storage', syncRole);
     window.addEventListener('mediverse-role-change', syncRole);
@@ -57,19 +54,11 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
     };
   }, [pathname]);
 
-  const handleSignOutReceptionist = () => {
-    try {
-      localStorage.removeItem('auth_token');
-      localStorage.removeItem('user_role');
-      localStorage.removeItem('user_id');
-      localStorage.removeItem('user_name');
-    } catch {}
-    setIsReceptionist(false);
+  const handleSignOutStaff = () => {
+    const nextRoute = clearStaffSession(pathname, staffRole);
+    setStaffRole(null);
     setMobileOpen(false);
-    window.dispatchEvent(new Event('mediverse-role-change'));
-    if (pathname && pathname.startsWith('/receptionist')) {
-      router.push('/');
-    }
+    if (nextRoute) router.push(nextRoute);
   };
 
   useEffect(() => {
@@ -99,6 +88,21 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
       })
       .catch(() => {});
 
+    const savedListen = localStorage.getItem('MediVERSE_listen_24_7');
+    if (savedListen !== null) {
+      setListen247(savedListen === 'true');
+    }
+    fetch(`${apiUrl}/settings/listen_247`)
+      .then(r => r.json())
+      .then(d => {
+        if (typeof d?.enabled === 'boolean') {
+          setListen247(d.enabled);
+          localStorage.setItem('MediVERSE_listen_24_7', String(d.enabled));
+          window.dispatchEvent(new CustomEvent('mediverse-listen-247-change', { detail: { enabled: d.enabled } }));
+        }
+      })
+      .catch(() => {});
+
     fetch(`${apiUrl}/settings/currency`)
       .then(r => r.json())
       .then(d => {
@@ -108,16 +112,30 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
         }
       })
       .catch(() => {});
+  }, []);
 
-    fetch(`${apiUrl}/settings/hf_token`)
-      .then(r => r.json())
+  useEffect(() => {
+    if (!isReceptionist) {
+      setHfToken('');
+      setHfReveal(false);
+      return;
+    }
+    const apiUrl = getApiUrl();
+    const authToken = typeof window !== 'undefined' ? window.localStorage.getItem('auth_token') || '' : '';
+    fetch(`${apiUrl}/settings/hf_token`, {
+      headers: {
+        'X-Staff-Role': 'RECEPTIONIST',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+    })
+      .then(r => (r.ok ? r.json() : { token: '' }))
       .then(d => {
-        if (d.token) {
+        if (d?.token) {
           setHfToken(d.token);
         }
       })
       .catch(() => {});
-  }, []);
+  }, [isReceptionist]);
 
   // Load theme from localStorage
   useEffect(() => {
@@ -150,6 +168,7 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
   const handleAiModeChange = (mode: 'local' | 'huggingface' | 'simple') => {
     setAiMode(mode);
     localStorage.setItem('MediVERSE_ai_mode', mode);
+    window.dispatchEvent(new CustomEvent('mediverse-ai-mode-change', { detail: { mode } }));
     const apiUrl = getApiUrl();
     fetch(`${apiUrl}/settings/ai_mode`, {
       method: 'PUT',
@@ -158,12 +177,31 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
     }).catch(() => {});
   };
 
-  const handleHfTokenChange = (newToken: string) => {
-    setHfToken(newToken);
+  const handleListen247Toggle = () => {
+    const next = !listen247;
+    setListen247(next);
+    localStorage.setItem('MediVERSE_listen_24_7', String(next));
+    window.dispatchEvent(new CustomEvent('mediverse-listen-247-change', { detail: { enabled: next } }));
     const apiUrl = getApiUrl();
-    fetch(`${apiUrl}/settings/hf_token`, {
+    fetch(`${apiUrl}/settings/listen_247`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: next }),
+    }).catch(() => {});
+  };
+
+  const handleHfTokenChange = (newToken: string) => {
+    if (!isReceptionist) return;
+    setHfToken(newToken);
+    const apiUrl = getApiUrl();
+    const authToken = typeof window !== 'undefined' ? window.localStorage.getItem('auth_token') || '' : '';
+    fetch(`${apiUrl}/settings/hf_token`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Staff-Role': 'RECEPTIONIST',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
       body: JSON.stringify({ token: newToken })
     }).catch(() => {});
   };
@@ -198,12 +236,12 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
         </button>
 
         {/* Right Side Status Container */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 100, justifyContent: 'flex-end' }}>
-          {isReceptionist && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 100, justifyContent: 'flex-end', marginRight: isReceptionist ? 0 : (isDoctor ? 205 : 0) }}>
+          {(isReceptionist || isDoctor) && (
             <button
               type="button"
-              onClick={handleSignOutReceptionist}
-              title="Sign out Receptionist and restore normal user Voice AI chat"
+              onClick={handleSignOutStaff}
+              title={isDoctor ? 'Sign out Doctor Desk session' : 'Sign out Receptionist and restore normal user Voice AI chat'}
               style={{
                 padding: '6px 13px',
                 borderRadius: 999,
@@ -219,31 +257,8 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
                 whiteSpace: 'nowrap',
               }}
             >
-              Sign Out Receptionist
+              {isDoctor ? 'Sign Out Doctor' : 'Sign Out Receptionist'}
             </button>
-          )}
-          {gestureEnabled && (
-            <div style={{
-              display: 'flex', alignItems: 'center', gap: 8,
-              background: 'rgba(0,0,0,0.5)', padding: '4px 14px',
-              borderRadius: 20, border: '1px solid rgba(255,45,85,0.2)'
-            }}>
-              <div style={{
-                width: 7, height: 7, borderRadius: '50%',
-                background: gestureStatus === 'tracking' ? '#00e676' : gestureStatus === 'face_detected' ? '#2d9bff' : '#ff2d55',
-                boxShadow: gestureStatus === 'tracking' ? '0 0 6px #00e676' : 'none'
-              }} />
-              <span style={{
-                fontFamily: "'Space Grotesk'", fontSize: 10, fontWeight: 600,
-                color: gestureStatus === 'tracking' ? '#00e676' : gestureStatus === 'face_detected' ? '#2d9bff' : 'var(--text-secondary)',
-                letterSpacing: '.04em'
-              }}>
-                {gestureStatus === 'tracking' ? 'TRACKING' :
-                 gestureStatus === 'face_detected' ? 'SHOW HAND' :
-                 gestureStatus === 'no_face' ? 'NO FACE' :
-                 gestureStatus === 'loading' ? 'LOADING...' : 'GESTURE'}
-              </span>
-            </div>
           )}
         </div>
       </nav>
@@ -289,10 +304,10 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
                   </Link>
                 ))}
               </div>
-              {isReceptionist && (
+              {(isReceptionist || isDoctor) && (
                 <button
                   type="button"
-                  onClick={handleSignOutReceptionist}
+                  onClick={handleSignOutStaff}
                   style={{
                     width: '100%',
                     marginTop: 14,
@@ -309,7 +324,7 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
                     cursor: 'pointer',
                   }}
                 >
-                  Sign Out Receptionist (Restore Normal AI Chat)
+                  {isDoctor ? 'Sign Out Doctor Desk' : 'Sign Out Receptionist (Restore Normal AI Chat)'}
                 </button>
               )}
             </div>
@@ -374,7 +389,7 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <span style={{ fontFamily: "'Space Grotesk'", fontSize: 14, color: textColor, fontWeight: 600 }}>AI Mode</span>
                   <span style={{ fontFamily: "'Space Grotesk'", fontSize: 10, fontWeight: 700, color: aiMode === 'local' ? '#00e676' : aiMode === 'simple' ? '#ffc107' : '#64d2ff', textTransform: 'uppercase' }}>
-                    {aiMode === 'local' ? 'LOCAL' : aiMode === 'huggingface' ? 'HUGGINGFACE' : 'SIMPLE (SOON)'}
+                    {aiMode === 'local' ? 'LOCAL' : aiMode === 'huggingface' ? 'HUGGINGFACE' : 'SIMPLE MODE'}
                   </span>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 10 }}>
@@ -408,16 +423,56 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
                     );
                   })}
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: textColor, fontWeight: 600 }}>HF API Token</span>
-                  <input 
-                    type="text"
-                    value={hfToken}
-                    onChange={(e) => handleHfTokenChange(e.target.value)}
-                    placeholder="hf_..."
-                    style={{ background: 'var(--bg-main)', border: `1px solid ${borderColor}`, color: '#ff2d55', padding: '6px 10px', fontSize: 13, fontFamily: "'Space Grotesk'", borderRadius: 4, outline: 'none', width: '160px' }}
-                  />
+                {isReceptionist ? (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: textColor, fontWeight: 600 }}>HF API Token</span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <input 
+                        type={hfReveal ? 'text' : 'password'}
+                        value={hfToken}
+                        onChange={(e) => handleHfTokenChange(e.target.value)}
+                        placeholder="hf_..."
+                        style={{ background: 'var(--bg-main)', border: `1px solid ${borderColor}`, color: '#ff2d55', padding: '6px 10px', fontSize: 13, fontFamily: "'Space Grotesk'", borderRadius: 4, outline: 'none', width: '130px' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setHfReveal(r => !r)}
+                        style={{ background: 'rgba(255,255,255,0.06)', border: `1px solid ${borderColor}`, color: mutedColor, borderRadius: 4, padding: '0 8px', fontSize: 11, cursor: 'pointer' }}
+                      >
+                        {hfReveal ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: mutedColor }}>
+                    API tokens hidden (Receptionist only).
+                  </div>
+                )}
+              </div>
+
+              {/* Listen 24/7 Toggle */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, paddingTop: 16, borderTop: `1px solid ${borderColor}` }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingRight: 10 }}>
+                  <span style={{ fontFamily: "'Space Grotesk'", fontSize: 15, color: textColor }}>Listen 24/7</span>
+                  <span style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: mutedColor }}>
+                    {listen247 ? 'Background wake phrase & face prompt active.' : 'Manual mic only (background wake disabled).'}
+                  </span>
                 </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={listen247}
+                  onClick={handleListen247Toggle}
+                  style={{
+                    background: listen247 ? 'rgba(0,230,118,0.16)' : 'none',
+                    border: `1px solid ${listen247 ? '#00e676' : borderColor}`,
+                    color: listen247 ? '#00e676' : mutedColor,
+                    padding: '4px 12px', fontSize: 13, fontFamily: "'Space Grotesk'",
+                    borderRadius: 4, cursor: 'pointer', fontWeight: 700
+                  }}
+                >
+                  {listen247 ? 'ON' : 'OFF'}
+                </button>
               </div>
 
               {/* Gestures */}
@@ -436,6 +491,13 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
                   {gestureEnabled ? 'ON' : 'OFF'}
                 </button>
               </div>
+
+              <AdvanceGestureSettingsRow
+                borderColor={borderColor}
+                textColor={textColor}
+                mutedColor={mutedColor}
+                accentColor="#ff2d55"
+              />
             </div>
           </div>
         </div>

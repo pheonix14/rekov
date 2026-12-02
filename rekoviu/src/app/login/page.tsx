@@ -59,36 +59,39 @@ export default function LoginPage() {
         border: '1px solid var(--border-color)', width: '100%', maxWidth: 460,
         boxShadow: '0 8px 32px rgba(0,0,0,0.15)', backdropFilter: 'blur(20px)'
       }}>
-        <h1 style={{ fontFamily: "'Bebas Neue'", fontSize: 44, marginBottom: 6, textAlign: 'center', letterSpacing: '.05em' }}>RECEPTIONIST LOGIN</h1>
+        <h1 style={{ fontFamily: "'Bebas Neue'", fontSize: 44, marginBottom: 6, textAlign: 'center', letterSpacing: '.05em' }}>STAFF DESK LOGIN</h1>
         <p style={{ fontFamily: "'Space Grotesk'", fontSize: 14, color: 'var(--text-secondary)', textAlign: 'center', marginBottom: 24 }}>
-          Reception Desk Portal • Username &amp; Password: <strong>reception</strong>
+          Receptionist: <strong>reception / reception</strong> &nbsp;•&nbsp; Doctor Desk: <strong>doctor / doctor</strong>
         </p>
 
-        {/* Quick-Access Receptionist Pill */}
+        {/* Quick-Access Portal Pills */}
         <div style={{ marginBottom: 24 }}>
           <span style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '.05em', display: 'block', marginBottom: 8, textAlign: 'center' }}>
             [QUICK ACCESS] 1-Click Fill
           </span>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
             <button
               type="button"
               onClick={() => quickSelect('reception', 'reception')}
               style={{
                 background: 'rgba(217, 22, 54, 0.25)', border: '1.5px solid #D91636', color: '#fff',
-                padding: '8px 18px', borderRadius: 20, fontSize: 13, fontWeight: 700, fontFamily: "'Space Grotesk'", cursor: 'pointer',
+                padding: '8px 16px', borderRadius: 20, fontSize: 13, fontWeight: 700, fontFamily: "'Space Grotesk'", cursor: 'pointer',
                 boxShadow: '0 0 12px rgba(217, 22, 54, 0.3)'
               }}
             >
-              ✓ Receptionist (reception / reception)
+              Receptionist (reception / reception)
             </button>
-            {/*
-              // Doctors side kept for future use:
-              <button onClick={() => quickSelect('gen', '12345')}>General (gen)</button>
-              <button onClick={() => quickSelect('card', '12345')}>Cardio (card)</button>
-              <button onClick={() => quickSelect('ped', '12345')}>Pediatric (ped)</button>
-              <button onClick={() => quickSelect('ortho', '12345')}>Ortho (ortho)</button>
-              <button onClick={() => quickSelect('emg', '12345')}>Emergency (emg)</button>
-            */}
+            <button
+              type="button"
+              onClick={() => quickSelect('doctor', 'doctor')}
+              style={{
+                background: 'rgba(52, 199, 89, 0.18)', border: '1.5px solid #34c759', color: '#34c759',
+                padding: '8px 16px', borderRadius: 20, fontSize: 13, fontWeight: 700, fontFamily: "'Space Grotesk'", cursor: 'pointer',
+                boxShadow: '0 0 12px rgba(52, 199, 89, 0.22)'
+              }}
+            >
+              Doctor Desk (doctor / doctor)
+            </button>
           </div>
         </div>
 
@@ -100,12 +103,12 @@ export default function LoginPage() {
 
         <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <div>
-            <label style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6, display: 'block' }}>USERNAME (Default: reception)</label>
+            <label style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6, display: 'block' }}>USERNAME (reception or doctor)</label>
             <input 
               type="text" 
               value={username} 
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="reception"
+              placeholder="reception or doctor"
               style={{
                 width: '100%', padding: '14px 16px', background: 'var(--bg-input)', border: '1px solid var(--border-color)',
                 color: 'var(--text-primary)', borderRadius: 10, fontSize: 16, fontFamily: "'Space Grotesk'", outline: 'none'
@@ -115,12 +118,12 @@ export default function LoginPage() {
           </div>
 
           <div>
-            <label style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6, display: 'block' }}>PASSWORD (Default: reception)</label>
+            <label style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6, display: 'block' }}>PASSWORD (reception or doctor)</label>
             <input 
               type="password" 
               value={pin} 
               onChange={(e) => setPin(e.target.value)}
-              placeholder="reception"
+              placeholder="reception or doctor"
               style={{
                 width: '100%', padding: '14px 16px', background: 'var(--bg-input)', border: '1px solid var(--border-color)',
                 color: 'var(--text-primary)', borderRadius: 10, fontSize: 16, fontFamily: "'Space Grotesk'", outline: 'none'
@@ -134,7 +137,9 @@ export default function LoginPage() {
             fontFamily: "'Space Grotesk'", fontSize: 16, fontWeight: 700, cursor: loading ? 'not-allowed' : 'pointer', marginTop: 8,
             boxShadow: '0 4px 16px rgba(217, 22, 54, 0.4)', transition: 'all 0.2s', width: '100%', opacity: loading ? 0.7 : 1
           }}>
-            {loading ? 'AUTHENTICATING...' : 'LOGIN TO RECEPTION DESK →'}
+            {loading
+              ? 'AUTHENTICATING...'
+              : (/^(doc|doctor|dd)/i.test(username.trim()) ? 'LOGIN TO DOCTOR DESK ->' : 'LOGIN TO RECEPTION DESK ->')}
           </button>
         </form>
       </div>

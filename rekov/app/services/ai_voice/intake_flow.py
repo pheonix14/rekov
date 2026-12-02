@@ -23,6 +23,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.core.database import MobileSession, SessionLocal, TicketModel
+from app.schemas.kiosk_schemas import validate_patient_identity
 from app.services.ai_voice.llm_brain import (
     build_rag_system_prompt,
     clean_reply_text,
@@ -32,6 +33,7 @@ from app.services.ai_voice.llm_brain import (
 from app.services.ai_voice.medical_classifier import (
     CONFIRM_WORDS,
     DENY_WORDS,
+    DEPT_META,
     GREET_WORDS,
     classify as medical_classify,
 )
@@ -113,6 +115,7 @@ _NON_NAME_WORDS = (
         "about", "from", "into", "over", "under", "again", "after", "before", "while",
         "very", "much", "more", "some", "many", "every", "other", "another",
         "maybe", "perhaps", "probably", "sorry", "pardon", "excuse", "one", "two",
+        "english", "hindi", "tamil", "telugu", "bengali", "kannada", "marathi", "gujarati", "punjabi", "malayalam",
     }
 )
 
@@ -261,9 +264,10 @@ def _clean_candidate_name(text: str) -> str:
 def _extract_phone_number(text: str) -> Tuple[str, int]:
     """Extract digits from typed numerals or spoken English/Hindi number words."""
     digits = re.sub(r"\D", "", text or "")
-    if len(digits) >= 10:
-        last10 = digits[-10:]
-        return last10, len(digits)
+    if len(digits) == 10:
+        return digits, 10
+    if len(digits) > 10:
+        return digits, len(digits)
 
     word_map = {
         "zero": "0", "oh": "0", "o": "0", "shunya": "0", "sunya": "0",
@@ -285,8 +289,6 @@ def _extract_phone_number(text: str) -> Tuple[str, int]:
                 buf.append(d)
 
     combined = "".join(buf)
-    if len(combined) >= 10:
-        return combined[-10:], len(combined)
     best = combined if len(combined) > len(digits) else digits
     return best, len(best)
 
@@ -474,6 +476,33 @@ def _match_doctor_selection(text: str, roster: Dict[str, Any]) -> Optional[dict]
     return None
 
 
+def _stage_continue_footer(stage: str, intake: dict) -> str:
+    if stage == "CONFIRM_PROBLEM":
+        dept = intake.get("department") or "General Medicine"
+        return (
+            f"\n\n---\nReady to continue? Say **Yes** to confirm **{dept}** and proceed to document upload, "
+            f"**No** to change your symptoms/category, or ask Qwen another question."
+        )
+    if stage == "ASK_NAME":
+        return "\n\n---\nTo continue check-in, please tell me your **full name** (first and last name)."
+    if stage == "CONFIRM_NAME":
+        return f"\n\n---\nStill checking your name (**{intake.get('patient_name', '')}**) — say **Yes** to confirm or **No** to edit it."
+    if stage == "ASK_PHONE":
+        return "\n\n---\nPlease share your **10-digit mobile number** next to continue registration."
+    if stage in ("ASK_PROBLEM", "START"):
+        return "\n\n---\nWhenever ready, describe your symptoms or say your full name to continue registration."
+    if stage in ("ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR"):
+        return "\n\n---\nSay **Yes** for Upload QR, **Done** if uploaded, or **No** to choose your doctor."
+    if stage == "CHOOSE_DOCTOR":
+        return "\n\n---\nPick a doctor by number/name or say **Show All Doctors** to proceed."
+    if stage == "CONFIRM_DOCTOR":
+        doc_n = (intake.get("selected_doctor") or {}).get("name", "your chosen doctor")
+        return f"\n\n---\nSay **Yes** to confirm **{doc_n}**, or **No** to choose another doctor."
+    if stage == "CONFIRM_REGISTRATION":
+        return f"\n\n---\nRegistration ref **#{intake.get('reg_number', '')}** is ready — say **Yes** to book or **No** to change doctor."
+    return "\n\n---\nAsk Qwen anything else or say **new registration** to start another visit."
+
+
 def _invoke_qwen_solution(
     *,
     problem_text: str,
@@ -486,23 +515,31 @@ def _invoke_qwen_solution(
     history: List[dict],
     lang: str,
     hf_api_token: str = "",
+    stage: str = "CONFIRM_PROBLEM",
+    intake: Optional[dict] = None,
 ) -> Tuple[str, str]:
     """
-    Lazy on-demand Qwen invocation for clinical guidance/solutions during problem triage.
+    Lazy on-demand Qwen invocation giving access ONLY to anonymized live hospital DB
+    (departments, doctors, rooms, fees, wait times — never patient PII).
     Guarantees a non-breaking structured response even if external/local Qwen is unavailable.
     """
-    top_doc = next(
-        (d for d in docs if d.get("department_id") == dept_id and str(d.get("is_available", True)).lower() in ("true", "1", "yes")),
-        None,
+    public_db_prompt = build_rag_system_prompt(
+        user_message=f"{department} {problem_text} {user_query}",
+        lang=lang,
+        departments=depts,
+        doctors=docs,
+        combos=[],
+        matched_dept_id=dept_id,
+        include_pii=False,
     )
-    doc_hint = f" Top {department} specialist: {top_doc.get('name')} ({clean_room_label(top_doc.get('room_number'))})." if top_doc else ""
     clinical_instruction = (
-        f"You are Qwen at MediVERSE Hospital. Reply in 2 short plain sentences (safe immediate self-care & red flags to watch) "
-        f"for {department} ({problem_text or user_query}).{doc_hint} Match language ({lang}). Never ask for name or phone."
+        f"You are Qwen at MediVERSE Hospital (Privacy-Safe Mode: never ask for or mention personal names, phones, or IDs). "
+        f"Reply in 2 concise plain sentences using the live hospital doctors/fees/rooms below plus safe immediate self-care & red flags for {department}. "
+        f"Match language ({lang}).\n\n{public_db_prompt}"
     )
     qwen_question = (
-        f"Patient {patient_name or 'user'} reports '{problem_text}'. "
-        f"Question: '{user_query}'. Give practical clinical guidance."
+        f"Clinical inquiry ({department}, concern: '{problem_text or user_query}'): '{user_query}'. "
+        f"Explain clearly using the live hospital catalog."
     )
 
     llm_raw, llm_backend = None, "clinical_fallback"
@@ -514,6 +551,8 @@ def _invoke_qwen_solution(
             hf_token=hf_api_token or os.getenv("HF_API_TOKEN", ""),
             max_new_tokens=64,
             max_history=1,
+            force_qwen=True,
+            extra_pii_names=[patient_name] if patient_name else None,
         )
     except Exception:
         llm_raw, llm_backend = None, "clinical_fallback"
@@ -528,16 +567,17 @@ def _invoke_qwen_solution(
         used_backend = llm_backend
     else:
         advice = _QWEN_FIRST_AID_FALLBACK.get(dept_id, _QWEN_FIRST_AID_FALLBACK["dep_gen"])
+        top_doc = next(
+            (d for d in docs if d.get("department_id") == dept_id and str(d.get("is_available", True)).lower() in ("true", "1", "yes")),
+            None,
+        )
+        doc_tip = f" Available doctor: {top_doc.get('name')} ({clean_room_label(top_doc.get('room_number'))}, Fee Rs. {_format_fee(top_doc.get('consultation_fee'))})." if top_doc else ""
         solution_text = (
-            f"For your reported concern ({problem_text}) under {department}: {advice} "
-            f"Confirming this department will connect you directly with a {department} specialist."
+            f"For {problem_text or 'your question'} under {department}: {advice}{doc_tip}"
         )
         used_backend = f"{llm_backend}+clinical_fallback"
 
-    footer = (
-        f"\n\n---\nReady to continue? Say **Yes** to confirm **{department}** and proceed to document upload, "
-        f"**No** to change your symptoms/category, or ask Qwen another question."
-    )
+    footer = _stage_continue_footer(stage, intake or {"department": department})
     return solution_text + footer, used_backend
 
 
@@ -605,6 +645,254 @@ def _ensure_mobile_session_row(
             pass
 
 
+MENU_QUICK_REPLIES: List[dict] = [
+    {"label": "1. Booking", "value": "1", "variant": "primary"},
+    {"label": "2. See Existing Status", "value": "2", "variant": "accent"},
+    {"label": "3. Check Doctors", "value": "3", "variant": "secondary"},
+]
+
+YES_NO_QUICK_REPLIES: List[dict] = [
+    {"label": "Yes", "value": "Yes", "variant": "primary"},
+    {"label": "No", "value": "No", "variant": "danger"},
+]
+
+GENDER_QUICK_REPLIES: List[dict] = [
+    {"label": "Male", "value": "Male", "variant": "secondary"},
+    {"label": "Female", "value": "Female", "variant": "secondary"},
+    {"label": "Other", "value": "Other", "variant": "secondary"},
+]
+
+UPLOAD_ASK_QUICK_REPLIES: List[dict] = [
+    {"label": "Yes, Add Documents", "value": "Yes", "variant": "primary"},
+    {"label": "No, Skip", "value": "No", "variant": "secondary"},
+]
+
+REVIEW_QUICK_REPLIES: List[dict] = [
+    {"label": "Confirm & Register", "value": "Confirm", "variant": "primary"},
+    {"label": "Change Details", "value": "Change", "variant": "danger"},
+]
+
+CHANGE_FIELD_QUICK_REPLIES: List[dict] = [
+    {"label": "1. Name", "value": "1", "variant": "secondary"},
+    {"label": "2. Age", "value": "2", "variant": "secondary"},
+    {"label": "3. Phone", "value": "3", "variant": "secondary"},
+    {"label": "4. Gender", "value": "4", "variant": "secondary"},
+    {"label": "5. Doctor", "value": "5", "variant": "secondary"},
+    {"label": "6. Documents", "value": "6", "variant": "secondary"},
+    {"label": "Back to Summary", "value": "back", "variant": "accent"},
+]
+
+
+def _menu_reply_text(lang: str = "en") -> str:
+    if lang in ("hi", "hinglish"):
+        return (
+            "Namaste! MediVERSE Hospital mein aapka swagat hai. Main aapki kya madad kar sakta hoon?\n\n"
+            "1. **Booking**\n"
+            "2. **See Existing Status** (Apna receipt ya token check karein)\n"
+            "3. **Check Doctors** (Doctors aur fees dekhein)"
+        )
+    return (
+        "Hello! Welcome to MediVERSE Hospital. How can I assist you?\n\n"
+        "1. **Booking**\n"
+        "2. **See Existing Status**\n"
+        "3. **Check Doctors**"
+    )
+
+
+def _extract_age(text: str) -> Optional[int]:
+    """Extract a realistic patient age (1-120) from digits or text."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    nums = re.findall(r"\b(\d{1,3})\b", raw)
+    if len(nums) == 1:
+        val = int(nums[0])
+        if 1 <= val <= 120:
+            return val
+    return None
+
+
+def _extract_gender(text: str, *, allow_numeric: bool = True) -> Optional[str]:
+    """Normalize patient gender selection across English/Hindi keywords and button indices."""
+    low = (text or "").strip().lower()
+    if not low:
+        return None
+    tokens = set(re.findall(r"[a-z\u0900-\u097F]+", low))
+    if low in ("1", "m") or tokens & {"male", "man", "boy", "gentleman", "purush", "ladka", "mard"}:
+        return "Male"
+    if low in ("2", "f") or tokens & {"female", "woman", "girl", "lady", "mahila", "aurat", "ladki", "stri"}:
+        return "Female"
+    if low in ("3", "o") or tokens & {"other", "nonbinary", "prefer", "transgender"}:
+        return "Other"
+    if allow_numeric and re.fullmatch(r"\s*1\s*", low):
+        return "Male"
+    return None
+
+
+def _gender_code(label: str) -> str:
+    l = (label or "").strip().lower()
+    if l.startswith("m"):
+        return "M"
+    if l.startswith("f"):
+        return "F"
+    return "O"
+
+
+def _prompt_docs_upload(
+    *,
+    sid: str,
+    intake: dict,
+    history: List[dict],
+    channel: str,
+    reply_and_save_cb: Callable[..., dict],
+) -> dict:
+    intake["stage"] = "UPLOAD_DOCS_QR"
+    _ensure_mobile_session_row(
+        sid,
+        patient_name=intake.get("patient_name"),
+        patient_phone=intake.get("patient_phone"),
+        dept_id=intake.get("dept_id"),
+    )
+    existing_docs = get_session_uploaded_documents(sid)
+    if channel == "telegram":
+        msg = (
+            "Please send your **PDF or photo** directly right here in Telegram (it will be saved securely on our server).\n"
+            "Tap **Done Uploading** once finished, or **Skip** to proceed."
+        )
+        qr = [
+            {"label": "Done Uploading", "value": "Done", "variant": "primary"},
+            {"label": "Skip", "value": "Skip", "variant": "secondary"},
+        ]
+    elif channel == "whatsapp":
+        msg = (
+            "Please send your **PDF or photo** directly right here in WhatsApp (it will be stored safely on our server).\n"
+            "When finished, reply **Done** (or **1**) to review your details, or **Skip** (**2**)."
+        )
+        qr = [
+            {"label": "Done Uploading", "value": "Done", "variant": "primary"},
+            {"label": "Skip", "value": "Skip", "variant": "secondary"},
+        ]
+    else:
+        msg = (
+            "You can upload your **PDF or image** right here in chat using the attachment button below (or scan the upload QR).\n"
+            "Tap **Done Uploading** when finished, or **Skip** to continue."
+        )
+        qr = [
+            {"label": "Upload PDF / Image", "value": "__UPLOAD_DOC__", "variant": "primary"},
+            {"label": "Done Uploading", "value": "Done", "variant": "accent"},
+            {"label": "Skip", "value": "Skip", "variant": "secondary"},
+        ]
+    return reply_and_save_cb(
+        sid,
+        history,
+        msg,
+        action="SHOW_DOCUMENT_UPLOAD",
+        action_data={
+            "session_id": sid,
+            "upload_path": f"/mobile-form/upload?session={sid}",
+            "docs": existing_docs,
+        },
+        quick_replies=qr,
+        backend="scripted:upload-docs",
+        intake_stage="UPLOAD_DOCS_QR",
+    )
+
+
+def _render_review_response(
+    *,
+    sid: str,
+    intake: dict,
+    history: List[dict],
+    reply_and_save_cb: Callable[..., dict],
+) -> dict:
+    picked = intake.get("selected_doctor") or {}
+    reg_no = intake.get("reg_number") or _generate_reg_number()
+    intake["reg_number"] = reg_no
+    intake["stage"] = "REVIEW_DETAILS"
+    uploaded = get_session_uploaded_documents(sid)
+    intake["uploaded_docs_count"] = len(uploaded)
+    doc_names = ", ".join(str(d.get("name", "Doc")) for d in uploaded[:4]) if uploaded else "None"
+    if len(uploaded) > 4:
+        doc_names += f" (+{len(uploaded) - 4} more)"
+
+    p_name = intake.get("patient_name") or "-"
+    p_age = intake.get("patient_age") or "-"
+    p_phone = intake.get("patient_phone") or "-"
+    p_gender = intake.get("patient_gender") or "-"
+    doc_name = picked.get("name") or "Specialist"
+    dept_name = picked.get("department_name") or intake.get("department") or "General Medicine"
+    room_lbl = clean_room_label(picked.get("room_number") or "Room 101")
+    fee_disp = picked.get("fee_display") or _format_fee(picked.get("fee") or 35.0)
+
+    summary = (
+        f"We are almost done! Please verify all your details once:\n\n"
+        f"1. **Name**: {p_name}\n"
+        f"2. **Age**: {p_age} yrs\n"
+        f"3. **Phone**: {p_phone}\n"
+        f"4. **Gender**: {p_gender}\n"
+        f"5. **Doctor**: {doc_name} ({dept_name}, {room_lbl} — Rs. {fee_disp})\n"
+        f"6. **Documents**: {len(uploaded)} attached ({doc_names})\n\n"
+        f"Select **Confirm** to register and generate your receipt, or **Change** if you want to edit anything."
+    )
+    return reply_and_save_cb(
+        sid,
+        history,
+        summary,
+        action="CONFIRM_REGISTRATION",
+        action_data={
+            "reg_number": reg_no,
+            "patient_name": p_name,
+            "patient_age": p_age,
+            "patient_phone": p_phone,
+            "patient_gender": p_gender,
+            "doctor_name": doc_name,
+            "department_name": dept_name,
+            "room_number": room_lbl,
+            "total_fee": picked.get("fee") or 35.0,
+            "fee_display": fee_disp,
+            "documents_count": len(uploaded),
+        },
+        quick_replies=REVIEW_QUICK_REPLIES,
+        backend="scripted:review-details",
+        intake_stage="REVIEW_DETAILS",
+    )
+
+
+def _prompt_after_age_phone_step(
+    *,
+    sid: str,
+    intake: dict,
+    history: List[dict],
+    channel: str,
+    wa_phone: str,
+    reply_and_save_cb: Callable[..., dict],
+) -> dict:
+    """After age confirmation: use WhatsApp 'add another number?' check if available, else ask 10-digit phone."""
+    clean_wa = re.sub(r"\D", "", str(wa_phone or ""))[-10:]
+    if channel == "whatsapp" and len(clean_wa) == 10 and len(set(clean_wa)) > 1:
+        intake["wa_detected_phone"] = clean_wa
+        intake["stage"] = "WA_PHONE_CHOICE"
+        return reply_and_save_cb(
+            sid,
+            history,
+            f"Age confirmed!\n\nWe already have your WhatsApp number (**{clean_wa}**). Do you want to add another 10-digit phone number?",
+            quick_replies=[
+                {"label": f"No, Keep {clean_wa}", "value": "No", "variant": "primary"},
+                {"label": "Yes, Add Another Number", "value": "Yes", "variant": "secondary"},
+            ],
+            backend="scripted:wa-phone-choice",
+            intake_stage="WA_PHONE_CHOICE",
+        )
+    intake["stage"] = "ASK_PHONE"
+    return reply_and_save_cb(
+        sid,
+        history,
+        "Age confirmed! Please share your **10-digit mobile phone number** (10 digits only) for your receipt and turn alerts.",
+        backend="scripted:ask-phone",
+        intake_stage="ASK_PHONE",
+    )
+
+
 def handle_guided_intake(
     *,
     sid: str,
@@ -619,595 +907,848 @@ def handle_guided_intake(
     reply_and_save_cb: Callable[..., dict],
 ) -> Optional[dict]:
     """
-    Execute the scripted patient intake state machine.
-    Returns a response dict when handled by intake flow, keeping the conversation loop intact.
+    Omnichannel assistant state machine:
+      - MAIN_MENU: Booking / See Existing Status / Check Doctors
+      - Booking: STRICTLY scripted (ZERO Qwen) -> Name -> Age -> Phone (WhatsApp aware) -> Gender -> Doctors -> Documents (PDF/photo upload) -> Review & Change (1..6) -> Register + Receipt PDF/QR
+      - See Existing Status: QR receipt PDF/image lookup + Qwen assistant
+      - Check Doctors: Live hospital catalog + Qwen assistant
     """
     intake: dict = sess_data.setdefault("intake", {})
-    stage: str = intake.get("stage") or "START"
+    stage: str = intake.get("stage") or "MAIN_MENU"
     text = (user_message or "").strip()
     lower = text.lower()
+    channel = str((screen_context or {}).get("channel") or "web").lower()
     cls = medical_classify(text)
-    lang = cls.get("lang") or "en"
+    if cls.get("lang") in ("hi", "hinglish"):
+        intake["lang"] = cls["lang"]
+    lang = intake.get("lang") or cls.get("lang") or "en"
 
-    # Restart / New Registration trigger anytime
-    if _wants_restart(text):
-        sess_data["intake"] = {"stage": "ASK_NAME"}
-        greet = get_random_greeting(lang)
+    # Global menu / restart triggers (never touch Qwen)
+    if _wants_restart(text) or lower in ("menu", "main menu", "home", "start", "/menu"):
+        sess_data["intake"] = {"stage": "MAIN_MENU", "lang": lang}
         return reply_and_save_cb(
-            sid, history, greet,
-            backend="scripted:greeting-restart",
-            intake_stage="ASK_NAME",
+            sid,
+            history,
+            _menu_reply_text(lang),
+            quick_replies=MENU_QUICK_REPLIES,
+            backend="scripted:main-menu",
+            intake_stage="MAIN_MENU",
         )
 
-    # Post-booking memory recall & graceful new greeting after COMPLETED
-    if stage == "COMPLETED":
-        if _is_pure_greeting(text):
-            sess_data["intake"] = {"stage": "ASK_NAME"}
-            greet = get_random_greeting(lang)
-            return reply_and_save_cb(
-                sid, history, greet,
-                backend="scripted:greeting",
-                intake_stage="ASK_NAME",
-            )
-        # Recall previously booked ticket/number details without losing history
-        booked = sess_data.get("booked_tickets") or []
-        if booked and any(w in lower for w in ("number", "token", "room", "bill", "amount", "receipt", "doctor", "qr", "whatsapp")):
-            last = booked[-1]
-            reg_no = last.get("reg_number") or intake.get("reg_number") or "N/A"
-            fee_disp = _format_fee(last.get("total_fee"))
+    # Global helper: open booking / status / doctors from top-level states
+    if stage in ("MAIN_MENU", "START", "COMPLETED"):
+        if lower in ("1", "option 1") or any(w in lower for w in ("book", "booking", "appointment", "register", "registration", "new patient", "guided registration")):
+            sess_data["intake"] = {"stage": "ASK_NAME", "lang": lang}
             return reply_and_save_cb(
                 sid,
                 history,
-                f"Your registration number is {reg_no} (Token {last.get('token_number')}) with "
-                f"{last.get('doctor_name')} in {last.get('department_name')} ({clean_room_label(last.get('room_number'))}). "
-                f"Total bill amount: Rs. {fee_disp}. Say 'new registration' anytime to start another check-in.",
-                action="BOOK_TICKET",
-                action_data=last,
-                backend="scripted:memory-recall",
-                intake_stage="COMPLETED",
-            )
-        # Allow answering medical questions with Qwen after booking too
-        if _wants_qwen(text) or cls.get("intent") == "MEDICAL":
-            last = booked[-1] if booked else {}
-            dept_id = cls.get("dept_id") or last.get("department_id") or "dep_gen"
-            dept_name = cls.get("department") or last.get("department_name") or "General Medicine"
-            sol, backend_tag = _invoke_qwen_solution(
-                problem_text=intake.get("problem_text") or text,
-                user_query=text,
-                dept_id=dept_id,
-                department=dept_name,
-                patient_name=intake.get("patient_name") or "Patient",
-                depts=depts,
-                docs=docs,
-                history=history,
-                lang=lang,
-                hf_api_token=hf_api_token,
-            )
-            return reply_and_save_cb(sid, history, sol, backend=backend_tag, intake_stage="COMPLETED")
-
-        sess_data["intake"] = {"stage": "ASK_NAME"}
-        greet = get_random_greeting(lang)
-        return reply_and_save_cb(sid, history, greet, backend="scripted:greeting", intake_stage="ASK_NAME")
-
-    # 1. START / GREETING
-    if stage == "START":
-        if _is_pure_greeting(text):
-            intake["stage"] = "ASK_NAME"
-            greet = get_random_greeting(lang)
-            return reply_and_save_cb(
-                sid, history, greet,
-                backend="scripted:greeting",
+                "Sure, let's start your **booking**!\nPlease share your **full name** (first and last name).",
+                quick_replies=[{"label": "Main Menu", "value": "main menu", "variant": "secondary"}],
+                backend="scripted:ask-name",
                 intake_stage="ASK_NAME",
             )
-        # If user immediately gave their name on turn 1 ("My name is Rahul") or started with symptoms:
-        cand = _clean_candidate_name(text) if any(k in lower for k in ("my name is", "mera naam", "i am ", "i'm ", "myself ")) or cls.get("intent") != "MEDICAL" else ""
-        if cand and not cls.get("matched_terms") and cls.get("intent") not in ("MEDICAL", "QUERY"):
-            intake["patient_name"] = cand
-            intake["stage"] = "CONFIRM_NAME"
-            return reply_and_save_cb(
-                sid, history,
-                f"I noted your name as **{cand}**. Is that right? Please say **Yes** or **No**.",
-                backend="scripted:confirm-name",
-                intake_stage="CONFIRM_NAME",
-            )
-        # If user opened straight with a medical problem/question, greet warmly first and ask name (keep strict order!)
-        if cls.get("matched_terms"):
-            intake["prefill_problem"] = text
-        intake["stage"] = "ASK_NAME"
-        greet = get_random_greeting(lang)
-        return reply_and_save_cb(
-            sid, history, greet,
-            backend="scripted:greeting",
-            intake_stage="ASK_NAME",
-        )
 
-    # 2A. ASK_NAME
-    if stage == "ASK_NAME":
-        if _is_pure_greeting(text):
-            greet = get_random_greeting(lang)
-            return reply_and_save_cb(
-                sid, history, greet,
-                backend="scripted:greeting",
-                intake_stage="ASK_NAME",
-            )
-        if cls.get("intent") == "MEDICAL" and cls.get("matched_terms"):
-            intake["prefill_problem"] = text
-            dept_label = cls.get("department") or "specialist care"
-            return reply_and_save_cb(
-                sid, history,
-                f"I noted that you need help with {dept_label}. Before I recommend a doctor, may I have your full name?",
-                backend="scripted:ask-name-after-symptom",
-                intake_stage="ASK_NAME",
-            )
-        cand = _clean_candidate_name(text)
-        if not cand:
-            single_words = [
-                w for w in re.split(r"\s+", (text or "").strip())
-                if re.sub(r"[^a-zA-Z\u0900-\u097F]", "", w)
-            ]
-            if len(single_words) == 1:
-                return reply_and_save_cb(
-                    sid, history,
-                    "Please say or type your **full name** (both first and last name, e.g. 'Raju Verma') — single words aren't accepted as a name.",
-                    backend="scripted:ask-name-retry",
-                    intake_stage="ASK_NAME",
-                )
-            return reply_and_save_cb(
-                sid, history,
-                "Please tell me your full name (first and last name, e.g. 'Raju Kashyap') so I can start your registration.",
-                backend="scripted:ask-name-retry",
-                intake_stage="ASK_NAME",
-            )
-        intake["patient_name"] = cand
-        intake["stage"] = "CONFIRM_NAME"
-        return reply_and_save_cb(
-            sid, history,
-            f"I heard your name as **{cand}**. Is that correct? Please say **Yes** or **No**.",
-            backend="scripted:confirm-name",
-            intake_stage="CONFIRM_NAME",
-        )
-
-    # 2B. CONFIRM_NAME (Yes/No + Correction Loop)
-    if stage == "CONFIRM_NAME":
-        if _is_yes(text, cls):
-            intake["stage"] = "ASK_PHONE"
-            name = intake.get("patient_name", "there")
-            return reply_and_save_cb(
-                sid, history,
-                f"Great, confirmed as **{name}**! Now, what is your 10-digit mobile phone number (for your receipt QR & WhatsApp updates)?",
-                backend="scripted:ask-phone",
-                intake_stage="ASK_PHONE",
-            )
-        if _is_no(text, cls):
-            # Did user already speak/type the corrected name inline (e.g. "No, my name is Priya Sharma")?
-            corrected = _clean_candidate_name(text)
-            if corrected and corrected.lower() != (intake.get("patient_name") or "").lower():
-                intake["patient_name"] = corrected
-                intake["stage"] = "CONFIRM_NAME"
-                return reply_and_save_cb(
-                    sid, history,
-                    f"Updated your name to **{corrected}**. Is that right now? Please say **Yes** or **No**.",
-                    backend="scripted:confirm-name-corrected",
-                    intake_stage="CONFIRM_NAME",
-                )
-            intake["stage"] = "ASK_NAME"
-            return reply_and_save_cb(
-                sid, history,
-                "No problem! Let's fix that — please tell me or type your correct full name.",
-                backend="scripted:correct-name",
-                intake_stage="ASK_NAME",
-            )
-        # If user typed a brand new name directly while on confirm turn, treat as correction & re-confirm
-        alt_name = _clean_candidate_name(text)
-        if alt_name and alt_name.lower() != (intake.get("patient_name") or "").lower():
-            intake["patient_name"] = alt_name
-            return reply_and_save_cb(
-                sid, history,
-                f"Did you mean **{alt_name}**? Please confirm with **Yes** or **No**.",
-                backend="scripted:confirm-name-corrected",
-                intake_stage="CONFIRM_NAME",
-            )
-        return reply_and_save_cb(
-            sid, history,
-            f"Please confirm: is your name **{intake.get('patient_name', '')}**? Say **Yes** to continue or **No** to correct it.",
-            backend="scripted:confirm-name-prompt",
-            intake_stage="CONFIRM_NAME",
-        )
-
-    # 3. ASK_PHONE
-    if stage == "ASK_PHONE":
-        phone, digit_cnt = _extract_phone_number(text)
-        if digit_cnt < 10:
-            return reply_and_save_cb(
-                sid, history,
-                f"I only caught {digit_cnt} digit(s). Please share your complete 10-digit mobile number so we can send your receipt QR & documents on WhatsApp.",
-                backend="scripted:ask-phone-retry",
-                intake_stage="ASK_PHONE",
-            )
-        intake["patient_phone"] = phone
-        # If user mentioned symptoms on turn 1 before giving name, pre-classify automatically!
-        prefill = intake.pop("prefill_problem", None)
-        if prefill:
-            p_cls = medical_classify(prefill)
-            intake["problem_text"] = prefill
-            intake["dept_id"] = p_cls["dept_id"]
-            intake["department"] = p_cls["department"]
-            intake["dept_code"] = p_cls["code"]
-            intake["urgency"] = p_cls["urgency"]
-            intake["matched_terms"] = p_cls.get("matched_terms") or []
-            intake["stage"] = "CONFIRM_PROBLEM"
-            return reply_and_save_cb(
-                sid, history,
-                f"Phone **{phone}** saved! Earlier you mentioned '{prefill}'. I categorized this under **{p_cls['department']} ({p_cls['code']})** [Priority: {p_cls['urgency']}]. "
-                f"Is this right? Say **Yes** to continue, **No** to change it, or **Ask Qwen** for AI medical guidance.",
-                backend="classifier:confirm-problem",
-                intake_stage="CONFIRM_PROBLEM",
-            )
-
-        intake["stage"] = "ASK_PROBLEM"
-        return reply_and_save_cb(
-            sid, history,
-            f"Got it, phone **{phone}** is saved! Now tell me, what health problem or symptoms are you having today?",
-            backend="scripted:ask-problem",
-            intake_stage="ASK_PROBLEM",
-        )
-
-    # 4A. ASK_PROBLEM
-    if stage == "ASK_PROBLEM":
-        if len(text) < 2 or _is_pure_greeting(text):
-            return reply_and_save_cb(
-                sid, history,
-                "Please describe your symptoms or health concern (for example: 'high fever and cough', 'chest pain', 'knee fracture', or in Hindi 'pet dard hai').",
-                backend="scripted:ask-problem-retry",
-                intake_stage="ASK_PROBLEM",
-            )
-
-        intake["problem_text"] = text
-        intake["dept_id"] = cls["dept_id"]
-        intake["department"] = cls["department"]
-        intake["dept_code"] = cls["code"]
-        intake["urgency"] = cls["urgency"]
-        intake["matched_terms"] = cls.get("matched_terms") or []
-        intake["stage"] = "CONFIRM_PROBLEM"
-
-        terms_note = f" (Detected cues: {', '.join(intake['matched_terms'][:4])})" if intake["matched_terms"] else ""
-        action_msg = (
-            f"I classified your problem under **{intake['department']} ({intake['dept_code']})** — Priority: **{intake['urgency']}**{terms_note}.\n\n"
-            f"Is this category right? Say **Yes** to continue, **No** to re-describe/change category, or say **Ask Qwen** for Qwen AI advice & solution first."
-        )
-        # If user explicitly included "ask qwen" inside their initial problem text, answer immediately AND keep confirmation loop active!
-        if "qwen" in lower:
-            sol, b_tag = _invoke_qwen_solution(
-                problem_text=text,
-                user_query=text,
-                dept_id=intake["dept_id"],
-                department=intake["department"],
-                patient_name=intake.get("patient_name", "Patient"),
-                depts=depts,
-                docs=docs,
-                history=history,
-                lang=lang,
-                hf_api_token=hf_api_token,
-            )
-            return reply_and_save_cb(
-                sid, history,
-                f"Categorized under **{intake['department']} ({intake['dept_code']})** [Priority: {intake['urgency']}].\n\n{sol}",
-                backend=b_tag,
-                intake_stage="CONFIRM_PROBLEM",
-            )
-
-        return reply_and_save_cb(
-            sid, history,
-            action_msg,
-            action="PROBLEM_CLASSIFIED",
-            action_data={
-                "department": intake["department"],
-                "dept_id": intake["dept_id"],
-                "code": intake["dept_code"],
-                "urgency": intake["urgency"],
-                "confidence": cls.get("confidence", 0.7),
-                "matched_terms": intake["matched_terms"],
-            },
-            backend=f"classifier:{cls.get('source', 'weighted')}",
-            intake_stage="CONFIRM_PROBLEM",
-        )
-
-    # 4B. CONFIRM_PROBLEM (Yes / No / Ask Qwen loop!)
-    if stage == "CONFIRM_PROBLEM":
-        if _wants_qwen(text):
-            sol, b_tag = _invoke_qwen_solution(
-                problem_text=intake.get("problem_text") or text,
-                user_query=text,
-                dept_id=intake.get("dept_id", "dep_gen"),
-                department=intake.get("department", "General Medicine"),
-                patient_name=intake.get("patient_name", "Patient"),
-                depts=depts,
-                docs=docs,
-                history=history,
-                lang=lang,
-                hf_api_token=hf_api_token,
-            )
-            return reply_and_save_cb(
-                sid, history,
-                sol,
-                backend=b_tag,
-                intake_stage="CONFIRM_PROBLEM",
-            )
-
-        if _is_yes(text, cls):
-            intake["stage"] = "ASK_UPLOAD_DOCS"
-            return reply_and_save_cb(
-                sid, history,
-                f"Confirmed under **{intake.get('department', 'General Medicine')}**!\n\n"
-                f"Would you like to upload any previous medical documents, prescriptions, or lab reports? Say **Yes** to get the upload QR code, or **No** to proceed straight to choosing your doctor.",
-                backend="scripted:ask-upload-docs",
-                intake_stage="ASK_UPLOAD_DOCS",
-            )
-
-        if _is_no(text, cls):
-            # Did user specify a new symptom or department inline ("no, heart pain" / "no cardiology")?
-            alt_text = re.sub(r"^(?:no+|nahi+|wrong|change(?:\s+to)?)\s*,?\s*", "", text, flags=re.IGNORECASE).strip()
-            if alt_text:
-                alt_cls = medical_classify(alt_text)
-                if alt_cls.get("matched_terms"):
-                    intake["problem_text"] = alt_text
-                    intake["dept_id"] = alt_cls["dept_id"]
-                    intake["department"] = alt_cls["department"]
-                    intake["dept_code"] = alt_cls["code"]
-                    intake["urgency"] = alt_cls["urgency"]
-                    intake["matched_terms"] = alt_cls.get("matched_terms") or []
-                    return reply_and_save_cb(
-                        sid, history,
-                        f"Re-classified under **{intake['department']} ({intake['dept_code']})** [Priority: {intake['urgency']}]. "
-                        f"Is this right? Say **Yes** to proceed, **No** to change again, or **Ask Qwen** for AI medical advice.",
-                        backend="classifier:reclassified",
-                        intake_stage="CONFIRM_PROBLEM",
+        if lower in ("2", "option 2") or any(w in lower for w in ("status", "existing", "my ticket", "check ticket", "track", "receipt qr")):
+            # Check if an ID/token was passed inline
+            inline_tok = None
+            from app.services.receipt_qr_service import extract_lookup_key_from_text, lookup_ticket_and_queue_info, answer_status_with_qwen
+            stripped_q = re.sub(r"\b(?:status|existing|check|see|track|my|ticket|token|receipt|please)\b", "", text, flags=re.IGNORECASE).strip()
+            if stripped_q:
+                inline_tok = extract_lookup_key_from_text(stripped_q)
+            if inline_tok:
+                tck, qinfo = lookup_ticket_and_queue_info(inline_tok)
+                if tck:
+                    intake["stage"] = "STATUS_ACTIVE"
+                    intake["status_ticket_id"] = tck.ticket_id
+                    ans, btag = answer_status_with_qwen(
+                        ticket=tck, queue_info=qinfo, user_query=text, history=history, lang=lang, hf_api_token=hf_api_token
                     )
-            intake["stage"] = "ASK_PROBLEM"
+                    return reply_and_save_cb(
+                        sid,
+                        history,
+                        ans,
+                        action="TICKET_STATUS",
+                        action_data={"ticket": tck.model_dump() if hasattr(tck, "model_dump") else {}, "queue_info": qinfo},
+                        quick_replies=[
+                            {"label": "Refresh Status", "value": tck.token_number, "variant": "accent"},
+                            {"label": "Upload Another Receipt", "value": "__UPLOAD_RECEIPT__", "variant": "secondary"},
+                            {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+                        ],
+                        backend=btag,
+                        intake_stage="STATUS_ACTIVE",
+                    )
+
+            intake["stage"] = "STATUS_WAIT_RECEIPT"
+            last_t = sess_data.get("last_ticket") or {}
+            qr_opts = [
+                {"label": "Upload Receipt PDF / Photo", "value": "__UPLOAD_RECEIPT__", "variant": "primary"},
+            ]
+            if last_t.get("token_number"):
+                qr_opts.append({"label": f"Check {last_t['token_number']}", "value": str(last_t["token_number"]), "variant": "accent"})
+            qr_opts.append({"label": "Main Menu", "value": "main menu", "variant": "secondary"})
             return reply_and_save_cb(
-                sid, history,
-                "Okay! Please describe your symptoms again or name the exact department you want (e.g., Cardiology, Dermatology, Orthopedics, ENT, Pediatrics).",
-                backend="scripted:ask-problem-reset",
-                intake_stage="ASK_PROBLEM",
+                sid,
+                history,
+                "Please upload/send your **PDF receipt** or **receipt QR photo** right here in chat so I can scan its QR code, or type your Ticket ID / Token (e.g. `GEN-106`) or 10-digit Phone Number.",
+                action="PROMPT_RECEIPT_UPLOAD",
+                action_data={"session_id": sid, "purpose": "status_receipt"},
+                quick_replies=qr_opts,
+                backend="scripted:status-prompt",
+                intake_stage="STATUS_WAIT_RECEIPT",
             )
 
-        # If user described new symptoms directly without saying yes/no, re-classify seamlessly
-        if cls.get("matched_terms"):
-            intake["problem_text"] = text
-            intake["dept_id"] = cls["dept_id"]
-            intake["department"] = cls["department"]
-            intake["dept_code"] = cls["code"]
-            intake["urgency"] = cls["urgency"]
-            intake["matched_terms"] = cls.get("matched_terms") or []
+        if lower in ("3", "option 3") or any(w in lower for w in ("doctor", "doctors", "specialist", "check doctor", "fee", "fees", "schedule")):
+            from app.services.receipt_qr_service import answer_doctors_with_qwen
+            intake["stage"] = "CHECK_DOCTORS_AI"
+            doc_reply, roster, btag = answer_doctors_with_qwen(
+                user_query=text if lower not in ("3", "option 3", "check doctors", "doctors") else "List our available hospital doctors, specialties, rooms, fees, and wait times.",
+                depts=depts,
+                docs=docs,
+                history=history,
+                lang=lang,
+                hf_api_token=hf_api_token,
+            )
             return reply_and_save_cb(
-                sid, history,
-                f"Updated classification to **{intake['department']} ({intake['dept_code']})** [Priority: {intake['urgency']}]. "
-                f"Say **Yes** to continue, **No** to adjust, or **Ask Qwen** for a medical solution first.",
-                backend="classifier:updated",
-                intake_stage="CONFIRM_PROBLEM",
+                sid,
+                history,
+                doc_reply,
+                action="SHOW_DOCTORS_LIST",
+                action_data=roster,
+                quick_replies=[
+                    {"label": "Book Appointment", "value": "1", "variant": "primary"},
+                    {"label": "See Existing Status", "value": "2", "variant": "accent"},
+                    {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+                ],
+                backend=btag,
+                intake_stage="CHECK_DOCTORS_AI",
             )
 
-        # Fallback: ask Qwen if user typed a detailed non-yes/no statement, keeping the loop intact
-        sol, b_tag = _invoke_qwen_solution(
-            problem_text=intake.get("problem_text") or text,
+        # COMPLETED memory shortcut for receipt/token queries
+        if stage == "COMPLETED":
+            booked = sess_data.get("booked_tickets") or []
+            if booked and any(w in lower for w in ("receipt", "token", "room", "bill", "pdf", "qr", "ticket")):
+                last = booked[-1]
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    f"Your booking is confirmed: Token **{last.get('token_number')}** with **{last.get('doctor_name')}** ({clean_room_label(last.get('room_number'))}), Bill **Rs. {_format_fee(last.get('total_fee'))}**.",
+                    action="BOOK_TICKET",
+                    action_data=last,
+                    quick_replies=MENU_QUICK_REPLIES,
+                    backend="scripted:memory-recall",
+                    intake_stage="COMPLETED",
+                )
+
+        # Default menu presentation on MAIN_MENU / START
+        intake["stage"] = "MAIN_MENU"
+        return reply_and_save_cb(
+            sid,
+            history,
+            _menu_reply_text(lang),
+            quick_replies=MENU_QUICK_REPLIES,
+            backend="scripted:main-menu",
+            intake_stage="MAIN_MENU",
+        )
+
+    # ── FLOW 2: SEE EXISTING STATUS (QR Receipt / Token + Qwen) ──
+    if stage in ("STATUS_WAIT_RECEIPT", "STATUS_ACTIVE"):
+        if lower in ("book", "booking", "book appointment", "1"):
+            sess_data["intake"] = {"stage": "ASK_NAME", "lang": lang}
+            return reply_and_save_cb(
+                sid,
+                history,
+                "Sure, let's start your **booking**! Please share your **full name** (first and last name).",
+                backend="scripted:ask-name",
+                intake_stage="ASK_NAME",
+            )
+        from app.services.receipt_qr_service import answer_status_with_qwen, lookup_ticket_and_queue_info
+
+        wa_or_tg_phone = re.sub(r"\D", "", str((screen_context or {}).get("patient_phone") or ""))[-10:]
+        lookup_input = text
+        if lower in ("use my last ticket", "my last ticket", "last ticket", "last", "refresh", "refresh status"):
+            lookup_input = str(intake.get("status_ticket_id") or (sess_data.get("last_ticket") or {}).get("ticket_id") or "")
+
+        tck, qinfo = lookup_ticket_and_queue_info(
+            lookup_input,
+            session_last_ticket_id=intake.get("status_ticket_id") if stage == "STATUS_ACTIVE" else None,
+            fallback_phone=wa_or_tg_phone if ("my " in lower or "check my" in lower) else None,
+        )
+        if not tck:
+            intake["stage"] = "STATUS_WAIT_RECEIPT"
+            return reply_and_save_cb(
+                sid,
+                history,
+                "I couldn't find a ticket matching that yet. Please upload your **PDF receipt** / **receipt QR photo** in chat, or type your exact Token Number (e.g. `GEN-106`) or 10-digit Phone Number.",
+                action="PROMPT_RECEIPT_UPLOAD",
+                action_data={"session_id": sid, "purpose": "status_receipt"},
+                quick_replies=[
+                    {"label": "Upload Receipt PDF / Photo", "value": "__UPLOAD_RECEIPT__", "variant": "primary"},
+                    {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+                ],
+                backend="status:not-found",
+                intake_stage="STATUS_WAIT_RECEIPT",
+            )
+
+        intake["stage"] = "STATUS_ACTIVE"
+        intake["status_ticket_id"] = tck.ticket_id
+        ans, btag = answer_status_with_qwen(
+            ticket=tck,
+            queue_info=qinfo,
             user_query=text,
-            dept_id=intake.get("dept_id", "dep_gen"),
-            department=intake.get("department", "General Medicine"),
-            patient_name=intake.get("patient_name", "Patient"),
+            history=history,
+            lang=lang,
+            hf_api_token=hf_api_token,
+        )
+        return reply_and_save_cb(
+            sid,
+            history,
+            ans,
+            action="TICKET_STATUS",
+            action_data={"ticket": tck.model_dump() if hasattr(tck, "model_dump") else {}, "queue_info": qinfo},
+            quick_replies=[
+                {"label": "Refresh Status", "value": tck.token_number, "variant": "accent"},
+                {"label": "Upload Another Receipt", "value": "__UPLOAD_RECEIPT__", "variant": "secondary"},
+                {"label": "Book Another", "value": "book", "variant": "primary"},
+                {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+            ],
+            backend=btag,
+            intake_stage="STATUS_ACTIVE",
+        )
+
+    # ── FLOW 3: CHECK DOCTORS (Live DB + Qwen) ──
+    if stage == "CHECK_DOCTORS_AI":
+        if lower in ("book", "booking", "book appointment", "book now"):
+            sess_data["intake"] = {"stage": "ASK_NAME", "lang": lang}
+            return reply_and_save_cb(
+                sid,
+                history,
+                "Great! Let's start your **booking**.\nPlease share your **full name** (first and last name).",
+                backend="scripted:ask-name",
+                intake_stage="ASK_NAME",
+            )
+        if lower in ("status", "see existing status", "existing status", "check status"):
+            intake["stage"] = "STATUS_WAIT_RECEIPT"
+            return reply_and_save_cb(
+                sid,
+                history,
+                "Please upload your **PDF receipt / QR photo** in chat or type your Token Number / 10-digit phone.",
+                action="PROMPT_RECEIPT_UPLOAD",
+                action_data={"session_id": sid, "purpose": "status_receipt"},
+                quick_replies=[
+                    {"label": "Upload Receipt PDF / Photo", "value": "__UPLOAD_RECEIPT__", "variant": "primary"},
+                    {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+                ],
+                backend="scripted:status-prompt",
+                intake_stage="STATUS_WAIT_RECEIPT",
+            )
+        # Check if user picked a doctor right from the doctor cards ("1", "Dr. Amit Sharma")
+        all_roster = build_doctor_roster(depts, docs, show_all=True)
+        picked_from_ai = _match_doctor_selection(text, all_roster)
+        if picked_from_ai and picked_from_ai.get("is_available", True):
+            sess_data["intake"] = {
+                "stage": "ASK_NAME",
+                "lang": lang,
+                "selected_doctor": picked_from_ai,
+                "dept_id": picked_from_ai["department_id"],
+                "department": picked_from_ai["department_name"],
+            }
+            return reply_and_save_cb(
+                sid,
+                history,
+                f"Got it — we'll book you with **{picked_from_ai['name']}** ({picked_from_ai['department_name']}).\n"
+                f"First, please share your **full name** (first and last name).",
+                backend="scripted:ask-name",
+                intake_stage="ASK_NAME",
+            )
+
+        from app.services.receipt_qr_service import answer_doctors_with_qwen
+        doc_reply, roster, btag = answer_doctors_with_qwen(
+            user_query=text,
             depts=depts,
             docs=docs,
             history=history,
             lang=lang,
             hf_api_token=hf_api_token,
         )
-        return reply_and_save_cb(sid, history, sol, backend=b_tag, intake_stage="CONFIRM_PROBLEM")
+        return reply_and_save_cb(
+            sid,
+            history,
+            doc_reply,
+            action="SHOW_DOCTORS_LIST",
+            action_data=roster,
+            quick_replies=[
+                {"label": "Book Appointment", "value": "book", "variant": "primary"},
+                {"label": "See Existing Status", "value": "status", "variant": "accent"},
+                {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+            ],
+            backend=btag,
+            intake_stage="CHECK_DOCTORS_AI",
+        )
 
-    # 5A. ASK_UPLOAD_DOCS
-    if stage == "ASK_UPLOAD_DOCS":
-        if _is_yes(text, cls) or any(w in lower for w in ("upload", "document", "report", "file", "photo", "prescription", "qr")):
-            intake["stage"] = "UPLOAD_DOCS_QR"
-            _ensure_mobile_session_row(
+    # ── FLOW 1: DETERMINISTIC BOOKING (ZERO QWEN) ──
+
+    # 1A. ASK_NAME
+    if stage == "ASK_NAME":
+        if lower in ("2", "see existing status", "status") and not intake.get("editing_field"):
+            intake["stage"] = "STATUS_WAIT_RECEIPT"
+            return reply_and_save_cb(
                 sid,
-                patient_name=intake.get("patient_name"),
-                patient_phone=intake.get("patient_phone"),
-                dept_id=intake.get("dept_id"),
+                history,
+                "Please upload your **PDF receipt** / **QR photo** or type your Token Number / Phone.",
+                action="PROMPT_RECEIPT_UPLOAD",
+                action_data={"session_id": sid, "purpose": "status_receipt"},
+                quick_replies=[
+                    {"label": "Upload Receipt PDF / Photo", "value": "__UPLOAD_RECEIPT__", "variant": "primary"},
+                    {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+                ],
+                backend="scripted:status-prompt",
+                intake_stage="STATUS_WAIT_RECEIPT",
             )
-            existing_docs = get_session_uploaded_documents(sid)
+        cand = _clean_candidate_name(text)
+        if not cand:
             return reply_and_save_cb(
-                sid, history,
-                "Scan the QR code below on your phone (or tap **Open Upload Page**) to upload reports/prescriptions. "
-                "When you are finished — or want to continue — say **Done** or **Continue**.",
-                action="SHOW_DOCUMENT_UPLOAD",
-                action_data={
-                    "session_id": sid,
-                    "upload_path": f"/mobile-form/upload?session={sid}",
-                    "docs": existing_docs,
-                },
-                backend="scripted:upload-qr",
-                intake_stage="UPLOAD_DOCS_QR",
+                sid,
+                history,
+                "Please share your **full name** (first and last name, e.g. 'Dalwinder Singh').",
+                backend="scripted:ask-name-retry",
+                intake_stage="ASK_NAME",
             )
-        if _is_no(text, cls) or any(w in lower for w in ("skip", "later", "next", "doctor", "continue")):
-            intake["stage"] = "CHOOSE_DOCTOR"
-            roster = build_doctor_roster(depts, docs, focus_dept_id=intake.get("dept_id"), show_all=False)
-            intake["showing_all_doctors"] = False
-            return reply_and_save_cb(
-                sid, history,
-                _format_roster_reply(roster, "No documents needed right now. Please choose your doctor:"),
-                action="SHOW_DOCTORS_LIST",
-                action_data=roster,
-                backend="scripted:doctor-roster",
-                intake_stage="CHOOSE_DOCTOR",
-            )
+        intake["patient_name"] = cand
+        intake["stage"] = "CONFIRM_NAME"
         return reply_and_save_cb(
-            sid, history,
-            "Would you like to upload any medical documents or reports? Please say **Yes** for the Upload QR or **No** to choose your doctor.",
-            backend="scripted:ask-upload-prompt",
-            intake_stage="ASK_UPLOAD_DOCS",
+            sid,
+            history,
+            f"I noted your name as **{cand}**. Is that correct?",
+            quick_replies=YES_NO_QUICK_REPLIES,
+            backend="scripted:confirm-name",
+            intake_stage="CONFIRM_NAME",
         )
 
-    # 5B. UPLOAD_DOCS_QR (Wait until user says Done / Skip / Continue / uploaded)
-    if stage == "UPLOAD_DOCS_QR":
-        if _is_yes(text, cls) or _is_no(text, cls) or any(w in lower for w in ("done", "finish", "finished", "upload", "skip", "next", "continue", "ready", "doctor")):
-            uploaded = get_session_uploaded_documents(sid)
-            intake["uploaded_docs_count"] = len(uploaded)
-            intake["stage"] = "CHOOSE_DOCTOR"
-            roster = build_doctor_roster(depts, docs, focus_dept_id=intake.get("dept_id"), show_all=False)
-            intake["showing_all_doctors"] = False
-            note = (
-                f"Awesome — received {len(uploaded)} uploaded document(s) for your WhatsApp & doctor file!"
-                if uploaded
-                else "Moving ahead! Here is the current doctor availability list:"
-            )
+    # 1B. CONFIRM_NAME
+    if stage == "CONFIRM_NAME":
+        if _is_yes(text, cls):
+            if intake.pop("editing_field", None) == "name":
+                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            intake["stage"] = "ASK_AGE"
             return reply_and_save_cb(
-                sid, history,
-                _format_roster_reply(roster, note),
-                action="SHOW_DOCTORS_LIST",
-                action_data=roster,
-                backend="scripted:doctor-roster",
-                intake_stage="CHOOSE_DOCTOR",
+                sid,
+                history,
+                f"Name confirmed as **{intake.get('patient_name')}**!\nNow, please share your **age** (in years, 1–120).",
+                backend="scripted:ask-age",
+                intake_stage="ASK_AGE",
             )
-        uploaded = get_session_uploaded_documents(sid)
+        if _is_no(text, cls):
+            corrected = _clean_candidate_name(text)
+            if corrected and corrected.lower() != (intake.get("patient_name") or "").lower():
+                intake["patient_name"] = corrected
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    f"Updated your name to **{corrected}**. Is that correct?",
+                    quick_replies=YES_NO_QUICK_REPLIES,
+                    backend="scripted:confirm-name-corrected",
+                    intake_stage="CONFIRM_NAME",
+                )
+            intake["stage"] = "ASK_NAME"
+            return reply_and_save_cb(
+                sid,
+                history,
+                "No problem! Please share your correct **full name** (first and last name).",
+                backend="scripted:correct-name",
+                intake_stage="ASK_NAME",
+            )
+        alt_name = _clean_candidate_name(text)
+        if alt_name and alt_name.lower() != (intake.get("patient_name") or "").lower():
+            intake["patient_name"] = alt_name
+            return reply_and_save_cb(
+                sid,
+                history,
+                f"Did you mean **{alt_name}**? Please confirm **Yes** or **No**.",
+                quick_replies=YES_NO_QUICK_REPLIES,
+                backend="scripted:confirm-name-corrected",
+                intake_stage="CONFIRM_NAME",
+            )
         return reply_and_save_cb(
-            sid, history,
-            f"Upload QR is open ({len(uploaded)} document(s) detected so far). Say **Done** or **Skip** whenever you're ready to choose your doctor.",
-            action="SHOW_DOCUMENT_UPLOAD",
-            action_data={
-                "session_id": sid,
-                "upload_path": f"/mobile-form/upload?session={sid}",
-                "docs": uploaded,
-            },
-            backend="scripted:upload-qr-wait",
-            intake_stage="UPLOAD_DOCS_QR",
+            sid,
+            history,
+            f"Is your name **{intake.get('patient_name', '')}**? Tap or type **Yes** or **No**.",
+            quick_replies=YES_NO_QUICK_REPLIES,
+            backend="scripted:confirm-name-prompt",
+            intake_stage="CONFIRM_NAME",
         )
 
-    # 6A. CHOOSE_DOCTOR (Available / Busy / Others properly grouped)
-    if stage == "CHOOSE_DOCTOR":
-        show_all = bool(intake.get("showing_all_doctors", False))
-        if _wants_full_doctor_list(text):
-            show_all = True
+    # 2A. ASK_AGE
+    if stage == "ASK_AGE":
+        age_val = _extract_age(text)
+        if age_val is None:
+            return reply_and_save_cb(
+                sid,
+                history,
+                "Please enter a valid **age** between `1` and `120` (for example: `28`).",
+                backend="scripted:ask-age-retry",
+                intake_stage="ASK_AGE",
+            )
+        intake["patient_age"] = age_val
+        intake["stage"] = "CONFIRM_AGE"
+        return reply_and_save_cb(
+            sid,
+            history,
+            f"I noted your age as **{age_val} years**. Is that correct?",
+            quick_replies=YES_NO_QUICK_REPLIES,
+            backend="scripted:confirm-age",
+            intake_stage="CONFIRM_AGE",
+        )
+
+    # 2B. CONFIRM_AGE
+    if stage == "CONFIRM_AGE":
+        if _is_yes(text, cls):
+            if intake.pop("editing_field", None) == "age":
+                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            return _prompt_after_age_phone_step(
+                sid=sid,
+                intake=intake,
+                history=history,
+                channel=channel,
+                wa_phone=str((screen_context or {}).get("patient_phone") or ""),
+                reply_and_save_cb=reply_and_save_cb,
+            )
+        if _is_no(text, cls):
+            alt_age = _extract_age(text)
+            if alt_age is not None and alt_age != intake.get("patient_age"):
+                intake["patient_age"] = alt_age
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    f"Updated your age to **{alt_age} years**. Is that correct?",
+                    quick_replies=YES_NO_QUICK_REPLIES,
+                    backend="scripted:confirm-age-corrected",
+                    intake_stage="CONFIRM_AGE",
+                )
+            intake["stage"] = "ASK_AGE"
+            return reply_and_save_cb(
+                sid,
+                history,
+                "Okay, please enter your **age** again (1–120).",
+                backend="scripted:correct-age",
+                intake_stage="ASK_AGE",
+            )
+        alt_age = _extract_age(text)
+        if alt_age is not None and alt_age != intake.get("patient_age"):
+            intake["patient_age"] = alt_age
+            return reply_and_save_cb(
+                sid,
+                history,
+                f"Did you mean **{alt_age} years**? Please confirm **Yes** or **No**.",
+                quick_replies=YES_NO_QUICK_REPLIES,
+                backend="scripted:confirm-age-corrected",
+                intake_stage="CONFIRM_AGE",
+            )
+        return reply_and_save_cb(
+            sid,
+            history,
+            f"Please confirm: is your age **{intake.get('patient_age')} years**?",
+            quick_replies=YES_NO_QUICK_REPLIES,
+            backend="scripted:confirm-age-prompt",
+            intake_stage="CONFIRM_AGE",
+        )
+
+    # 3A-WA. WA_PHONE_CHOICE (WhatsApp already has sender phone: keep or add another number?)
+    if stage == "WA_PHONE_CHOICE":
+        wa_ph = str(intake.get("wa_detected_phone") or "")
+        ph_typed, cnt_typed = _extract_phone_number(text)
+        if cnt_typed == 10 and len(set(ph_typed)) > 1:
+            intake["patient_phone"] = ph_typed
+            intake["stage"] = "CONFIRM_PHONE"
+            return reply_and_save_cb(
+                sid,
+                history,
+                f"I noted your phone number as **{ph_typed}**. Is that correct?",
+                quick_replies=YES_NO_QUICK_REPLIES,
+                backend="scripted:confirm-phone",
+                intake_stage="CONFIRM_PHONE",
+            )
+        if _is_yes(text, cls) or any(w in lower for w in ("add", "another", "other", "change", "new", "2")):
+            intake["stage"] = "ASK_PHONE"
+            return reply_and_save_cb(
+                sid,
+                history,
+                "Sure! Please share the **10-digit phone number** you want to use (10 digits only).",
+                backend="scripted:ask-phone",
+                intake_stage="ASK_PHONE",
+            )
+        if _is_no(text, cls) or any(w in lower for w in ("keep", "same", "use", "1")) or wa_ph in lower:
+            intake["patient_phone"] = wa_ph
+            if intake.pop("editing_field", None) == "phone":
+                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            intake["stage"] = "ASK_GENDER"
+            return reply_and_save_cb(
+                sid,
+                history,
+                f"Keeping WhatsApp number **{wa_ph}**.\nPlease select your **gender**:",
+                quick_replies=GENDER_QUICK_REPLIES,
+                backend="scripted:ask-gender",
+                intake_stage="ASK_GENDER",
+            )
+        return reply_and_save_cb(
+            sid,
+            history,
+            f"We already have your WhatsApp number (**{wa_ph}**). Do you want to add another number?",
+            quick_replies=[
+                {"label": f"No, Keep {wa_ph}", "value": "No", "variant": "primary"},
+                {"label": "Yes, Add Another Number", "value": "Yes", "variant": "secondary"},
+            ],
+            backend="scripted:wa-phone-choice",
+            intake_stage="WA_PHONE_CHOICE",
+        )
+
+    # 3A. ASK_PHONE
+    if stage == "ASK_PHONE":
+        phone, digit_cnt = _extract_phone_number(text)
+        if digit_cnt != 10 or len(set(phone)) <= 1:
+            msg = (
+                f"I caught {digit_cnt} digits. Please share a valid **10-digit mobile number** (10 digits only)."
+                if digit_cnt != 10
+                else "That doesn't look like a real mobile number. Please share a valid **10-digit mobile number** (10 digits only)."
+            )
+            return reply_and_save_cb(
+                sid,
+                history,
+                msg,
+                backend="scripted:ask-phone-retry",
+                intake_stage="ASK_PHONE",
+            )
+        intake["patient_phone"] = phone
+        intake["stage"] = "CONFIRM_PHONE"
+        return reply_and_save_cb(
+            sid,
+            history,
+            f"I noted your phone number as **{phone}**. Is that correct?",
+            quick_replies=YES_NO_QUICK_REPLIES,
+            backend="scripted:confirm-phone",
+            intake_stage="CONFIRM_PHONE",
+        )
+
+    # 3B. CONFIRM_PHONE
+    if stage == "CONFIRM_PHONE":
+        if _is_yes(text, cls):
+            if intake.pop("editing_field", None) == "phone":
+                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            intake["stage"] = "ASK_GENDER"
+            return reply_and_save_cb(
+                sid,
+                history,
+                f"Phone number **{intake.get('patient_phone')}** confirmed!\nPlease select your **gender**:",
+                quick_replies=GENDER_QUICK_REPLIES,
+                backend="scripted:ask-gender",
+                intake_stage="ASK_GENDER",
+            )
+        if _is_no(text, cls):
+            alt_ph, alt_cnt = _extract_phone_number(text)
+            if alt_cnt == 10 and len(set(alt_ph)) > 1 and alt_ph != intake.get("patient_phone"):
+                intake["patient_phone"] = alt_ph
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    f"Updated phone number to **{alt_ph}**. Is that correct?",
+                    quick_replies=YES_NO_QUICK_REPLIES,
+                    backend="scripted:confirm-phone-corrected",
+                    intake_stage="CONFIRM_PHONE",
+                )
+            intake["stage"] = "ASK_PHONE"
+            return reply_and_save_cb(
+                sid,
+                history,
+                "No problem! Please enter your **10-digit mobile phone number** (10 digits only).",
+                backend="scripted:correct-phone",
+                intake_stage="ASK_PHONE",
+            )
+        alt_ph, alt_cnt = _extract_phone_number(text)
+        if alt_cnt == 10 and len(set(alt_ph)) > 1 and alt_ph != intake.get("patient_phone"):
+            intake["patient_phone"] = alt_ph
+            return reply_and_save_cb(
+                sid,
+                history,
+                f"Did you mean **{alt_ph}**? Please confirm **Yes** or **No**.",
+                quick_replies=YES_NO_QUICK_REPLIES,
+                backend="scripted:confirm-phone-corrected",
+                intake_stage="CONFIRM_PHONE",
+            )
+        return reply_and_save_cb(
+            sid,
+            history,
+            f"Please confirm: is your phone number **{intake.get('patient_phone')}**?",
+            quick_replies=YES_NO_QUICK_REPLIES,
+            backend="scripted:confirm-phone-prompt",
+            intake_stage="CONFIRM_PHONE",
+        )
+
+    # 4A. ASK_GENDER
+    if stage == "ASK_GENDER":
+        g_val = _extract_gender(text)
+        if not g_val:
+            return reply_and_save_cb(
+                sid,
+                history,
+                "Please select your **gender** (`Male`, `Female`, or `Other`):",
+                quick_replies=GENDER_QUICK_REPLIES,
+                backend="scripted:ask-gender-retry",
+                intake_stage="ASK_GENDER",
+            )
+        intake["patient_gender"] = g_val
+        intake["stage"] = "CONFIRM_GENDER"
+        return reply_and_save_cb(
+            sid,
+            history,
+            f"I noted your gender as **{g_val}**. Is that correct?",
+            quick_replies=YES_NO_QUICK_REPLIES,
+            backend="scripted:confirm-gender",
+            intake_stage="CONFIRM_GENDER",
+        )
+
+    # 4B. CONFIRM_GENDER
+    if stage == "CONFIRM_GENDER":
+        if _is_yes(text, cls):
+            if intake.pop("editing_field", None) == "gender":
+                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            if intake.get("selected_doctor") and not intake.get("editing_doctor_preselect"):
+                # Pre-selected from Check Doctors -> skip re-listing and jump to Documents prompt
+                picked = intake["selected_doctor"]
+                intake["stage"] = "ASK_UPLOAD_DOCS"
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    f"Gender confirmed! Doctor already chosen: **{picked['name']}** ({picked['department_name']}).\n\n"
+                    f"Do you want to add any medical documents (PDF or image)?",
+                    quick_replies=UPLOAD_ASK_QUICK_REPLIES,
+                    backend="scripted:ask-upload-docs",
+                    intake_stage="ASK_UPLOAD_DOCS",
+                )
+            intake["stage"] = "CHOOSE_DOCTOR"
             intake["showing_all_doctors"] = True
-            roster = build_doctor_roster(depts, docs, focus_dept_id=intake.get("dept_id"), show_all=True)
+            roster = build_doctor_roster(depts, docs, show_all=True)
             return reply_and_save_cb(
-                sid, history,
-                _format_roster_reply(roster, "Here is the complete hospital roster grouped by Available, Busy, and Off-Duty:"),
+                sid,
+                history,
+                _format_roster_reply(roster, "Gender confirmed! Please select a doctor from the list below:"),
                 action="SHOW_DOCTORS_LIST",
                 action_data=roster,
-                backend="scripted:doctor-roster-all",
+                backend="scripted:doctor-roster",
                 intake_stage="CHOOSE_DOCTOR",
             )
+        if _is_no(text, cls):
+            alt_g = _extract_gender(text, allow_numeric=False)
+            if alt_g and alt_g != intake.get("patient_gender"):
+                intake["patient_gender"] = alt_g
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    f"Updated gender to **{alt_g}**. Is that correct?",
+                    quick_replies=YES_NO_QUICK_REPLIES,
+                    backend="scripted:confirm-gender-corrected",
+                    intake_stage="CONFIRM_GENDER",
+                )
+            intake["stage"] = "ASK_GENDER"
+            return reply_and_save_cb(
+                sid,
+                history,
+                "No problem! Please select your **gender**:",
+                quick_replies=GENDER_QUICK_REPLIES,
+                backend="scripted:correct-gender",
+                intake_stage="ASK_GENDER",
+            )
+        alt_g = _extract_gender(text, allow_numeric=False)
+        if alt_g and alt_g != intake.get("patient_gender"):
+            intake["patient_gender"] = alt_g
+            return reply_and_save_cb(
+                sid,
+                history,
+                f"Did you mean **{alt_g}**? Please confirm **Yes** or **No**.",
+                quick_replies=YES_NO_QUICK_REPLIES,
+                backend="scripted:confirm-gender-corrected",
+                intake_stage="CONFIRM_GENDER",
+            )
+        return reply_and_save_cb(
+            sid,
+            history,
+            f"Please confirm: is your gender **{intake.get('patient_gender')}**?",
+            quick_replies=YES_NO_QUICK_REPLIES,
+            backend="scripted:confirm-gender-prompt",
+            intake_stage="CONFIRM_GENDER",
+        )
 
-        roster = build_doctor_roster(depts, docs, focus_dept_id=intake.get("dept_id"), show_all=show_all)
+    # 5. CHOOSE_DOCTOR (Show list & select, ZERO Qwen)
+    if stage == "CHOOSE_DOCTOR":
+        show_all = True
+        intake["showing_all_doctors"] = True
+        roster = build_doctor_roster(depts, docs, show_all=show_all)
         picked = _match_doctor_selection(text, roster)
-        if not picked and not show_all:
-            # Try matching across full hospital list in case user named a doctor from another department
-            full_roster = build_doctor_roster(depts, docs, focus_dept_id=intake.get("dept_id"), show_all=True)
-            picked = _match_doctor_selection(text, full_roster)
-
         if not picked:
             return reply_and_save_cb(
-                sid, history,
-                _format_roster_reply(roster, "I didn't match a doctor from that reply. Pick a number or doctor name below:"),
+                sid,
+                history,
+                _format_roster_reply(roster, "Please pick a doctor by number (e.g. `1`) or click a doctor button:"),
                 action="SHOW_DOCTORS_LIST",
                 action_data=roster,
                 backend="scripted:doctor-roster-retry",
                 intake_stage="CHOOSE_DOCTOR",
             )
-
         if not picked.get("is_available", True):
             return reply_and_save_cb(
-                sid, history,
-                f"**{picked['name']}** ({picked['department_name']}) is currently **Off-Duty / Unavailable** ({picked.get('shift') or 'off shift'}). "
-                f"Please select an Available or Busy doctor from the list above, or say **Show All Doctors**.",
+                sid,
+                history,
+                f"**{picked['name']}** ({picked['department_name']}) is currently **Off-Duty / Unavailable**. Please pick an Available or Busy doctor.",
                 action="SHOW_DOCTORS_LIST",
                 action_data=roster,
                 backend="scripted:doctor-unavailable",
                 intake_stage="CHOOSE_DOCTOR",
             )
-
         intake["selected_doctor"] = picked
         intake["dept_id"] = picked["department_id"]
         intake["department"] = picked["department_name"]
-        intake["stage"] = "CONFIRM_DOCTOR"
+        if intake.pop("editing_field", None) == "doctor":
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+
+        intake["stage"] = "ASK_UPLOAD_DOCS"
         status_lbl = "Available now" if picked["availability_status"] == "AVAILABLE" else f"Busy ({picked['active_queue']} in queue)"
         return reply_and_save_cb(
-            sid, history,
-            f"You selected **{picked['name']}** ({picked['specialty']}, {picked['room_number']}) — Status: **{status_lbl}**, "
-            f"Est. Wait: **~{picked['wait_minutes']} mins**, Consultation Fee: **Rs. {picked['fee_display']}**.\n\n"
-            f"Are you sure you want to choose **{picked['name']}**? Please say **Yes** or **No**.",
-            backend="scripted:confirm-doctor",
-            intake_stage="CONFIRM_DOCTOR",
+            sid,
+            history,
+            f"Doctor selected: **{picked['name']}** ({picked['department_name']}, {picked['room_number']} — {status_lbl}, Fee: **Rs. {picked['fee_display']}**).\n\n"
+            f"Do you want to add any medical documents (PDF or image)?",
+            quick_replies=UPLOAD_ASK_QUICK_REPLIES,
+            backend="scripted:ask-upload-docs",
+            intake_stage="ASK_UPLOAD_DOCS",
         )
 
-    # 6B. CONFIRM_DOCTOR ("Are you sure?" -> Registration # & Bill Confirmation)
-    if stage == "CONFIRM_DOCTOR":
-        if _is_yes(text, cls) or any(w in lower for w in ("sure", "yes", "confirm", "haan")):
-            picked = intake.get("selected_doctor") or {}
-            reg_no = intake.get("reg_number") or _generate_reg_number()
-            intake["reg_number"] = reg_no
-            intake["stage"] = "CONFIRM_REGISTRATION"
-            fee_disp = picked.get("fee_display") or _format_fee(picked.get("fee") or 35.0)
-            p_name = intake.get("patient_name") or "Guest Patient"
-            p_phone = intake.get("patient_phone") or ""
-            return reply_and_save_cb(
-                sid, history,
-                f"Your number is **{reg_no}**.\n"
-                f"Patient: **{p_name}** ({p_phone}) | Doctor: **{picked.get('name', 'Specialist')}** "
-                f"({picked.get('department_name', intake.get('department', 'General Medicine'))}, {picked.get('room_number', 'Room 101')}).\n"
-                f"Your bill and total amount will be **Rs. {fee_disp}**.\n\n"
-                f"Confirm registration? Please say **Yes** or **No**.",
-                action="CONFIRM_REGISTRATION",
-                action_data={
-                    "reg_number": reg_no,
-                    "patient_name": p_name,
-                    "patient_phone": p_phone,
-                    "doctor_name": picked.get("name"),
-                    "department_name": picked.get("department_name"),
-                    "room_number": picked.get("room_number"),
-                    "total_fee": picked.get("fee") or 35.0,
-                    "fee_display": fee_disp,
-                },
-                backend="scripted:confirm-registration",
-                intake_stage="CONFIRM_REGISTRATION",
+    # 6A. ASK_UPLOAD_DOCS
+    if stage == "ASK_UPLOAD_DOCS":
+        if _is_yes(text, cls) or lower in ("1", "upload", "add", "add documents", "yes, add documents") or any(
+            w in lower for w in ("upload", "document", "report", "file", "photo", "pdf", "prescription")
+        ):
+            return _prompt_docs_upload(
+                sid=sid,
+                intake=intake,
+                history=history,
+                channel=channel,
+                reply_and_save_cb=reply_and_save_cb,
             )
-
-        if _is_no(text, cls) or _wants_full_doctor_list(text) or any(w in lower for w in ("change", "another", "back", "list")):
-            intake["stage"] = "CHOOSE_DOCTOR"
-            show_all = _wants_full_doctor_list(text) or bool(intake.get("showing_all_doctors"))
-            roster = build_doctor_roster(depts, docs, focus_dept_id=intake.get("dept_id"), show_all=show_all)
-            return reply_and_save_cb(
-                sid, history,
-                _format_roster_reply(roster, "Sure! Please pick another doctor from the list:"),
-                action="SHOW_DOCTORS_LIST",
-                action_data=roster,
-                backend="scripted:doctor-roster",
-                intake_stage="CHOOSE_DOCTOR",
-            )
-
-        picked = intake.get("selected_doctor") or {}
+        if _is_no(text, cls) or lower in ("2", "skip", "no, skip", "continue", "next"):
+            intake.pop("editing_field", None)
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         return reply_and_save_cb(
-            sid, history,
-            f"Are you sure you want to proceed with **{picked.get('name', 'this doctor')}**? Please say **Yes** or **No**.",
-            backend="scripted:confirm-doctor-prompt",
-            intake_stage="CONFIRM_DOCTOR",
+            sid,
+            history,
+            "Do you want to add any documents (prescriptions, lab reports, or PDFs)?",
+            quick_replies=UPLOAD_ASK_QUICK_REPLIES,
+            backend="scripted:ask-upload-prompt",
+            intake_stage="ASK_UPLOAD_DOCS",
         )
 
-    # 7. CONFIRM_REGISTRATION ("confirm registration?" -> Book + Receipt QR + WhatsApp Manager)
-    if stage == "CONFIRM_REGISTRATION":
-        if _is_yes(text, cls) or any(w in lower for w in ("confirm", "book", "register", "proceed")):
+    # 6B. UPLOAD_DOCS_QR (Wait for PDF/photo uploads in chat or Done/Skip)
+    if stage == "UPLOAD_DOCS_QR":
+        if _is_yes(text, cls) or _is_no(text, cls) or lower in ("1", "2") or any(
+            w in lower for w in ("done", "finish", "finished", "skip", "next", "continue", "ready", "review", "confirm")
+        ):
+            intake.pop("editing_field", None)
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+        uploaded = get_session_uploaded_documents(sid)
+        return _prompt_docs_upload(
+            sid=sid,
+            intake=intake,
+            history=history,
+            channel=channel,
+            reply_and_save_cb=reply_and_save_cb,
+        )
+
+    # 7A. REVIEW_DETAILS ("We are almost done!" — Confirm vs Change)
+    if stage in ("REVIEW_DETAILS", "CONFIRM_REGISTRATION"):
+        if lower in ("change", "change details", "edit", "modify", "update", "2") or _is_no(text, cls):
+            intake["stage"] = "CHANGE_FIELD_PICK"
+            return reply_and_save_cb(
+                sid,
+                history,
+                "Which detail do you want to change? Tap a button or reply **1–6**:\n\n"
+                "1. Name\n2. Age\n3. Phone Number\n4. Gender\n5. Doctor\n6. Documents",
+                quick_replies=CHANGE_FIELD_QUICK_REPLIES,
+                backend="scripted:change-field-pick",
+                intake_stage="CHANGE_FIELD_PICK",
+            )
+        # Allow direct inline field pick like "change phone" or "3"
+        inline_pick_map = {
+            "change name": "name",
+            "change age": "age",
+            "change phone": "phone",
+            "change number": "phone",
+            "change gender": "gender",
+            "change doctor": "doctor",
+            "change document": "docs",
+            "change documents": "docs",
+        }
+        for phrase, fld in inline_pick_map.items():
+            if phrase in lower:
+                intake["editing_field"] = fld
+                if fld == "name":
+                    intake["stage"] = "ASK_NAME"
+                    return reply_and_save_cb(sid, history, "Okay! Please share the updated **full name**:", backend="scripted:edit-name", intake_stage="ASK_NAME")
+                if fld == "age":
+                    intake["stage"] = "ASK_AGE"
+                    return reply_and_save_cb(sid, history, "Okay! Please enter the updated **age** (1–120):", backend="scripted:edit-age", intake_stage="ASK_AGE")
+                if fld == "phone":
+                    return _prompt_after_age_phone_step(sid=sid, intake=intake, history=history, channel=channel, wa_phone=str((screen_context or {}).get("patient_phone") or ""), reply_and_save_cb=reply_and_save_cb)
+                if fld == "gender":
+                    intake["stage"] = "ASK_GENDER"
+                    return reply_and_save_cb(sid, history, "Please select the updated **gender**:", quick_replies=GENDER_QUICK_REPLIES, backend="scripted:edit-gender", intake_stage="ASK_GENDER")
+                if fld == "doctor":
+                    intake["stage"] = "CHOOSE_DOCTOR"
+                    roster = build_doctor_roster(depts, docs, show_all=True)
+                    return reply_and_save_cb(sid, history, _format_roster_reply(roster, "Please select another doctor:"), action="SHOW_DOCTORS_LIST", action_data=roster, backend="scripted:edit-doctor", intake_stage="CHOOSE_DOCTOR")
+                if fld == "docs":
+                    return _prompt_docs_upload(sid=sid, intake=intake, history=history, channel=channel, reply_and_save_cb=reply_and_save_cb)
+
+        if _is_yes(text, cls) or lower in ("confirm", "confirm & register", "1", "ok", "okay", "book", "register", "proceed"):
             picked = intake.get("selected_doctor") or {}
             reg_no = intake.get("reg_number") or _generate_reg_number()
-            p_name = intake.get("patient_name") or "Guest Patient"
-            p_phone = intake.get("patient_phone") or "9999999999"
-            priority = "EMERGENCY" if intake.get("dept_id") == "dep_emg" or intake.get("urgency") == "HIGH" else "STANDARD"
+            raw_name = str(intake.get("patient_name") or "").strip()
+            raw_phone = str(intake.get("patient_phone") or "").strip()
+            try:
+                p_name, p_phone = validate_patient_identity(raw_name, raw_phone)
+            except ValueError:
+                if not raw_name or len(raw_name.split()) < 2:
+                    intake["stage"] = "ASK_NAME"
+                    return reply_and_save_cb(
+                        sid,
+                        history,
+                        "No receipt can be generated without your full name and 10-digit phone number. Please share your **full name**.",
+                        backend="scripted:require-name",
+                        intake_stage="ASK_NAME",
+                    )
+                intake["stage"] = "ASK_PHONE"
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    "No receipt can be generated without a valid **10-digit phone number** (10 digits only). Please enter your number.",
+                    backend="scripted:require-phone",
+                    intake_stage="ASK_PHONE",
+                )
+
+            p_age = int(intake.get("patient_age") or 30)
+            p_gender_lbl = str(intake.get("patient_gender") or "Other")
+            p_gender_code = _gender_code(p_gender_lbl)
+            priority = "EMERGENCY" if intake.get("dept_id") == "dep_emg" else "STANDARD"
+            docs_attached = get_session_uploaded_documents(sid)
 
             t_dict = book_ticket_cb(
                 dept_id=intake.get("dept_id") or "dep_gen",
                 doctor_id=picked.get("id"),
                 patient_name=p_name,
                 patient_phone=p_phone,
-                patient_age=30,
+                patient_age=p_age,
+                patient_gender=p_gender_code,
                 priority=priority,
                 reg_number=reg_no,
+                session_id=sid,
+                attached_docs=docs_attached,
+                skip_auto_whatsapp=(channel == "whatsapp"),
             )
 
             origin = ((screen_context or {}).get("origin") or "").rstrip("/")
@@ -1217,18 +1758,44 @@ def handle_guided_intake(
                 else f"/receipt?id={t_dict.get('ticket_id')}"
             )
 
-            wa_res = send_registration_package_whatsapp(
-                t_dict,
-                session_id=sid,
-                receipt_url=receipt_url,
-                reg_number=reg_no,
-                async_send=False,
-            )
-            docs_attached = get_session_uploaded_documents(sid)
+            if channel == "whatsapp":
+                wa_res = {
+                    "ok": True,
+                    "status": "SENDING_WITH_PDF_REPLY",
+                    "documents_count": len(docs_attached),
+                    "manager_folder": "whatsapp_manager",
+                }
+                wa_note = f"sent with your User PDF receipt right here to WhatsApp (**{p_phone}**)."
+            elif channel == "telegram":
+                wa_res = send_registration_package_whatsapp(
+                    t_dict,
+                    session_id=sid,
+                    receipt_url=receipt_url,
+                    reg_number=reg_no,
+                    async_send=True,
+                )
+                wa_note = f"sent here in Telegram (and queued to WhatsApp **{p_phone}**). We will also notify you when your turn comes!"
+            else:
+                wa_res = send_registration_package_whatsapp(
+                    t_dict,
+                    session_id=sid,
+                    receipt_url=receipt_url,
+                    reg_number=reg_no,
+                    async_send=True,
+                )
+                wa_status = str(wa_res.get("status") or "QUEUED")
+                wa_note = (
+                    f"sent to WhatsApp (**{p_phone}**) and ready to download below. We'll message you when your turn comes!"
+                    if wa_status == "SENT"
+                    else f"ready below (and queued for WhatsApp **{p_phone}**). We'll alert you when your turn comes!"
+                )
 
             enriched_ticket = {
                 **t_dict,
+                "session_id": sid,
                 "reg_number": reg_no,
+                "patient_age": p_age,
+                "patient_gender": p_gender_code,
                 "receipt_url": receipt_url,
                 "uploaded_docs": docs_attached,
                 "whatsapp_dispatch": wa_res,
@@ -1236,50 +1803,97 @@ def handle_guided_intake(
             }
             sess_data.setdefault("booked_tickets", []).append(enriched_ticket)
             sess_data["last_ticket"] = enriched_ticket
+            sess_data["last_ticket_id"] = t_dict.get("ticket_id")
             intake["stage"] = "COMPLETED"
 
             fee_disp = _format_fee(t_dict.get("total_fee"))
-            docs_note = f" Along with {len(docs_attached)} uploaded document(s)," if docs_attached else ""
-            wa_status = str(wa_res.get("status") or "QUEUED")
-            wa_note = (
-                f"sent directly to WhatsApp (**{p_phone}**) via **whatsapp_manager**."
-                if wa_status == "SENT"
-                else f"queued in **whatsapp_manager** outbox for **{p_phone}** (WAHA ready to deliver once connected)."
-            )
+            docs_note = f" ({len(docs_attached)} document(s) attached)" if docs_attached else ""
             reply_msg = (
                 f"Registration Confirmed!\n"
-                f"Number: **{reg_no}** | Token: **{t_dict.get('token_number')}**\n"
+                f"Ref: **#{reg_no}** | Token: **{t_dict.get('token_number')}**\n"
+                f"Patient: **{p_name}** ({p_age} yrs, {p_gender_lbl}, {p_phone})\n"
                 f"Doctor: **{t_dict.get('doctor_name')}** ({t_dict.get('department_name')}, {clean_room_label(t_dict.get('room_number'))})\n"
-                f"Total Bill Amount: **Rs. {fee_disp}**\n\n"
-                f"Your scannable **Receipt QR** is attached below.{docs_note} your receipt PDF and documents are {wa_note}"
+                f"Total Bill: **Rs. {fee_disp}**{docs_note}\n\n"
+                f"Your receipt QR & PDF are {wa_note}"
             )
             return reply_and_save_cb(
-                sid, history,
+                sid,
+                history,
                 reply_msg,
                 action="BOOK_TICKET",
                 action_data=enriched_ticket,
+                quick_replies=[
+                    {"label": "Check Existing Status", "value": f"status {t_dict.get('token_number')}", "variant": "accent"},
+                    {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+                ],
                 backend="scripted:registration-confirmed",
                 intake_stage="COMPLETED",
             )
 
-        if _is_no(text, cls) or any(w in lower for w in ("cancel", "change", "no", "doctor")):
-            intake["stage"] = "CHOOSE_DOCTOR"
-            roster = build_doctor_roster(depts, docs, focus_dept_id=intake.get("dept_id"), show_all=bool(intake.get("showing_all_doctors")))
+        return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+
+    # 7B. CHANGE_FIELD_PICK ("Which one do you want to change? 1 2 3 4 5 6")
+    if stage == "CHANGE_FIELD_PICK":
+        if lower in ("back", "done", "cancel", "review", "back to summary"):
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+        if lower in ("1", "name", "1. name") or "name" in lower:
+            intake["editing_field"] = "name"
+            intake["stage"] = "ASK_NAME"
+            return reply_and_save_cb(sid, history, "Okay! Please share your corrected **full name**:", backend="scripted:edit-name", intake_stage="ASK_NAME")
+        if lower in ("2", "age", "2. age") or "age" in lower:
+            intake["editing_field"] = "age"
+            intake["stage"] = "ASK_AGE"
+            return reply_and_save_cb(sid, history, "Okay! Please enter your corrected **age** (1–120):", backend="scripted:edit-age", intake_stage="ASK_AGE")
+        if lower in ("3", "phone", "number", "mobile", "3. phone") or any(w in lower for w in ("phone", "number", "mobile")):
+            intake["editing_field"] = "phone"
+            return _prompt_after_age_phone_step(
+                sid=sid,
+                intake=intake,
+                history=history,
+                channel=channel,
+                wa_phone=str((screen_context or {}).get("patient_phone") or ""),
+                reply_and_save_cb=reply_and_save_cb,
+            )
+        if lower in ("4", "gender", "4. gender") or "gender" in lower:
+            intake["editing_field"] = "gender"
+            intake["stage"] = "ASK_GENDER"
             return reply_and_save_cb(
-                sid, history,
-                _format_roster_reply(roster, "Registration paused — nothing has been charged or booked. Choose another doctor or say 'start over':"),
+                sid,
+                history,
+                "Please select your **gender**:",
+                quick_replies=GENDER_QUICK_REPLIES,
+                backend="scripted:edit-gender",
+                intake_stage="ASK_GENDER",
+            )
+        if lower in ("5", "doctor", "5. doctor") or "doctor" in lower:
+            intake["editing_field"] = "doctor"
+            intake["stage"] = "CHOOSE_DOCTOR"
+            roster = build_doctor_roster(depts, docs, show_all=True)
+            return reply_and_save_cb(
+                sid,
+                history,
+                _format_roster_reply(roster, "Please pick another doctor from the list:"),
                 action="SHOW_DOCTORS_LIST",
                 action_data=roster,
-                backend="scripted:registration-cancelled",
+                backend="scripted:edit-doctor",
                 intake_stage="CHOOSE_DOCTOR",
             )
-
+        if lower in ("6", "doc", "docs", "document", "documents", "pdf", "6. documents") or any(w in lower for w in ("doc", "file", "pdf")):
+            intake["editing_field"] = "docs"
+            return _prompt_docs_upload(
+                sid=sid,
+                intake=intake,
+                history=history,
+                channel=channel,
+                reply_and_save_cb=reply_and_save_cb,
+            )
         return reply_and_save_cb(
-            sid, history,
-            f"Your registration number is **{intake.get('reg_number', '')}** (Bill: Rs. {_format_fee((intake.get('selected_doctor') or {}).get('fee'))}). "
-            f"Say **Yes** to confirm registration and get your Receipt QR, or **No** to change doctor.",
-            backend="scripted:confirm-registration-prompt",
-            intake_stage="CONFIRM_REGISTRATION",
+            sid,
+            history,
+            "Please pick what you want to change (`1` Name, `2` Age, `3` Phone, `4` Gender, `5` Doctor, `6` Documents, or `back` to return):",
+            quick_replies=CHANGE_FIELD_QUICK_REPLIES,
+            backend="scripted:change-field-retry",
+            intake_stage="CHANGE_FIELD_PICK",
         )
 
     return None

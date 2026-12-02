@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional
 import urllib.request
@@ -6,9 +6,15 @@ import urllib.error
 import json
 import os
 from app.core.config import settings, save_config_key
+from app.routers.auth import is_receptionist_request
 from app.services.whatsapp_service import check_waha_health, get_waha_config, send_whatsapp_dm
 
 router = APIRouter()
+
+
+def _require_receptionist(request: Request) -> None:
+    if not is_receptionist_request(request):
+        raise HTTPException(status_code=403, detail="Receptionist access required")
 
 def _get_active_hf_token() -> str:
     return (
@@ -77,7 +83,8 @@ def set_currency(body: CurrencyUpdate):
     return {"status": "ok", "currency": body.currency}
 
 @router.put("/hf_token")
-def set_hf_token(body: HfTokenUpdate):
+def set_hf_token(body: HfTokenUpdate, request: Request):
+    _require_receptionist(request)
     token = body.token.strip()
     save_config_key("hf_token", token)
     # Also return the live verification status
@@ -85,8 +92,76 @@ def set_hf_token(body: HfTokenUpdate):
     return {"status": "ok", "verification": verify_res}
 
 @router.get("/hf_token")
-def get_hf_token():
+def get_hf_token(request: Request):
+    _require_receptionist(request)
     return {"token": _get_active_hf_token()}
+
+
+class Listen247Update(BaseModel):
+    enabled: bool
+
+
+class AdvanceGestureUpdate(BaseModel):
+    enabled: bool
+    min_proximity_score: Optional[float] = None
+
+
+def _clamp_proximity_score(val: object, default: float = 0.22) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    return round(max(0.08, min(0.55, num)), 2)
+
+
+@router.get("/advance_gesture")
+def get_advance_gesture():
+    raw_enabled = os.environ.get("ADVANCE_GESTURE")
+    if raw_enabled is None:
+        raw_enabled = settings.CONFIG.get("ADVANCE_GESTURE", False)
+    enabled = raw_enabled if isinstance(raw_enabled, bool) else str(raw_enabled).strip().lower() in ("1", "true", "yes", "on")
+
+    raw_dist = os.environ.get("ADVANCE_GESTURE_DISTANCE")
+    if raw_dist is None:
+        raw_dist = settings.CONFIG.get("ADVANCE_GESTURE_DISTANCE", 0.22)
+    score = _clamp_proximity_score(raw_dist, 0.22)
+    return {
+        "enabled": enabled,
+        "min_proximity_score": score,
+        "estimated_max_cm": round(16.0 / score),
+    }
+
+
+@router.put("/advance_gesture")
+def set_advance_gesture(body: AdvanceGestureUpdate):
+    save_config_key("ADVANCE_GESTURE", bool(body.enabled))
+    if body.min_proximity_score is not None:
+        score = _clamp_proximity_score(body.min_proximity_score, 0.22)
+        save_config_key("ADVANCE_GESTURE_DISTANCE", str(score))
+    else:
+        raw_dist = os.environ.get("ADVANCE_GESTURE_DISTANCE") or settings.CONFIG.get("ADVANCE_GESTURE_DISTANCE", 0.22)
+        score = _clamp_proximity_score(raw_dist, 0.22)
+    return {
+        "status": "ok",
+        "enabled": bool(body.enabled),
+        "min_proximity_score": score,
+        "estimated_max_cm": round(16.0 / score),
+    }
+
+
+@router.get("/listen_247")
+def get_listen_247():
+    raw = os.environ.get("LISTEN_24_7")
+    if raw is None:
+        raw = settings.CONFIG.get("LISTEN_24_7", getattr(settings, "LISTEN_24_7", False))
+    enabled = raw if isinstance(raw, bool) else str(raw).strip().lower() in ("1", "true", "yes", "on")
+    return {"enabled": enabled}
+
+
+@router.put("/listen_247")
+def set_listen_247(body: Listen247Update):
+    save_config_key("LISTEN_24_7", bool(body.enabled))
+    return {"status": "ok", "enabled": bool(body.enabled)}
 
 
 @router.get("/ai_mode")
@@ -98,7 +173,8 @@ def get_ai_mode():
     return {
         "mode": mode,
         "available_modes": ["local", "huggingface", "simple"],
-        "simple_mode_coming_soon": True,
+        "simple_mode_coming_soon": False,
+        "simple_mode_active": True,
         "hf_configured": bool(_get_active_hf_token() and not _get_active_hf_token().startswith("YOUR_")),
     }
 
@@ -113,7 +189,8 @@ def set_ai_mode(body: AiModeUpdate):
     return {
         "status": "ok",
         "mode": mode,
-        "simple_mode_coming_soon": True,
+        "simple_mode_coming_soon": False,
+        "simple_mode_active": True,
     }
 
 @router.post("/hf_token/verify", response_model=HfTokenStatusResponse)
@@ -289,20 +366,23 @@ def _is_real_configured(val: str) -> bool:
 
 
 @router.get("/api-vault")
-def get_api_vault():
-    """Return full API keys and Cloud Database endpoint configuration for Receptionist Settings UI."""
+def get_api_vault(request: Request):
+    """Return Cloud/AI configuration for Receptionist Settings UI, keeping non-HF secrets masked."""
+    _require_receptionist(request)
     from app.services.sync_service import _is_supabase_reachable
 
     entries = {}
     for ui_id, cfg_key, label, group, is_secret in _VAULT_KEY_DEFS:
         val = _read_vault_value(cfg_key)
+        can_reveal = (not is_secret) or (ui_id == "hf_token")
         entries[ui_id] = {
             "id": ui_id,
             "env_name": "CLOUD_PROJECT_URL" if cfg_key == "SUPABASE_URL" else ("CLOUD_CLIENT_KEY" if cfg_key == "SUPABASE_KEY" else ("CLOUD_SERVICE_KEY" if cfg_key == "SUPABASE_SERVICE_KEY" else cfg_key)),
             "label": label,
             "group": group,
             "is_secret": is_secret,
-            "value": val,
+            "can_reveal": ui_id == "hf_token",
+            "value": val if can_reveal else "",
             "configured": _is_real_configured(val),
         }
 
@@ -320,18 +400,23 @@ class ApiVaultUpdateRequest(BaseModel):
 
 
 @router.put("/api-vault")
-def update_api_vault(body: ApiVaultUpdateRequest):
+def update_api_vault(body: ApiVaultUpdateRequest, request: Request):
     """Save multiple API / Cloud / AI / Voice keys atomically and refresh runtime services."""
-    id_to_cfg = {ui_id: cfg_key for ui_id, cfg_key, _, _, _ in _VAULT_KEY_DEFS}
+    _require_receptionist(request)
+    id_to_meta = {ui_id: (cfg_key, is_secret) for ui_id, cfg_key, _, _, is_secret in _VAULT_KEY_DEFS}
     cloud_changed = False
     ai_changed = False
     tts_changed = False
 
     for ui_id, raw_val in (body.updates or {}).items():
-        cfg_key = id_to_cfg.get(ui_id)
-        if not cfg_key:
+        meta = id_to_meta.get(ui_id)
+        if not meta:
             continue
+        cfg_key, is_secret = meta
         val_str = str(raw_val if raw_val is not None else "").strip()
+        if is_secret and ui_id != "hf_token" and not val_str:
+            # Never overwrite hidden configured secrets with an empty draft
+            continue
         if cfg_key == "WAHA_ENABLED":
             save_config_key(cfg_key, val_str.lower() in ("true", "1", "yes", "on"))
         else:
@@ -364,7 +449,7 @@ def update_api_vault(body: ApiVaultUpdateRequest):
         except Exception:
             pass
 
-    return {"status": "ok", "vault": get_api_vault()}
+    return {"status": "ok", "vault": get_api_vault(request)}
 
 
 class ApiVaultTestRequest(BaseModel):
@@ -374,8 +459,9 @@ class ApiVaultTestRequest(BaseModel):
 
 
 @router.post("/api-vault/test")
-def test_api_vault_provider(body: ApiVaultTestRequest):
+def test_api_vault_provider(body: ApiVaultTestRequest, request: Request):
     """Test real live connectivity for a Cloud DB / AI / Voice / WhatsApp credential."""
+    _require_receptionist(request)
     prov = (body.provider or "").strip().lower()
     token = (body.value or "").strip()
 

@@ -13,11 +13,13 @@ import {
   DEFAULT_RECEPTIONIST_MENU,
 } from '@/components/receptionist/ReceptionistBurgerMenu';
 import { ReceptionistHistoryAudit } from '@/components/receptionist/ReceptionistHistoryAudit';
+import { ReceptionistTicketDocsModal } from '@/components/receptionist/ReceptionistTicketDocsModal';
+import { BotRegistrationsPanel } from '@/components/receptionist/BotRegistrationsPanel';
 
 export default function ReceptionistPage() {
   const router = useRouter();
   const { formatPrice } = useCurrency();
-  const [activeTab, setActiveTab] = useState<'queue' | 'history' | 'rdbmanager' | 'apikeys' | 'files' | 'scan' | 'timetable' | 'departments' | 'backup'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'botchats' | 'history' | 'rdbmanager' | 'apikeys' | 'files' | 'scan' | 'timetable' | 'departments' | 'backup'>('queue');
   const [burgerOpen, setBurgerOpen] = useState(false);
   const [menuItems, setMenuItems] = useState<ReceptionistMenuItem[]>(DEFAULT_RECEPTIONIST_MENU);
   const [autosaveEnabled, setAutosaveEnabled] = useState(true);
@@ -37,6 +39,9 @@ export default function ReceptionistPage() {
   const [editingTicket, setEditingTicket] = useState<any>(null);
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
+  const [editAge, setEditAge] = useState('');
+  const [editGender, setEditGender] = useState('');
+  const [docsModalTicket, setDocsModalTicket] = useState<any>(null);
 
   // Receptionist Dedicated File Management System State
   const [receptionistFiles, setReceptionistFiles] = useState<any>({
@@ -296,46 +301,95 @@ export default function ReceptionistPage() {
     }
   };
 
-  const persistPatientEdit = async (ticket: any, name: string, phone: string, closeAfter = false) => {
+  const persistPatientEdit = async (
+    ticket: any,
+    name: string,
+    phone: string,
+    ageStr: string,
+    genderStr: string,
+    closeAfter = false
+  ) => {
     if (!ticket) return;
+    const cleanPhone = phone.replace(/\D/g, '').slice(0, 10);
+    if (cleanPhone.length !== 10) {
+      setAutosaveLabel('PHONE MUST BE 10 DIGITS');
+      return;
+    }
+    const parsedAge = ageStr.trim() ? parseInt(ageStr.trim(), 10) : null;
+    if (parsedAge !== null && (Number.isNaN(parsedAge) || parsedAge < 1 || parsedAge > 120)) {
+      setAutosaveLabel('AGE MUST BE 1–120');
+      return;
+    }
+    const cleanGender = genderStr.trim() || undefined;
     setAutosaveLabel('AUTOSAVING...');
     try {
       await api.put(`/receptionist/patients/${ticket.ticket_id}`, {
         patient_name: name,
-        patient_phone: phone,
+        patient_phone: cleanPhone,
+        ...(parsedAge !== null ? { patient_age: parsedAge } : {}),
+        ...(cleanGender ? { patient_gender: cleanGender } : {}),
       });
       const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       setAutosaveLabel(`AUTOSAVED ${ts}`);
+      setSyncStatus((prev: any) => ({
+        ...prev,
+        recent_tickets: (prev.recent_tickets || []).map((t: any) =>
+          t.ticket_id === ticket.ticket_id
+            ? {
+                ...t,
+                patient_name: name,
+                patient_phone: cleanPhone,
+                patient_age: parsedAge ?? t.patient_age,
+                patient_gender: cleanGender ?? t.patient_gender,
+              }
+            : t
+        ),
+      }));
       if (closeAfter) setEditingTicket(null);
       loadSyncStatus();
     } catch {
       try {
-        localStorage.setItem(`rec_draft_${ticket.ticket_id}`, JSON.stringify({ patient_name: name, patient_phone: phone }));
+        localStorage.setItem(
+          `rec_draft_${ticket.ticket_id}`,
+          JSON.stringify({ patient_name: name, patient_phone: cleanPhone, patient_age: parsedAge, patient_gender: cleanGender })
+        );
       } catch {}
       setAutosaveLabel('SAVED LOCALLY (FALLBACK)');
     }
   };
 
   const handleSaveEdit = async () => {
-    await persistPatientEdit(editingTicket, editName, editPhone, true);
+    await persistPatientEdit(editingTicket, editName, editPhone, editAge, editGender, true);
   };
 
-  const handleInlinePatientChange = (field: 'name' | 'phone', val: string) => {
-    const nextName = field === 'name' ? val : editName;
-    const nextPhone = field === 'phone' ? val : editPhone;
-    if (field === 'name') setEditName(val);
-    else setEditPhone(val);
+  const handleInlinePatientChange = (field: 'name' | 'phone' | 'age' | 'gender', val: string) => {
+    const cleanVal =
+      field === 'phone'
+        ? val.replace(/\D/g, '').slice(0, 10)
+        : field === 'age'
+        ? val.replace(/\D/g, '').slice(0, 3)
+        : val;
+    const nextName = field === 'name' ? cleanVal : editName;
+    const nextPhone = field === 'phone' ? cleanVal : editPhone;
+    const nextAge = field === 'age' ? cleanVal : editAge;
+    const nextGender = field === 'gender' ? cleanVal : editGender;
+    if (field === 'name') setEditName(cleanVal);
+    else if (field === 'phone') setEditPhone(cleanVal);
+    else if (field === 'age') setEditAge(cleanVal);
+    else setEditGender(cleanVal);
     if (!autosaveEnabled || !editingTicket) return;
     setAutosaveLabel('EDITING...');
     if (editSaveTimerRef.current) clearTimeout(editSaveTimerRef.current);
     editSaveTimerRef.current = setTimeout(() => {
-      persistPatientEdit(editingTicket, nextName, nextPhone, false);
+      persistPatientEdit(editingTicket, nextName, nextPhone, nextAge, nextGender, false);
     }, 650);
   };
 
   const openEdit = (ticket: any) => {
     setEditName(ticket.patient_name || '');
-    setEditPhone(ticket.patient_phone || '');
+    setEditPhone(String(ticket.patient_phone || '').replace(/\D/g, '').slice(-10));
+    setEditAge(ticket.patient_age !== null && ticket.patient_age !== undefined ? String(ticket.patient_age) : '');
+    setEditGender(ticket.patient_gender || '');
     setEditingTicket(ticket);
   };
 
@@ -563,6 +617,7 @@ export default function ReceptionistPage() {
         <div style={{ display: 'flex', gap: 8, marginBottom: 22, flexWrap: 'wrap' }}>
           {[
             { id: 'queue', label: 'Live Queue & Sync' },
+            { id: 'botchats', label: 'Chat Bots (WA & TG)' },
             { id: 'rdbmanager', label: 'RDB Manager & Analyzer' },
             { id: 'apikeys', label: 'API & Keys' },
             { id: 'files', label: 'File Manager' },
@@ -593,6 +648,11 @@ export default function ReceptionistPage() {
             );
           })}
         </div>
+
+        {/* TAB: CHAT BOTS (WHATSAPP & TELEGRAM) */}
+        {activeTab === 'botchats' && (
+          <BotRegistrationsPanel />
+        )}
 
         {/* TAB: HISTORY & AUDIT LOGGER */}
         {activeTab === 'history' && (
@@ -691,13 +751,18 @@ export default function ReceptionistPage() {
                     <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)', fontSize: 13, textTransform: 'uppercase' }}>
                       <th style={{ padding: '12px 16px' }}>Token #</th>
                       <th style={{ padding: '12px 16px' }}>Patient Info</th>
+                      <th style={{ padding: '12px 16px' }}>Age</th>
+                      <th style={{ padding: '12px 16px' }}>Gender</th>
                       <th style={{ padding: '12px 16px' }}>Department</th>
+                      <th style={{ padding: '12px 16px' }}>Documents</th>
                       <th style={{ padding: '12px 16px' }}>Status / Sync</th>
                       <th style={{ padding: '12px 16px', textAlign: 'right' }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {syncStatus.recent_tickets.map((ticket: any, idx: number) => (
+                    {syncStatus.recent_tickets.map((ticket: any, idx: number) => {
+                      const docList = Array.isArray(ticket.attached_docs) ? ticket.attached_docs : [];
+                      return (
                       <tr key={ticket.ticket_id || idx} style={{ borderBottom: '1px solid var(--border-color)', fontSize: 14 }}>
                         <td style={{ padding: '14px 16px', fontWeight: 800, color: '#D91636' }}>
                           {ticket.token_number}
@@ -706,7 +771,7 @@ export default function ReceptionistPage() {
                           {editingTicket?.ticket_id === ticket.ticket_id ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                               <input type="text" value={editName} onChange={e => handleInlinePatientChange('name', e.target.value)} style={{ padding: 5, background: '#000', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 4 }} />
-                              <input type="text" value={editPhone} onChange={e => handleInlinePatientChange('phone', e.target.value)} style={{ padding: 5, background: '#000', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 4 }} />
+                              <input type="tel" inputMode="numeric" pattern="[0-9]{10}" maxLength={10} placeholder="10-digit phone" value={editPhone} onChange={e => handleInlinePatientChange('phone', e.target.value)} style={{ padding: 5, background: '#000', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 4 }} />
                               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                                 <button onClick={handleSaveEdit} style={{ background: '#34c759', border: 'none', borderRadius: 4, color: '#000', fontWeight: 700, padding: '4px 10px', cursor: 'pointer' }}>Save &amp; Done</button>
                                 <button onClick={() => setEditingTicket(null)} style={{ background: '#333', border: 'none', borderRadius: 4, color: '#fff', padding: '4px 8px', cursor: 'pointer' }}>Close</button>
@@ -722,9 +787,87 @@ export default function ReceptionistPage() {
                             </div>
                           )}
                         </td>
+                        <td style={{ padding: '14px 16px', fontSize: 13 }}>
+                          {editingTicket?.ticket_id === ticket.ticket_id ? (
+                            <input
+                              type="number"
+                              min={1}
+                              max={120}
+                              placeholder="Age"
+                              value={editAge}
+                              onChange={e => handleInlinePatientChange('age', e.target.value)}
+                              style={{ width: 64, padding: 5, background: '#000', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 4 }}
+                            />
+                          ) : (
+                            <span style={{ fontWeight: 600 }}>
+                              {ticket.patient_age !== null && ticket.patient_age !== undefined ? `${ticket.patient_age} yrs` : '—'}
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ padding: '14px 16px', fontSize: 13 }}>
+                          {editingTicket?.ticket_id === ticket.ticket_id ? (
+                            <select
+                              value={editGender}
+                              onChange={e => handleInlinePatientChange('gender', e.target.value)}
+                              style={{ padding: 5, background: '#000', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 4 }}
+                            >
+                              <option value="">Select</option>
+                              <option value="Male">Male</option>
+                              <option value="Female">Female</option>
+                              <option value="Other">Other</option>
+                            </select>
+                          ) : (
+                            <span>{ticket.patient_gender || '—'}</span>
+                          )}
+                        </td>
                         <td style={{ padding: '14px 16px', textTransform: 'uppercase', fontSize: 12 }}>
                           <div>{ticket.department_id ? ticket.department_id.replace('dep_', '') : 'GEN'}</div>
                           <div style={{ color: 'var(--text-secondary)' }}>{ticket.doctor_id || 'Duty'}</div>
+                        </td>
+                        <td style={{ padding: '14px 16px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            {docList.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setDocsModalTicket(ticket)}
+                                style={{
+                                  padding: '4px 9px',
+                                  borderRadius: 6,
+                                  border: '1px solid rgba(100,210,255,0.45)',
+                                  background: 'rgba(100,210,255,0.14)',
+                                  color: '#7dd3fc',
+                                  fontSize: 11.5,
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {docList.length} Doc{docList.length > 1 ? 's' : ''}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title="Show Documents or QR Upload with Phone"
+                              aria-label="Open documents popup"
+                              onClick={() => setDocsModalTicket(ticket)}
+                              style={{
+                                width: 28,
+                                height: 28,
+                                borderRadius: 8,
+                                border: '1px solid rgba(48,209,88,0.55)',
+                                background: 'rgba(48,209,88,0.16)',
+                                color: '#63e6be',
+                                fontSize: 16,
+                                fontWeight: 800,
+                                lineHeight: 1,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              +
+                            </button>
+                          </div>
                         </td>
                         <td style={{ padding: '14px 16px' }}>
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -776,7 +919,8 @@ export default function ReceptionistPage() {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1228,6 +1372,19 @@ export default function ReceptionistPage() {
           </div>
         )}
       </main>
+
+      <ReceptionistTicketDocsModal
+        ticket={docsModalTicket}
+        onClose={() => setDocsModalTicket(null)}
+        onDocsUpdated={(tid, nextDocs, sid) => {
+          setSyncStatus((prev: any) => ({
+            ...prev,
+            recent_tickets: (prev.recent_tickets || []).map((t: any) =>
+              t.ticket_id === tid ? { ...t, attached_docs: nextDocs, session_id: sid } : t
+            ),
+          }));
+        }}
+      />
     </div>
   );
 }

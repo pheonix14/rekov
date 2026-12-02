@@ -1,6 +1,12 @@
 {
   "provider": "auto",
   "default_country_code": "91",
+  "wasenderapi": {
+    "enabled": false,
+    "base_url": "https://www.wasenderapi.com",
+    "api_key": "YOUR_WASENDERAPI_KEY",
+    "webhook_secret": ""
+  },
   "waha": {
     "enabled": true,
     "base_url": "http://localhost:3001",

@@ -1,21 +1,40 @@
 'use client';
 
 import React from 'react';
-import { useGesture } from '@/contexts/GestureContext';
+import { estimateDistanceCm, useGesture } from '@/contexts/GestureContext';
+import { AdvanceGesturePreviewModal } from './AdvanceGesturePreviewModal';
 
 export function GestureCursor() {
-  const { enabled, pointerPos, isPinching, status } = useGesture();
+  const { enabled, setEnabled, pointerPos, isPinching, status, advanceGesture, proximityThreshold, telemetry } = useGesture();
 
-  if (!enabled || status === 'off') return null;
+  const targetCm = estimateDistanceCm(proximityThreshold) ?? 73;
 
-  // Only show modal guidance if tracking explicitly requests face alignment
-  const showBanner = status === 'no_face' || status === 'face_detected';
+  // Only show modal guidance if tracking explicitly requests face alignment or proximity
+  const showBanner =
+    enabled &&
+    status !== 'off' &&
+    (status === 'no_face' || status === 'face_too_far' || (status === 'face_detected' && !advanceGesture));
   const bannerMap: Record<string, { text: string; color: string }> = {
-    no_face:       { text: '[!] Face not detected -- Show your face to the camera to enable hand tracking / कैमरे के सामने आएं', color: '#D91636' },
-    face_detected: { text: '[*] Face detected -- Now show your hand / अब हाथ दिखाएं', color: '#ff8a9e' },
+    no_face:       { text: '[!] Face not detected -- Show your face to unlock gestures', color: '#D91636' },
+    face_too_far:  { text: `[!] Step closer (~${telemetry.estimatedCm ?? '?'} cm detected, need <= ~${targetCm} cm)`, color: '#f59e0b' },
+    face_detected: { text: '[*] Face detected -- Now show your hand', color: '#ff8a9e' },
   };
 
   const bannerInfo = bannerMap[status];
+  const isTrackingActive = enabled && status !== 'off';
+  const toggleLabel = !enabled || status === 'off'
+    ? 'TRACKING OFF'
+    : status === 'tracking'
+    ? advanceGesture ? 'ADV TRACKING' : 'TRACKING'
+    : status === 'face_too_far'
+    ? 'STEP CLOSER'
+    : status === 'face_detected'
+    ? 'SHOW HAND'
+    : status === 'no_face'
+    ? 'NO FACE'
+    : status === 'loading'
+    ? 'TRACKING...'
+    : 'TRACKING';
 
   return (
     <>
@@ -23,6 +42,59 @@ export function GestureCursor() {
         @keyframes gesture_pulse { 0%,100%{opacity:1} 50%{opacity:0.45} }
         @keyframes cursor_ring { 0%{box-shadow:0 0 0 0 rgba(255,45,85,0.6)} 70%{box-shadow:0 0 0 12px rgba(255,45,85,0)} 100%{box-shadow:0 0 0 0 rgba(255,45,85,0)} }
       `}} />
+
+      {/* Bottom-left persistent toggle pill: tap to turn tracking OFF / tap again to turn back ON */}
+      <button
+        type="button"
+        onClick={() => setEnabled(!enabled)}
+        aria-pressed={enabled}
+        aria-label={enabled ? 'Turn hand tracking off' : 'Turn hand tracking on'}
+        title={enabled ? 'Tap to turn tracking OFF' : 'Tap to turn tracking ON'}
+        style={{
+          position: 'fixed',
+          bottom: 16,
+          left: 16,
+          zIndex: 99990,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '7px 14px',
+          borderRadius: 999,
+          background: isTrackingActive ? 'rgba(12, 13, 18, 0.88)' : 'rgba(12, 13, 18, 0.72)',
+          border: `1px solid ${isTrackingActive ? 'rgba(217, 22, 54, 0.55)' : 'rgba(255, 255, 255, 0.18)'}`,
+          boxShadow: isTrackingActive ? '0 4px 18px rgba(217, 22, 54, 0.28)' : '0 2px 10px rgba(0, 0, 0, 0.45)',
+          backdropFilter: 'blur(12px)',
+          WebkitBackdropFilter: 'blur(12px)',
+          cursor: 'pointer',
+          transition: 'all 0.18s ease',
+        }}
+      >
+        <span
+          style={{
+            width: 8,
+            height: 8,
+            borderRadius: '50%',
+            background: !enabled || status === 'off'
+              ? 'rgba(255, 255, 255, 0.35)'
+              : status === 'tracking'
+              ? '#D91636'
+              : '#ff8a9e',
+            boxShadow: isTrackingActive && status === 'tracking' ? '0 0 8px #D91636' : 'none',
+            animation: status === 'loading' ? 'gesture_pulse 1.2s infinite' : 'none',
+          }}
+        />
+        <span
+          style={{
+            fontFamily: "'Space Grotesk', sans-serif",
+            fontSize: 12,
+            fontWeight: 700,
+            letterSpacing: '.06em',
+            color: isTrackingActive ? '#ffffff' : 'rgba(255, 255, 255, 0.55)',
+          }}
+        >
+          {toggleLabel}
+        </span>
+      </button>
 
       {/* Status Banner */}
       {showBanner && bannerInfo && (
@@ -57,10 +129,8 @@ export function GestureCursor() {
         </div>
       )}
 
-      {/* Gesture Mode Indicator now lives in MediVERSENav */}
-
       {/* Cursor Dot */}
-      {pointerPos && status === 'tracking' && (
+      {isTrackingActive && pointerPos && status === 'tracking' && (
         <>
           {/* Outer ring */}
           <div style={{
@@ -89,6 +159,8 @@ export function GestureCursor() {
           }} />
         </>
       )}
+      {/* Live Advance Gesture Distance & Calibration Preview */}
+      <AdvanceGesturePreviewModal />
     </>
   );
 }

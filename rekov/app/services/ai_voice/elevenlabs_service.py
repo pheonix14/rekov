@@ -24,6 +24,7 @@ _elevenlabs_cooldown_until = 0.0
 _tts_cache: "OrderedDict[tuple[str, str, str], bytes]" = OrderedDict()
 _tts_cache_lock = threading.Lock()
 _MAX_TTS_CACHE = 128
+_http_session = requests.Session()
 
 
 def get_elevenlabs_api_key() -> str:
@@ -134,22 +135,26 @@ def _request_elevenlabs_tts(api_key: str, target_voice: str, clean_text: str) ->
             "similarity_boost": 0.78,
         },
     }
-    return requests.post(url, json=data, headers=headers, timeout=6)
+    return _http_session.post(url, json=data, headers=headers, timeout=15)
 
 
-def generate_tts_audio(text: str, voice_id: str | None = None) -> bytes | None:
+def synthesize_tts_with_meta(text: str, voice_id: str | None = None) -> tuple[bytes | None, str, bool]:
     """
-    Dual-layer TTS:
-    1. Uses ElevenLabs Flash v2.5 (low-latency multilingual EN-IN / HI) with in-memory prompt caching.
-    2. Falls back to Edge-TTS Neural Voices if ElevenLabs is unconfigured or cooling down.
+    Generate TTS audio and return `(audio_bytes, provider_used, elevenlabs_configured)`.
+    When an ElevenLabs API key is configured, strictly uses ElevenLabs only (never mixes Edge-TTS).
     """
     global _elevenlabs_cooldown_until
+    api_key = get_elevenlabs_api_key()
+    elevenlabs_configured = bool(api_key)
+
     clean = _clean_tts_text(text)
     if not clean:
-        return None
+        return None, "none", elevenlabs_configured
 
-    api_key = get_elevenlabs_api_key()
-    if api_key and time.monotonic() >= _elevenlabs_cooldown_until:
+    if elevenlabs_configured:
+        if time.monotonic() < _elevenlabs_cooldown_until:
+            return None, "elevenlabs_cooldown", True
+
         default_voice = get_elevenlabs_voice_id()
         target_voice = (voice_id or "").strip() or default_voice
         cache_key = (target_voice, "eleven_flash_v2_5", clean)
@@ -158,11 +163,10 @@ def generate_tts_audio(text: str, voice_id: str | None = None) -> bytes | None:
             cached = _tts_cache.get(cache_key)
             if cached:
                 _tts_cache.move_to_end(cache_key)
-                return cached
+                return cached, "elevenlabs", True
 
         try:
             response = _request_elevenlabs_tts(api_key, target_voice, clean)
-            # If caller requested a paid-library voice on a free key, retry seamlessly with built-in default voice
             if response.status_code == 402 and target_voice != default_voice:
                 response = _request_elevenlabs_tts(api_key, default_voice, clean)
                 cache_key = (default_voice, "eleven_flash_v2_5", clean)
@@ -173,16 +177,25 @@ def generate_tts_audio(text: str, voice_id: str | None = None) -> bytes | None:
                         _tts_cache[cache_key] = response.content
                         if len(_tts_cache) > _MAX_TTS_CACHE:
                             _tts_cache.popitem(last=False)
-                return response.content
+                return response.content, "elevenlabs", True
 
-            print(f"[TTS] ElevenLabs Error (cooling down): {response.status_code} - {response.text[:250]}")
-            if response.status_code in (401, 402, 403):
+            print(f"[TTS] ElevenLabs Error: {response.status_code} - {response.text[:250]}")
+            if response.status_code in (401, 403):
                 _elevenlabs_cooldown_until = time.monotonic() + 300.0
-            else:
-                _elevenlabs_cooldown_until = time.monotonic() + 45.0
+            elif response.status_code == 429:
+                _elevenlabs_cooldown_until = time.monotonic() + 30.0
         except Exception as e:
-            print(f"[TTS] ElevenLabs Connection Error (cooling down 60s): {e}")
-            _elevenlabs_cooldown_until = time.monotonic() + 60.0
+            print(f"[TTS] ElevenLabs Connection Error: {e}")
 
-    # Fallback to Microsoft Edge Neural TTS
-    return generate_edge_tts_audio(clean, voice=voice_id)
+        # Strictly ElevenLabs only when key is provided — never inject a secondary Edge-TTS voice
+        return None, "elevenlabs_error", True
+
+    # Only use Edge-TTS when no ElevenLabs API key is provided
+    edge_audio = generate_edge_tts_audio(clean, voice=voice_id)
+    return edge_audio, ("edge_tts" if edge_audio else "none"), False
+
+
+def generate_tts_audio(text: str, voice_id: str | None = None) -> bytes | None:
+    """Return synthesized TTS audio bytes, strictly honoring ElevenLabs-only when key is configured."""
+    audio_bytes, _, _ = synthesize_tts_with_meta(text, voice_id=voice_id)
+    return audio_bytes

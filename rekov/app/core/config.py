@@ -27,7 +27,7 @@ def _is_placeholder(val: Optional[str]) -> bool:
     if not v:
         return True
     upper = v.upper()
-    return any(tok in upper for tok in ("YOUR_PROJECT", "YOUR_SUPABASE", "YOUR_ELEVENLABS", "YOUR_API_KEY", "PLACEHOLDER"))
+    return any(tok in upper for tok in ("YOUR_PROJECT", "YOUR_SUPABASE", "YOUR_ELEVENLABS", "YOUR_TELEGRAM", "YOUR_BOT_TOKEN", "YOUR_API_KEY", "PLACEHOLDER"))
 
 
 def _load_config():
@@ -144,6 +144,59 @@ def _load_config():
         else str(waha_enabled_raw).strip().lower() in ("1", "true", "yes", "on")
     )
 
+    # Extract Telegram Bot configuration
+    tg_cfg = data.get("telegram", {}) if isinstance(data.get("telegram"), dict) else {}
+    telegram_bot_token = next(
+        (
+            cand.strip()
+            for cand in (
+                os.environ.get("TELEGRAM_BOT_TOKEN"),
+                tg_cfg.get("bot_token"),
+                data.get("TELEGRAM_BOT_TOKEN"),
+            )
+            if not _is_placeholder(cand)
+        ),
+        "",
+    )
+    telegram_mode = str(
+        os.environ.get("TELEGRAM_MODE")
+        or tg_cfg.get("mode")
+        or data.get("TELEGRAM_MODE")
+        or "auto"
+    ).strip().lower()
+    if telegram_mode not in ("auto", "polling", "webhook"):
+        telegram_mode = "auto"
+    telegram_public_url = str(
+        os.environ.get("TELEGRAM_PUBLIC_URL")
+        or tg_cfg.get("public_url")
+        or data.get("TELEGRAM_PUBLIC_URL")
+        or ""
+    ).strip().rstrip("/")
+    telegram_webhook_secret = str(
+        os.environ.get("TELEGRAM_WEBHOOK_SECRET")
+        or tg_cfg.get("webhook_secret")
+        or data.get("TELEGRAM_WEBHOOK_SECRET")
+        or ""
+    ).strip()
+    telegram_enabled_raw = (
+        os.environ.get("TELEGRAM_ENABLED")
+        if os.environ.get("TELEGRAM_ENABLED") is not None
+        else tg_cfg.get("enabled", data.get("TELEGRAM_ENABLED", True))
+    )
+    telegram_enabled = (
+        telegram_enabled_raw
+        if isinstance(telegram_enabled_raw, bool)
+        else str(telegram_enabled_raw).strip().lower() in ("1", "true", "yes", "on")
+    )
+    if telegram_bot_token:
+        os.environ["TELEGRAM_BOT_TOKEN"] = telegram_bot_token
+    os.environ.setdefault("TELEGRAM_MODE", telegram_mode)
+    if telegram_public_url:
+        os.environ.setdefault("TELEGRAM_PUBLIC_URL", telegram_public_url)
+    if telegram_webhook_secret:
+        os.environ.setdefault("TELEGRAM_WEBHOOK_SECRET", telegram_webhook_secret)
+    os.environ.setdefault("TELEGRAM_ENABLED", "true" if telegram_enabled else "false")
+
     # Export to environment variables for full backward compatibility
     os.environ["SUPABASE_URL"] = sb_url
     os.environ["SUPABASE_KEY"] = sb_key
@@ -171,6 +224,18 @@ def _load_config():
         os.environ.setdefault("WAHA_API_KEY", str(waha_api_key))
     os.environ.setdefault("WAHA_SESSION", str(waha_session))
     os.environ.setdefault("WAHA_DEFAULT_COUNTRY_CODE", str(waha_country_code))
+
+    listen_247_raw = (
+        os.environ.get("LISTEN_24_7")
+        if os.environ.get("LISTEN_24_7") is not None
+        else data.get("LISTEN_24_7", data.get("listen_247", False))
+    )
+    listen_247 = (
+        listen_247_raw
+        if isinstance(listen_247_raw, bool)
+        else str(listen_247_raw).strip().lower() in ("1", "true", "yes", "on")
+    )
+    os.environ["LISTEN_24_7"] = "true" if listen_247 else "false"
 
     return (
         sb_url,
@@ -310,6 +375,50 @@ def save_config_key(key: str, value: Any) -> bool:
         w = settings.CONFIG.get("waha") if isinstance(settings.CONFIG.get("waha"), dict) else {}
         w["enabled"] = settings.WAHA_ENABLED
         settings.CONFIG["waha"] = w
+    elif key == "TELEGRAM_BOT_TOKEN":
+        settings.TELEGRAM_BOT_TOKEN = str(value or "").strip()
+        if settings.TELEGRAM_BOT_TOKEN:
+            os.environ["TELEGRAM_BOT_TOKEN"] = settings.TELEGRAM_BOT_TOKEN
+        else:
+            os.environ.pop("TELEGRAM_BOT_TOKEN", None)
+        tg = settings.CONFIG.get("telegram") if isinstance(settings.CONFIG.get("telegram"), dict) else {}
+        tg["bot_token"] = settings.TELEGRAM_BOT_TOKEN
+        settings.CONFIG["telegram"] = tg
+    elif key == "TELEGRAM_MODE":
+        norm_mode = str(value or "auto").strip().lower()
+        settings.TELEGRAM_MODE = norm_mode if norm_mode in ("auto", "polling", "webhook") else "auto"
+        os.environ["TELEGRAM_MODE"] = settings.TELEGRAM_MODE
+        tg = settings.CONFIG.get("telegram") if isinstance(settings.CONFIG.get("telegram"), dict) else {}
+        tg["mode"] = settings.TELEGRAM_MODE
+        settings.CONFIG["telegram"] = tg
+    elif key == "TELEGRAM_PUBLIC_URL":
+        settings.TELEGRAM_PUBLIC_URL = str(value or "").strip().rstrip("/")
+        if settings.TELEGRAM_PUBLIC_URL:
+            os.environ["TELEGRAM_PUBLIC_URL"] = settings.TELEGRAM_PUBLIC_URL
+        else:
+            os.environ.pop("TELEGRAM_PUBLIC_URL", None)
+        tg = settings.CONFIG.get("telegram") if isinstance(settings.CONFIG.get("telegram"), dict) else {}
+        tg["public_url"] = settings.TELEGRAM_PUBLIC_URL
+        settings.CONFIG["telegram"] = tg
+    elif key == "TELEGRAM_WEBHOOK_SECRET":
+        settings.TELEGRAM_WEBHOOK_SECRET = str(value or "").strip()
+        if settings.TELEGRAM_WEBHOOK_SECRET:
+            os.environ["TELEGRAM_WEBHOOK_SECRET"] = settings.TELEGRAM_WEBHOOK_SECRET
+        else:
+            os.environ.pop("TELEGRAM_WEBHOOK_SECRET", None)
+        tg = settings.CONFIG.get("telegram") if isinstance(settings.CONFIG.get("telegram"), dict) else {}
+        tg["webhook_secret"] = settings.TELEGRAM_WEBHOOK_SECRET
+        settings.CONFIG["telegram"] = tg
+    elif key == "TELEGRAM_ENABLED":
+        settings.TELEGRAM_ENABLED = bool(value) if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
+        os.environ["TELEGRAM_ENABLED"] = "true" if settings.TELEGRAM_ENABLED else "false"
+        tg = settings.CONFIG.get("telegram") if isinstance(settings.CONFIG.get("telegram"), dict) else {}
+        tg["enabled"] = settings.TELEGRAM_ENABLED
+        settings.CONFIG["telegram"] = tg
+    elif key == "LISTEN_24_7":
+        settings.LISTEN_24_7 = bool(value) if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
+        os.environ["LISTEN_24_7"] = "true" if settings.LISTEN_24_7 else "false"
+        settings.CONFIG["LISTEN_24_7"] = settings.LISTEN_24_7
 
     return written
 
@@ -335,6 +444,12 @@ class Settings:
     WAHA_SESSION: str = WAHA_SESSION
     WAHA_DEFAULT_COUNTRY_CODE: str = WAHA_DEFAULT_COUNTRY_CODE
     WAHA_ENABLED: bool = WAHA_ENABLED
+    TELEGRAM_BOT_TOKEN: str = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    TELEGRAM_MODE: str = os.environ.get("TELEGRAM_MODE", "auto")
+    TELEGRAM_PUBLIC_URL: str = os.environ.get("TELEGRAM_PUBLIC_URL", "")
+    TELEGRAM_WEBHOOK_SECRET: str = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
+    TELEGRAM_ENABLED: bool = os.environ.get("TELEGRAM_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+    LISTEN_24_7: bool = os.environ.get("LISTEN_24_7", "false").lower() in ("1", "true", "yes", "on")
     CONFIG: dict = CONFIG_DATA
     CONFIG_PATH: Optional[str] = CONFIG_PATH
 

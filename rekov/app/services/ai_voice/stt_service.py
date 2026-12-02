@@ -8,6 +8,7 @@ Grammar-Boosted Wake/Cancel Detection, and Self-Learning Correction Memory.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import datetime
 import difflib
 import io
@@ -15,6 +16,7 @@ import json
 import logging
 import re
 import subprocess
+import sys
 import threading
 import time
 import wave
@@ -48,7 +50,56 @@ _vosk_model = None
 _vosk_lock = threading.Lock()
 _vosk_call_lock = threading.RLock()
 _vosk_checked = False
+_vosk_patched = False
+_vosk_shutting_down = False
 _learn_lock = threading.Lock()
+
+
+def _mark_vosk_shutdown() -> None:
+    global _vosk_shutting_down
+    _vosk_shutting_down = True
+
+
+atexit.register(_mark_vosk_shutdown)
+
+
+def _patch_vosk_destructors() -> None:
+    """Serialize Vosk C++ recognizer destruction & skip teardown frees during DLL unload on Windows."""
+    global _vosk_patched
+    if _vosk_patched:
+        return
+    try:
+        import vosk
+        from vosk.vosk_cffi import ffi as _v_ffi
+
+        _orig_rec_free = vosk._c.vosk_recognizer_free
+
+        def _safe_rec_free(rec_obj) -> None:
+            if _vosk_shutting_down or sys.is_finalizing():
+                return
+            with _vosk_call_lock:
+                if _vosk_shutting_down or sys.is_finalizing():
+                    return
+                h = getattr(rec_obj, "_handle", None)
+                if h is not None and h != _v_ffi.NULL:
+                    rec_obj._handle = _v_ffi.NULL
+                    try:
+                        _orig_rec_free(h)
+                    except Exception:
+                        pass
+
+        def _safe_model_del(mod_obj) -> None:
+            # Keep singleton Model handle alive until OS teardown to avoid libvosk.dll_unloaded access violations
+            if _vosk_shutting_down or sys.is_finalizing():
+                return
+            mod_obj._handle = _v_ffi.NULL
+
+        vosk.KaldiRecognizer.__del__ = _safe_rec_free
+        vosk.KaldiRecognizer.close = _safe_rec_free
+        vosk.Model.__del__ = _safe_model_del
+        _vosk_patched = True
+    except Exception:
+        pass
 
 _SEED_CORRECTIONS: Dict[str, str] = {
     # Common US-model mishearings of Indian English & Hindi commands
@@ -191,7 +242,9 @@ _CLINICAL_OR_INTENT_HINTS = {
     "stomach", "liver", "gas", "acidity", "asthma", "lungs", "breathing", "kidney",
     "urine", "child", "baby", "kid", "emergency", "accident", "bleeding", "medicine",
     "pharmacy", "department", "departments", "schedule", "available", "help",
-    "chahiye", "dard", "bukhar", "dil", "seena", "madad", "pet", "sir", "gala",
+    "chahiye", "dard", "bukhar", "dil", "seena", "madad", "pet", "spet", "sir", "sar",
+    "gala", "kharab", "hogya", "ulti", "chakkar", "kamar", "aankh", "kaan", "naak",
+    "khujli", "moch", "haddi", "saans", "peshab", "dawa", "dast", "nind",
 }
 
 
@@ -275,6 +328,8 @@ def apply_learned_correction(text: str) -> Tuple[str, bool]:
 def get_vosk_model():
     """Thread-safe singleton loader for local Vosk acoustic model."""
     global _vosk_model, _vosk_checked
+    if _vosk_shutting_down or sys.is_finalizing():
+        return None
     if _vosk_checked:
         return _vosk_model
 
@@ -284,10 +339,12 @@ def get_vosk_model():
         _vosk_checked = True
         try:
             import vosk
+            _patch_vosk_destructors()
             vosk.SetLogLevel(-1)
             for cand in _MODEL_CANDIDATES:
                 if cand.is_dir() and (cand / "am").exists():
-                    _vosk_model = vosk.Model(str(cand))
+                    with _vosk_call_lock:
+                        _vosk_model = vosk.Model(str(cand))
                     logger.info("[STT] Loaded local Vosk model from %s", cand)
                     return _vosk_model
             logger.warning("[STT] Vosk model directory not found; using Google STT only.")
@@ -301,6 +358,7 @@ def is_vosk_ready() -> bool:
 
 
 _eleven_stt_cooldown_until = 0.0
+_stt_http_session = requests.Session()
 
 
 def _get_elevenlabs_key() -> str:
@@ -333,8 +391,22 @@ def _clean_scribe_text(raw: str) -> str:
     return txt
 
 
-def _elevenlabs_scribe_sync(pcm_bytes: bytes, lang: str = "auto") -> str:
-    """Transcribe 16kHz mono PCM via ElevenLabs Scribe v2 (excels on Indian accents, names, Hindi)."""
+_SCRIBE_LANG_MAP = {
+    "en": "eng",
+    "hi": "hin",
+    "ta": "tam",
+    "te": "tel",
+    "bn": "ben",
+    "kn": "kan",
+    "mr": "mar",
+    "gu": "guj",
+    "ml": "mal",
+    "pa": "pan",
+}
+
+
+def _elevenlabs_scribe_sync(pcm_bytes: bytes, lang: str = "en-IN") -> str:
+    """Transcribe 16kHz mono PCM via ElevenLabs Scribe v2 (locks language script when comfort language is set)."""
     global _eleven_stt_cooldown_until
     api_key = _get_elevenlabs_key()
     if not api_key or time.monotonic() < _eleven_stt_cooldown_until:
@@ -343,16 +415,18 @@ def _elevenlabs_scribe_sync(pcm_bytes: bytes, lang: str = "auto") -> str:
     wav_bytes = _pcm_to_wav_bytes(pcm_bytes)
     data = {"model_id": "scribe_v2", "tag_audio_events": "false"}
     req_l = (lang or "").strip().lower()
-    if req_l.startswith("hi"):
-        data["language_code"] = "hin"
+    if req_l and req_l != "auto":
+        short = req_l.split("-")[0].split("_")[0]
+        if short in _SCRIBE_LANG_MAP:
+            data["language_code"] = _SCRIBE_LANG_MAP[short]
 
     try:
-        resp = requests.post(
+        resp = _stt_http_session.post(
             "https://api.elevenlabs.io/v1/speech-to-text",
             headers={"xi-api-key": api_key},
             files={"file": ("speech.wav", wav_bytes, "audio/wav")},
             data=data,
-            timeout=6.0,
+            timeout=7.5,
         )
         if resp.status_code == 200:
             payload = resp.json() if resp.content else {}
@@ -407,58 +481,70 @@ async def transcribe_pcm_hybrid(
         if model is not None:
             try:
                 import vosk
+                _patch_vosk_destructors()
+                rec = None
                 with _vosk_call_lock:
-                    rec = vosk.KaldiRecognizer(model, 16000)
-                    rec.AcceptWaveform(pcm_bytes)
-                    resolved_vosk = (json.loads(rec.FinalResult()).get("text") or "").strip()
+                    if not _vosk_shutting_down and not sys.is_finalizing():
+                        rec = vosk.KaldiRecognizer(model, 16000)
+                        rec.AcceptWaveform(pcm_bytes)
+                        resolved_vosk = (json.loads(rec.FinalResult()).get("text") or "").strip()
+                        if hasattr(rec, "close"):
+                            rec.close()
             except Exception:
                 resolved_vosk = ""
 
-    req_lang = (lang or "auto").strip()
+    req_lang = (lang or "en-IN").strip()
     if req_lang.lower() in ("en-us", "en", ""):
-        req_lang = "auto"
+        req_lang = "en-IN"
 
     samples = np.frombuffer(pcm_bytes[: (len(pcm_bytes) // 2) * 2], dtype=np.int16)
     pcm_rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2))) if samples.size else 0.0
     has_audible_speech = pcm_rms >= 32.0 or len(resolved_vosk) > 0
 
     if use_google and len(pcm_bytes) >= 5200 and has_audible_speech:
+        if req_lang == "auto":
+            google_specs = [("google-en-IN", "en-IN"), ("google-hi-IN", "hi-IN")]
+            el_lang = "auto"
+        elif req_lang.startswith("hi"):
+            google_specs = [("google-hi-IN", "hi-IN"), ("google-en-IN", "en-IN")]
+            el_lang = "hi"
+        else:
+            google_specs = [(f"google-{req_lang}", req_lang)]
+            el_lang = req_lang
+
+        # 1. Primary cloud ASR: ElevenLabs Scribe v2 (never discarded if Google stalls)
+        if is_elevenlabs_stt_ready():
+            try:
+                el_text = await asyncio.wait_for(
+                    asyncio.to_thread(_elevenlabs_scribe_sync, pcm_bytes, el_lang),
+                    timeout=8.0,
+                )
+                if el_text:
+                    corr, was_fixed = apply_learned_correction(el_text)
+                    if was_fixed:
+                        return (corr, "learned+elevenlabs-scribe-v2")
+                    return (el_text, "elevenlabs-scribe-v2")
+            except asyncio.TimeoutError:
+                pass
+            except Exception:
+                pass
+
+        # 2. Fallback cloud ASR: Google STT
         try:
-            use_eleven = is_elevenlabs_stt_ready()
-            if req_lang == "auto":
-                google_specs = [("google-en-IN", "en-IN"), ("google-hi-IN", "hi-IN")]
-                el_lang = "auto"
-            elif req_lang.startswith("hi"):
-                google_specs = [("google-hi-IN", "hi-IN"), ("google-en-IN", "en-IN")]
-                el_lang = "hi"
-            else:
-                google_specs = [(f"google-{req_lang}", req_lang)]
-                el_lang = req_lang
-
             tasks = [asyncio.to_thread(_google_recognize_sync, pcm_bytes, glang) for _, glang in google_specs]
-            if use_eleven:
-                tasks.append(asyncio.to_thread(_elevenlabs_scribe_sync, pcm_bytes, el_lang))
-
-            results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=5.5)
-            el_text = results[-1] if (use_eleven and isinstance(results[-1], str)) else ""
+            results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=4.0)
             google_candidates = [
                 (eng_name, results[idx] if isinstance(results[idx], str) else "")
                 for idx, (eng_name, _) in enumerate(google_specs)
             ]
-            ranked = ([("elevenlabs-scribe-v2", el_text)] if el_text else []) + google_candidates
-            for eng_name, cand_txt in ranked:
+            for eng_name, cand_txt in google_candidates:
                 if cand_txt:
                     corr, was_fixed = apply_learned_correction(cand_txt)
                     if was_fixed:
                         return (corr, f"learned+{eng_name}")
-
-            if el_text and is_meaningful_utterance(el_text):
-                return (el_text, "elevenlabs-scribe-v2")
             for eng_name, cand_txt in google_candidates:
                 if cand_txt:
                     return (cand_txt, eng_name)
-            if el_text:
-                return (el_text, "elevenlabs-scribe-v2")
         except asyncio.TimeoutError:
             pass
         except Exception:
@@ -513,8 +599,8 @@ class SpeechStreamSession:
     + self-learning phrase correction.
     """
 
-    def __init__(self, lang: str = "auto", use_google: bool = True):
-        self.lang = lang or "auto"
+    def __init__(self, lang: str = "en-IN", use_google: bool = True):
+        self.lang = lang or "en-IN"
         self.use_google = use_google
         self.model = get_vosk_model()
         self.rec = None
@@ -534,6 +620,18 @@ class SpeechStreamSession:
         self.last_partial: str = ""
         self.current_vosk_text: str = ""
 
+    def close(self) -> None:
+        """Deterministically free Vosk C++ recognizers under lock."""
+        with _vosk_call_lock:
+            for attr in ("rec", "cmd_rec"):
+                r = getattr(self, attr, None)
+                setattr(self, attr, None)
+                if r is not None and hasattr(r, "close"):
+                    try:
+                        r.close()
+                    except Exception:
+                        pass
+
     def set_lang(self, lang: str):
         if lang and lang.strip():
             self.lang = lang.strip()
@@ -550,7 +648,7 @@ class SpeechStreamSession:
             return 0.0
         return float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
 
-    async def feed_pcm(self, pcm_bytes: bytes) -> dict:
+    async def feed_pcm(self, pcm_bytes: bytes, on_processing=None) -> dict:
         if not pcm_bytes:
             return {}
 
@@ -653,6 +751,11 @@ class SpeechStreamSession:
             self.current_vosk_text = ""
 
             if had_enough_voice:
+                if on_processing is not None:
+                    try:
+                        await on_processing(combined_vosk)
+                    except Exception:
+                        pass
                 final_text, engine = await transcribe_pcm_hybrid(
                     buf,
                     vosk_hint=combined_vosk,

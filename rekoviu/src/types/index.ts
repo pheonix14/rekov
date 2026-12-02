@@ -95,6 +95,17 @@ export interface QueueTicket {
   rss_rank?: number;
   no_show_count?: number;
   promotion_note?: string | null;
+  visit_verified?: boolean;
+  verified_at?: string | null;
+  verified_by?: string | null;
+  verified_doctor_id?: string | null;
+  receipt_version?: number;
+  diagnosis?: string | null;
+  prescription?: string | null;
+  doctor_notes?: string | null;
+  extra_items?: Array<{ label: string; amount: number }>;
+  base_fee?: number | null;
+  upgraded_at?: string | null;
 }
 
 export interface RSSMeta {

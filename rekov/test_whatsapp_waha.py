@@ -31,6 +31,7 @@ from app.core.database import SessionLocal, TicketModel, engine  # noqa: E402
 from app.schemas.kiosk_schemas import PatientRegistration, QueueTicket, TicketCreateRequest  # noqa: E402
 from app.services import queue_service as queue_service_module  # noqa: E402
 from app.services import whatsapp_service  # noqa: E402
+from app.services.ai_voice import voice_service as voice_service_module  # noqa: E402
 from app.services.queue_service import queue_service  # noqa: E402
 
 
@@ -108,107 +109,114 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
 
     @patch("app.services.whatsapp_service.requests.post", side_effect=_mock_waha_ok)
     def test_waha_webhook_conversation_flow(self, mock_post):
-        # Ignore fromMe messages to avoid reply loops
-        ignored = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": True, "body": "hi"}},
-        )
-        self.assertEqual(ignored.status_code, 200)
-        self.assertEqual(ignored.json()["status"], "ignored")
-        mock_post.assert_not_called()
+        tmp_sessions_dir = Path(_TMP_DIR.name) / "ai_sessions"
+        tmp_sessions_dir.mkdir(parents=True, exist_ok=True)
+        with (
+            patch.object(voice_service_module, "AI_SESSIONS_DIR", tmp_sessions_dir),
+            patch.dict(voice_service_module._sessions, {}, clear=True),
+        ):
+            # Ignore fromMe messages to avoid reply loops
+            ignored = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": True, "body": "hi"}},
+            )
+            self.assertEqual(ignored.status_code, 200)
+            self.assertEqual(ignored.json()["status"], "ignored")
+            mock_post.assert_not_called()
 
-        # Incoming 'hi' -> asks name
-        r1 = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "hi"}},
-        )
-        self.assertEqual(r1.status_code, 200)
-        self.assertEqual(r1.json()["status"], "queued")
-        self.assertIn("full name", mock_post.call_args[1]["json"]["text"].lower())
+            # Incoming 'hi' -> triggers assistant greeting
+            r_hi = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "hi"}},
+            )
+            self.assertEqual(r_hi.status_code, 200)
+            self.assertEqual(r_hi.json()["status"], "queued")
 
-        # Ensure clean session state via /start before guided registration flow
-        r_start = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "/start"}},
-        )
-        self.assertEqual(r_start.status_code, 200)
+            # 'guided registration' -> enters guided registration pipeline and asks name
+            r1 = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "guided registration"}},
+            )
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r1.json()["status"], "queued")
+            self.assertIn("name", mock_post.call_args[1]["json"]["text"].lower())
 
-        # Name -> asks confirmation
-        r2 = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "Aarav Sharma"}},
-        )
-        self.assertEqual(r2.status_code, 200)
-        self.assertIn("aarav sharma", mock_post.call_args[1]["json"]["text"].lower())
+            # Name -> asks confirmation
+            r2 = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "Aarav Sharma"}},
+            )
+            self.assertEqual(r2.status_code, 200)
+            self.assertIn("aarav sharma", mock_post.call_args[1]["json"]["text"].lower())
 
-        # Confirm name ('yes') -> asks 10-digit phone number
-        r2_confirm = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
-        )
-        self.assertEqual(r2_confirm.status_code, 200)
-        self.assertIn("phone number", mock_post.call_args[1]["json"]["text"].lower())
+            # Confirm name ('yes') -> asks 10-digit phone number
+            r2_confirm = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
+            )
+            self.assertEqual(r2_confirm.status_code, 200)
+            self.assertIn("phone number", mock_post.call_args[1]["json"]["text"].lower())
 
-        # Phone -> asks symptoms
-        r3 = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "9876543210"}},
-        )
-        self.assertEqual(r3.status_code, 200)
-        self.assertIn("symptoms", mock_post.call_args[1]["json"]["text"].lower())
+            # Phone -> asks symptoms
+            r3 = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "9876543210"}},
+            )
+            self.assertEqual(r3.status_code, 200)
+            self.assertIn("symptoms", mock_post.call_args[1]["json"]["text"].lower())
 
-        # Symptoms -> clinical categorization confirmation
-        r4 = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "fever and cough"}},
-        )
-        self.assertEqual(r4.status_code, 200)
-        self.assertIn("yes", mock_post.call_args[1]["json"]["text"].lower())
+            # Symptoms -> clinical categorization confirmation
+            r4 = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "fever and cough"}},
+            )
+            self.assertEqual(r4.status_code, 200)
+            self.assertIn("yes", mock_post.call_args[1]["json"]["text"].lower())
 
-        # Confirm problem ('yes') -> asks about document upload
-        r5 = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
-        )
-        self.assertEqual(r5.status_code, 200)
-        self.assertIn("upload", mock_post.call_args[1]["json"]["text"].lower())
+            # Confirm problem ('yes') -> asks about document upload
+            r5 = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
+            )
+            self.assertEqual(r5.status_code, 200)
+            self.assertIn("upload", mock_post.call_args[1]["json"]["text"].lower())
 
-        # Skip docs ('no') -> shows doctor roster
-        r6 = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "no"}},
-        )
-        self.assertEqual(r6.status_code, 200)
-        self.assertIn("doctor", mock_post.call_args[1]["json"]["text"].lower())
+            # Skip docs ('no') -> shows doctor roster
+            r6 = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "no"}},
+            )
+            self.assertEqual(r6.status_code, 200)
+            self.assertIn("doctor", mock_post.call_args[1]["json"]["text"].lower())
 
-        # Select first doctor ('1') -> asks doctor confirmation
-        r7 = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "1"}},
-        )
-        self.assertEqual(r7.status_code, 200)
-        self.assertIn("are you sure", mock_post.call_args[1]["json"]["text"].lower())
+            # Select first doctor ('1') -> asks doctor confirmation
+            r7 = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "1"}},
+            )
+            self.assertEqual(r7.status_code, 200)
+            self.assertIn("are you sure", mock_post.call_args[1]["json"]["text"].lower())
 
-        # Confirm doctor ('yes') -> asks final registration confirmation
-        r8 = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
-        )
-        self.assertEqual(r8.status_code, 200)
-        self.assertIn("confirm registration", mock_post.call_args[1]["json"]["text"].lower())
+            # Confirm doctor ('yes') -> asks final registration confirmation
+            r8 = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
+            )
+            self.assertEqual(r8.status_code, 200)
+            self.assertIn("confirm registration", mock_post.call_args[1]["json"]["text"].lower())
 
-        # Confirm registration ('yes') -> books ticket & creates WhatsappSession
-        r9 = self.client.post(
-            "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
-        )
-        self.assertEqual(r9.status_code, 200)
-        self.assertIn("registration confirmed", mock_post.call_args[1]["json"]["text"].lower())
+            # Confirm registration ('yes') -> books ticket & creates WhatsappSession
+            r9 = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
+            )
+            self.assertEqual(r9.status_code, 200)
+            self.assertIn("registration confirmed", mock_post.call_args[1]["json"]["text"].lower())
 
-        latest = self.client.get("/api/v1/kiosk/whatsapp/latest")
-        self.assertEqual(latest.status_code, 200)
-        self.assertEqual(latest.json()["status"], "found")
-        self.assertEqual(latest.json()["phone_number"], "919876543210")
+            latest = self.client.get("/api/v1/kiosk/whatsapp/latest")
+            self.assertEqual(latest.status_code, 200)
+            self.assertEqual(latest.json()["status"], "found")
+            self.assertEqual(latest.json()["phone_number"], "919876543210")
 
     def test_kiosk_whatsapp_webhook_accepts_waha_payload(self):
         resp = self.client.post(
@@ -232,7 +240,7 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
                 f"/api/v1/sessions/{sid}/submit",
                 json={
                     "patient_name": "Priya Nair",
-                    "patient_phone": "+91 98765 43210",
+                    "patient_phone": "9876543210",
                     "department_id": "dep_card",
                     "chief_complaint": "Chest checkup",
                 },
@@ -240,7 +248,7 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             self.assertEqual(sub.status_code, 200)
             mock_async.assert_called_once()
             kwargs = mock_async.call_args[1]
-            self.assertEqual(kwargs["phone"], "+91 98765 43210")
+            self.assertEqual(kwargs["phone"], "9876543210")
             self.assertEqual(kwargs["patient_name"], "Priya Nair")
             self.assertEqual(kwargs["session_id"], sid)
 
@@ -447,6 +455,117 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             self.assertIn("graph.facebook.com/v21.0/1234567890/messages", mock_post.call_args[0][0])
             self.assertEqual(mock_post.call_args[1]["json"]["to"], "917001687569")
         finally:
+            if wp_file.exists():
+                wp_file.unlink()
+
+    @patch("app.services.whatsapp_service.requests.post", side_effect=_mock_waha_ok)
+    @patch("app.services.whatsapp_service.requests.get")
+    def test_wp_json_wasenderapi_dm_and_status(self, mock_get, mock_post):
+        import json as _json
+
+        status_resp = MagicMock()
+        status_resp.ok = True
+        status_resp.status_code = 200
+        status_resp.headers = {"content-type": "application/json"}
+        status_resp.json.return_value = {"status": "connected"}
+        mock_get.return_value = status_resp
+
+        wp_file = Path(os.environ["WP_CONFIG_FILE"])
+        try:
+            wp_file.write_text(
+                _json.dumps({
+                    "provider": "wasenderapi",
+                    "default_country_code": "91",
+                    "wasenderapi": {
+                        "enabled": True,
+                        "base_url": "https://www.wasenderapi.com",
+                        "api_key": "ws-test-token-1234",
+                        "webhook_secret": "ws-hook-secret",
+                    },
+                    "test": {
+                        "phone_number": "7001687569",
+                        "message": "WP JSON WaSenderAPI test",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            st = self.client.get("/api/v1/bot/whatsapp/status")
+            self.assertEqual(st.status_code, 200)
+            st_body = st.json()
+            self.assertEqual(st_body["provider"], "wasenderapi")
+            self.assertTrue(st_body["reachable"])
+            self.assertEqual(st_body["sessions"][0]["status"], "WORKING")
+
+            resp = self.client.post("/api/v1/bot/whatsapp/send-test")
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["provider"], "wasenderapi")
+            self.assertEqual(mock_post.call_args[0][0], "https://www.wasenderapi.com/api/send-message")
+            self.assertEqual(mock_post.call_args[1]["headers"]["Authorization"], "Bearer ws-test-token-1234")
+            self.assertEqual(mock_post.call_args[1]["json"]["to"], "+917001687569")
+
+            # WaSenderAPI webhook payload with matching signature
+            wh_resp = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                headers={"X-Webhook-Signature": "ws-hook-secret"},
+                json={
+                    "event": "messages.upsert",
+                    "data": {
+                        "key": {"remoteJid": "919876543210@s.whatsapp.net", "fromMe": False, "id": "msg1"},
+                        "message": {"conversation": "hi"},
+                    },
+                },
+            )
+            self.assertEqual(wh_resp.status_code, 200)
+            self.assertEqual(wh_resp.json()["provider"], "wasenderapi")
+            self.assertEqual(wh_resp.json()["status"], "queued")
+        finally:
+            if wp_file.exists():
+                wp_file.unlink()
+
+    @patch("app.services.whatsapp_service.requests.post")
+    def test_wasenderapi_file_upload_and_dispatch(self, mock_post):
+        import json as _json
+
+        up_resp = MagicMock()
+        up_resp.ok = True
+        up_resp.status_code = 200
+        up_resp.headers = {"content-type": "application/json"}
+        up_resp.json.return_value = {"success": True, "publicUrl": "https://www.wasenderapi.com/api/temp/test.pdf"}
+
+        send_resp = MagicMock()
+        send_resp.ok = True
+        send_resp.status_code = 200
+        send_resp.headers = {"content-type": "application/json"}
+        send_resp.json.return_value = {"success": True, "data": {"msgId": 99}}
+        mock_post.side_effect = [up_resp, send_resp]
+
+        wp_file = Path(os.environ["WP_CONFIG_FILE"])
+        tmp_pdf = Path(_TMP_DIR.name) / "receipt_ws.pdf"
+        tmp_pdf.write_bytes(b"%PDF-1.4\n%test\n")
+        try:
+            wp_file.write_text(
+                _json.dumps({
+                    "provider": "wasenderapi",
+                    "default_country_code": "91",
+                    "wasenderapi": {
+                        "enabled": True,
+                        "base_url": "https://www.wasenderapi.com",
+                        "api_key": "ws-test-token-1234",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            res = whatsapp_service.send_whatsapp_file("7001687569", str(tmp_pdf), caption="Receipt PDF")
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["provider"], "wasenderapi")
+            self.assertEqual(mock_post.call_count, 2)
+            self.assertEqual(mock_post.call_args_list[0][0][0], "https://www.wasenderapi.com/api/upload")
+            self.assertEqual(mock_post.call_args_list[1][0][0], "https://www.wasenderapi.com/api/send-message")
+            self.assertEqual(mock_post.call_args_list[1][1]["json"]["documentUrl"], "https://www.wasenderapi.com/api/temp/test.pdf")
+        finally:
+            tmp_pdf.unlink(missing_ok=True)
             if wp_file.exists():
                 wp_file.unlink()
 

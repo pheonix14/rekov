@@ -102,7 +102,14 @@ export const CloudApiKeysPanel: React.FC = () => {
     loadVault();
   }, [loadVault]);
 
-  const dirtyKeys = Object.keys(entries).filter((id) => (drafts[id] ?? '') !== (entries[id]?.value ?? ''));
+  const dirtyKeys = Object.keys(entries).filter((id) => {
+    const item = entries[id];
+    if (!item) return false;
+    if (item.is_secret && item.id !== 'hf_token') {
+      return (drafts[id] ?? '').trim().length > 0;
+    }
+    return (drafts[id] ?? '') !== (item.value ?? '');
+  });
 
   const handleSaveUpdates = async (subsetIds?: string[]) => {
     const keysToSave = subsetIds ? subsetIds : dirtyKeys;
@@ -241,8 +248,10 @@ export const CloudApiKeysPanel: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           {items.map((item, idx) => {
             const draftVal = drafts[item.id] ?? '';
-            const isDirty = draftVal !== (item.value ?? '');
-            const isShown = !item.is_secret || Boolean(revealed[item.id]);
+            const isHiddenSecret = item.is_secret && item.id !== 'hf_token';
+            const isDirty = isHiddenSecret ? draftVal.trim().length > 0 : draftVal !== (item.value ?? '');
+            const canRevealSecret = !item.is_secret || item.id === 'hf_token';
+            const isShown = !item.is_secret || (item.id === 'hf_token' && Boolean(revealed[item.id]));
             const testMeta = TEST_PROVIDER_FOR_KEY[item.id];
             const testResult = tests[item.id];
             const badgeColor = item.configured ? '#3ecf8e' : '#71717a';
@@ -304,7 +313,7 @@ export const CloudApiKeysPanel: React.FC = () => {
                       {[
                         { val: 'local', title: 'Local On-Device Qwen (Private Offline)' },
                         { val: 'huggingface', title: 'Cloud Inference Router (Token Required)' },
-                        { val: 'simple', title: 'Lightweight Fallback' },
+                        { val: 'simple', title: 'Simple Mode (On-Demand Qwen, Zero PII)' },
                       ].map((m) => {
                         const active = draftVal === m.val;
                         return (
@@ -373,7 +382,7 @@ export const CloudApiKeysPanel: React.FC = () => {
                         }}
                         onKeyDown={(e) => e.stopPropagation()}
                         onKeyUp={(e) => e.stopPropagation()}
-                        placeholder={`Enter ${item.label}...`}
+                        placeholder={isHiddenSecret && item.configured ? 'Configured & Hidden — type new key to replace' : `Enter ${item.label}...`}
                         style={{
                           flex: 1,
                           minWidth: 0,
@@ -390,7 +399,7 @@ export const CloudApiKeysPanel: React.FC = () => {
                         }}
                       />
 
-                      {item.is_secret && (
+                      {item.is_secret && item.id === 'hf_token' && (
                         <button
                           type="button"
                           onClick={() => setRevealed((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
@@ -409,23 +418,25 @@ export const CloudApiKeysPanel: React.FC = () => {
                         </button>
                       )}
 
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(item.id)}
-                        disabled={!draftVal}
-                        style={{
-                          padding: '8px 12px',
-                          background: copiedId === item.id ? 'rgba(62,207,142,0.18)' : 'rgba(255,255,255,0.03)',
-                          border: 'none',
-                          borderLeft: '1px solid rgba(255,255,255,0.08)',
-                          color: copiedId === item.id ? '#3ecf8e' : '#d1d5db',
-                          fontSize: 11.5,
-                          fontWeight: 700,
-                          cursor: draftVal ? 'pointer' : 'not-allowed',
-                        }}
-                      >
-                        {copiedId === item.id ? 'Copied' : 'Copy'}
-                      </button>
+                      {canRevealSecret && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(item.id)}
+                          disabled={!draftVal}
+                          style={{
+                            padding: '8px 12px',
+                            background: copiedId === item.id ? 'rgba(62,207,142,0.18)' : 'rgba(255,255,255,0.03)',
+                            border: 'none',
+                            borderLeft: '1px solid rgba(255,255,255,0.08)',
+                            color: copiedId === item.id ? '#3ecf8e' : '#d1d5db',
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            cursor: draftVal ? 'pointer' : 'not-allowed',
+                          }}
+                        >
+                          {copiedId === item.id ? 'Copied' : 'Copy'}
+                        </button>
+                      )}
                     </div>
                   )}
 

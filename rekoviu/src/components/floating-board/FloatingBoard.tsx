@@ -204,7 +204,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
         position: 'fixed',
         left: 20,
         top: 14,
-        width: 'min(450px, calc(100vw - 430px))',
+        width: 'min(430px, calc(100vw - 475px))',
         minWidth: 280,
         maxHeight: 'calc(100vh - 28px)',
         zIndex: 99998,

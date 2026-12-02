@@ -24,9 +24,24 @@ class AISummaryResponse(BaseModel):
 @router.get("/summary/{ticket_id}", response_model=AISummaryResponse)
 def get_ai_summary(ticket_id: str):
     """Generate a medical summary using Hugging Face (Qwen model)."""
+    resolved_id = ticket_id
+    try:
+        from DD.receipt_upgrade_service import parse_receipt_qr_payload
+        from app.services.queue_service import queue_service
+        parsed = parse_receipt_qr_payload(ticket_id)
+        for cand in (parsed.get("candidates") or [ticket_id]):
+            matched = queue_service.get_ticket(str(cand))
+            if matched:
+                resolved_id = matched.ticket_id
+                break
+    except Exception:
+        pass
+
     db = SessionLocal()
     try:
-        ticket = db.query(TicketModel).filter(TicketModel.ticket_id == ticket_id).first()
+        ticket = db.query(TicketModel).filter(TicketModel.ticket_id == resolved_id).first()
+        if not ticket:
+            ticket = db.query(TicketModel).filter(TicketModel.token_number == resolved_id).first()
         if not ticket:
             raise HTTPException(status_code=404, detail="Ticket not found")
 
@@ -170,7 +185,8 @@ def parse_identity(request: ParseIdentityRequest):
                         extracted = choices[0]["message"]["content"].strip()
                         if request.field == "phone":
                             import re
-                            extracted = re.sub(r"\D", "", extracted)[-10:]
+                            digits = re.sub(r"\D", "", extracted)
+                            extracted = digits if len(digits) == 10 else ""
                         return ParseIdentityResponse(extracted=extracted)
             except Exception as e:
                 print(f"[AI Parse Identity] Error with {model_name}: {e}")
@@ -190,8 +206,8 @@ def parse_identity(request: ParseIdentityRequest):
             if request.field == "phone":
                 import re
                 digits = re.sub(r"\D", "", extracted)
-                if digits:
-                    return ParseIdentityResponse(extracted=digits[-10:])
+                if len(digits) == 10:
+                    return ParseIdentityResponse(extracted=digits)
             elif extracted and len(extracted.split()) <= 5:
                 return ParseIdentityResponse(extracted=extracted)
     except Exception as local_err:
@@ -201,5 +217,5 @@ def parse_identity(request: ParseIdentityRequest):
     if request.field == "phone":
         import re
         digits = re.sub(r"\D", "", request.text)
-        return ParseIdentityResponse(extracted=digits[-10:] if digits else "")
+        return ParseIdentityResponse(extracted=digits if len(digits) == 10 else "")
     return ParseIdentityResponse(extracted=request.text)

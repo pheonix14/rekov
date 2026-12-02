@@ -39,9 +39,14 @@ def _seed_four_tickets(base_time: datetime) -> list[str]:
     db = SessionLocal()
     try:
         db.query(TicketModel).delete()
-        tokens = ["T-1", "T-2", "T-3", "T-4"]
+        patients = [
+            ("GEN-101", "Raju Verma", "9876543210"),
+            ("GEN-102", "Asha Devi", "9876543211"),
+            ("GEN-103", "Karan Singh", "9876543212"),
+            ("GEN-104", "Meera Nair", "9876543213"),
+        ]
         ids = []
-        for idx, tok in enumerate(tokens):
+        for idx, (tok, name, phone) in enumerate(patients):
             tid = f"tck-seq-{idx + 1}"
             ids.append(tid)
             db.add(
@@ -53,8 +58,8 @@ def _seed_four_tickets(base_time: datetime) -> list[str]:
                     doctor_id="doc_1",
                     doctor_name="Dr. Amit Sharma",
                     room_number="Room 101",
-                    patient_name=f"Patient {idx + 1}",
-                    patient_phone=f"987654321{idx}",
+                    patient_name=name,
+                    patient_phone=phone,
                     status="NOW_CALLING" if idx == 0 else "WAITING",
                     priority_level="STANDARD",
                     triage_score=1,
@@ -92,13 +97,13 @@ class TestRss5CallSwap(unittest.TestCase):
         for expected_attempt in range(2, 6):
             res = model.evaluate_cycle(now_utc=t0 + timedelta(seconds=90 * (expected_attempt - 1)))
             self.assertTrue(res["changed"])
-            self.assertEqual(res["now_calling_token"], "T-1")
+            self.assertEqual(res["now_calling_token"], "GEN-101")
             self.assertEqual(res["events"][0]["call_attempt"], expected_attempt)
 
-        # After Call 5 expires without arrival -> swap T-1 and T-2: 2 1 3 4
+        # After Call 5 expires without arrival -> swap GEN-101 and GEN-102: 2 1 3 4
         swap_res = model.evaluate_cycle(now_utc=t0 + timedelta(seconds=90 * 5))
-        self.assertEqual(swap_res["now_calling_token"], "T-2")
-        self.assertEqual(swap_res["stepped_back_token"], "T-1")
+        self.assertEqual(swap_res["now_calling_token"], "GEN-102")
+        self.assertEqual(swap_res["stepped_back_token"], "GEN-101")
         self.assertIsNone(swap_res["skipped_token"])
 
         # Subsequent ticks must preserve 2 1 3 4 order
@@ -113,7 +118,7 @@ class TestRss5CallSwap(unittest.TestCase):
                 .all()
             )
             order = [now_calling.token_number] + [w.token_number for w in waiting]
-            self.assertEqual(order, ["T-2", "T-1", "T-3", "T-4"])
+            self.assertEqual(order, ["GEN-102", "GEN-101", "GEN-103", "GEN-104"])
             self.assertEqual(waiting[0].no_show_count, 1)
             self.assertEqual(waiting[0].rss_rank, 2)
         finally:
@@ -121,38 +126,48 @@ class TestRss5CallSwap(unittest.TestCase):
 
         self.assertGreaterEqual(mock_call_dm.call_count, 1)
         mock_step_dm.assert_called_once()
-        self.assertEqual(mock_step_dm.call_args[0][0].token_number, "T-1")
-        self.assertEqual(mock_step_dm.call_args[0][1], "T-2")
+        self.assertEqual(mock_step_dm.call_args[0][0].token_number, "GEN-101")
+        self.assertEqual(mock_step_dm.call_args[0][1], "GEN-102")
 
     @patch("app.services.whatsapp_service.send_stepped_back_dm_async")
     @patch("app.services.whatsapp_service.send_now_calling_dm_async")
-    def test_api_demo_1234_recall_5_times_swaps_to_2134(self, mock_call_dm, mock_step_dm):
-        seeded = self.client.post("/api/v1/rss/demo-1234", json={"clear_existing": True})
-        self.assertEqual(seeded.status_code, 200)
-        board = seeded.json()["board"]
-        self.assertEqual(board["now_calling"]["token_number"], "DEMO-1")
-        self.assertEqual([t["token_number"] for t in board["waiting_queue"]], ["DEMO-2", "DEMO-3", "DEMO-4"])
+    def test_api_real_queue_recall_5_times_swaps_to_2134(self, mock_call_dm, mock_step_dm):
+        # Demo route must be removed
+        demo_res = self.client.post("/api/v1/rss/demo-1234", json={"clear_existing": True})
+        self.assertEqual(demo_res.status_code, 404)
 
-        demo1_id = board["now_calling"]["ticket_id"]
+        ids = _seed_four_tickets(datetime.utcnow())
+        board = self.client.get("/api/v1/queue/board").json()
+        self.assertEqual(board["now_calling"]["patient_name"], "Raju Verma")
+        self.assertEqual(
+            [t["patient_name"] for t in board["waiting_queue"]],
+            ["Asha Devi", "Karan Singh", "Meera Nair"],
+        )
+
+        t1_id = ids[0]
 
         # Call 2/5 -> 5/5
         for attempt in range(2, 6):
-            rec = self.client.post(f"/api/v1/rss/recall/{demo1_id}")
+            rec = self.client.post(f"/api/v1/rss/recall/{t1_id}")
             self.assertEqual(rec.status_code, 200)
             self.assertEqual(rec.json()["call_attempt"], attempt)
 
-        # Next recall after 5/5 promotes #2 (DEMO-2) -> #1 and moves DEMO-1 -> #2
-        rot = self.client.post(f"/api/v1/rss/recall/{demo1_id}")
+        # Next recall after 5/5 promotes #2 (Asha Devi / GEN-102) -> #1 and moves #1 (Raju Verma / GEN-101) -> #2
+        rot = self.client.post(f"/api/v1/rss/recall/{t1_id}")
         self.assertEqual(rot.status_code, 200)
         self.assertEqual(rot.json()["status"], "swapped")
-        self.assertEqual(rot.json()["promoted_to_now_calling"], "DEMO-2")
-        self.assertEqual(rot.json()["stepped_back_token"], "DEMO-1")
+        self.assertEqual(rot.json()["promoted_to_now_calling"], "GEN-102")
+        self.assertEqual(rot.json()["stepped_back_token"], "GEN-101")
 
         board_after = self.client.get("/api/v1/queue/board").json()
         order = [board_after["now_calling"]["token_number"]] + [
             t["token_number"] for t in board_after["waiting_queue"]
         ]
-        self.assertEqual(order, ["DEMO-2", "DEMO-1", "DEMO-3", "DEMO-4"])
+        names_after = [board_after["now_calling"]["patient_name"]] + [
+            t["patient_name"] for t in board_after["waiting_queue"]
+        ]
+        self.assertEqual(order, ["GEN-102", "GEN-101", "GEN-103", "GEN-104"])
+        self.assertEqual(names_after, ["Asha Devi", "Raju Verma", "Karan Singh", "Meera Nair"])
 
 
 if __name__ == "__main__":

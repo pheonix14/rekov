@@ -80,6 +80,12 @@ def get_single_ticket(ticket_id: str):
         raise HTTPException(status_code=404, detail="Ticket not found")
     return t
 
+
+@router.get("/ticket/{ticket_id}/pdf")
+def get_ticket_pdf(ticket_id: str, refresh: bool = False):
+    from DD.doctor_router import download_upgraded_receipt_pdf
+    return download_upgraded_receipt_pdf(ticket_id, refresh=refresh)
+
 @router.get("/status/{token}")
 def get_token_status(token: str):
     t = queue_service.get_ticket(token)

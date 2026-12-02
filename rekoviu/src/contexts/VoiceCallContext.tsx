@@ -16,7 +16,18 @@ export type CallStatus =
   | 'MUTED';
 
 export type MicMode = 'browser_ws' | 'host_mic_ws';
-export type SpeechLang = 'auto' | 'en-IN' | 'hi-IN';
+export type SpeechLang =
+  | 'en-IN'
+  | 'hi-IN'
+  | 'auto'
+  | 'ta-IN'
+  | 'te-IN'
+  | 'bn-IN'
+  | 'kn-IN'
+  | 'mr-IN'
+  | 'gu-IN'
+  | 'ml-IN'
+  | 'pa-IN';
 
 export interface ChatMessage {
   role: 'user' | 'assistant';
@@ -49,11 +60,13 @@ interface VoiceCallContextType {
   liveTranscript: string;
   latestUserQuery: string;
   latestAssistantReply: string;
+  processingText: string;
+  processingElapsed: number;
   activeModel: string;
   messages: ChatMessage[];
   sessionId: string;
   latestTicket: any | null;
-  startCall: () => void;
+  startCall: (options?: { skipGreet?: boolean }) => void;
   endCall: () => void;
   toggleCall: () => void;
   toggleMute: () => void;
@@ -73,6 +86,8 @@ interface VoiceCallContextType {
   confirmPhrase: string;
   confirmPhraseGate: () => void;
   dismissPhraseGate: () => void;
+  listen247: boolean;
+  aiMode: 'local' | 'huggingface' | 'simple';
 }
 
 const NOISE_FILLERS = new Set([
@@ -94,6 +109,20 @@ function isMeaningfulVoiceTranscript(txt: string): boolean {
   if (tokens.every(t => NOISE_FILLERS.has(t))) return false;
   if (tokens.length === 1 && tokens[0].length <= 1) return false;
   return true;
+}
+
+function isAiEchoText(candidate: string, lastAiText: string): boolean {
+  const low = (candidate || '').toLowerCase().trim();
+  const ai = (lastAiText || '').toLowerCase().trim();
+  if (!low || !ai) return false;
+  if (ai.includes(low) || low.includes('repeat') || low.includes('3-word') || low.includes('cancel and close')) {
+    return true;
+  }
+  const candWords = low.replace(/[^a-z0-9\u0900-\u097f\s]/gi, ' ').split(/\s+/).filter(w => w.length > 2);
+  if (candWords.length === 0) return false;
+  const aiSet = new Set(ai.replace(/[^a-z0-9\u0900-\u097f\s]/gi, ' ').split(/\s+/));
+  const overlap = candWords.filter(w => aiSet.has(w)).length;
+  return overlap / candWords.length >= 0.45;
 }
 
 const VoiceCallContext = createContext<VoiceCallContextType | undefined>(undefined);
@@ -172,16 +201,18 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [isCallActive, setIsCallActive] = useState<boolean>(false);
   const [phraseGatePending, setPhraseGatePending] = useState<boolean>(false);
   const [phrasePromptReason, setPhrasePromptReason] = useState<'face' | 'speech' | null>(null);
-  const [callStatus, setCallStatus] = useState<CallStatus>('STANDBY');
+  const [callStatus, setCallStatus] = useState<CallStatus>('IDLE');
+  const [listen247, setListen247] = useState<boolean>(false);
+  const [aiMode, setAiMode] = useState<'local' | 'huggingface' | 'simple'>('local');
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [isHearingUser, setIsHearingUser] = useState<boolean>(false);
   const [micLevel, setMicLevel] = useState<number>(0);
   const [micMode, setMicMode] = useState<MicMode>('browser_ws');
-  const [speechLang, setSpeechLangState] = useState<SpeechLang>('auto');
+  const [speechLang, setSpeechLangState] = useState<SpeechLang>('en-IN');
   const [micError, setMicError] = useState<string | null>(null);
   const [activeModel, setActiveModel] = useState<string>('Qwen (standby)');
   const hearingDecayRef = useRef<any>(null);
-  const speechLangRef = useRef<SpeechLang>('auto');
+  const speechLangRef = useRef<SpeechLang>('en-IN');
 
   const triggerHearingPulse = useCallback(() => {
     setIsHearingUser(true);
@@ -194,6 +225,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [liveTranscript, setLiveTranscript] = useState<string>('');
   const [latestUserQuery, setLatestUserQuery] = useState<string>('');
   const [latestAssistantReply, setLatestAssistantReply] = useState<string>('');
+  const [processingText, setProcessingText] = useState<string>('');
+  const [processingElapsed, setProcessingElapsed] = useState<number>(0);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sessionId, setSessionId] = useState<string>('');
   const [latestTicket, setLatestTicket] = useState<any | null>(null);
@@ -251,7 +284,9 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Mutable refs for safe event/async access
   const isReceptionistRef = useRef<boolean>(false);
   const isCallActiveRef = useRef<boolean>(false);
+  const listen247Ref = useRef<boolean>(false);
   const phraseGatePendingRef = useRef<boolean>(false);
+  const gateConfirmedAtRef = useRef<number>(0);
   const lastGatePromptAtRef = useRef<number>(0);
   const lastFaceDismissedAtRef = useRef<number>(0);
   const faceStableTimerRef = useRef<any>(null);
@@ -272,6 +307,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const browserStallTimerRef = useRef<any>(null);
   const nonZeroFramesRef = useRef<number>(0);
   const ttsWatchdogRef = useRef<any>(null);
+  const speakSeqRef = useRef<number>(0);
+  const isGreetingInFlightRef = useRef<boolean>(false);
   const sessionIdRef = useRef<string>('');
   const messagesRef = useRef<ChatMessage[]>([]);
   const latestTicketRef = useRef<any | null>(null);
@@ -290,55 +327,30 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   useEffect(() => {
     messagesRef.current = messages;
-    if (typeof window !== 'undefined' && messages.length > 0) {
-      try {
-        sessionStorage.setItem('mediverse_voice_messages', JSON.stringify(messages.slice(-30)));
-      } catch {}
-    }
   }, [messages]);
 
   useEffect(() => {
     latestTicketRef.current = latestTicket;
-    if (typeof window !== 'undefined' && latestTicket) {
-      try {
-        sessionStorage.setItem('mediverse_voice_ticket', JSON.stringify(latestTicket));
-      } catch {}
-    }
   }, [latestTicket]);
 
-  // Restore or initialize persistent Voice AI sessionId, history & last ticket
+  // Every page load / refresh creates a brand-new unique session and wipes stale chat data
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    let sid = '';
     try {
-      sid = sessionStorage.getItem('mediverse_voice_session_id') || '';
+      sessionStorage.removeItem('mediverse_voice_session_id');
+      sessionStorage.removeItem('mediverse_voice_messages');
+      sessionStorage.removeItem('mediverse_voice_ticket');
+      localStorage.removeItem('mediverse_speech_lang');
+      localStorage.removeItem('mediverse_speech_lang_manual');
     } catch {}
-    if (!sid) {
-      sid = 'call-session-' + Math.random().toString(36).substring(2, 9);
-      try {
-        sessionStorage.setItem('mediverse_voice_session_id', sid);
-      } catch {}
-    }
+
+    const sid = 'call-session-' + Date.now().toString(36) + '-' + Math.random().toString(36).substring(2, 8);
     setSessionId(sid);
     sessionIdRef.current = sid;
-
-    try {
-      const savedTicket = sessionStorage.getItem('mediverse_voice_ticket');
-      if (savedTicket) {
-        const parsedTicket = JSON.parse(savedTicket);
-        setLatestTicket(parsedTicket);
-        latestTicketRef.current = parsedTicket;
-      }
-      const savedMsgs = sessionStorage.getItem('mediverse_voice_messages');
-      if (savedMsgs) {
-        const parsedMsgs = JSON.parse(savedMsgs);
-        if (Array.isArray(parsedMsgs) && parsedMsgs.length > 0) {
-          setMessages(parsedMsgs);
-          messagesRef.current = parsedMsgs;
-          return;
-        }
-      }
-    } catch {}
+    setLatestTicket(null);
+    latestTicketRef.current = null;
+    setSpeechLangState('en-IN');
+    speechLangRef.current = 'en-IN';
 
     const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const initMsgs: ChatMessage[] = [{ role: 'assistant', content: 'Hi', timestamp: ts }];
@@ -384,37 +396,51 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setMicLevel(0);
   }, []);
 
-  const interruptAI = useCallback(() => {
-    cancelCurrentTTS();
-    isSpeakingRef.current = false;
-    lastAiEndedAtRef.current = Date.now();
-    if (ttsWatchdogRef.current) clearTimeout(ttsWatchdogRef.current);
-    if (isCallActiveRef.current && !isMutedRef.current) {
-      setCallStatus('LISTENING');
+  // Elapsed processing timer so UI shows real progress during speech STT / LLM thinking
+  useEffect(() => {
+    if (callStatus !== 'AI_THINKING') {
+      setProcessingElapsed(0);
+      return;
     }
-  }, []);
+    const startedAt = Date.now();
+    setProcessingElapsed(0);
+    const id = setInterval(() => {
+      setProcessingElapsed(Math.max(1, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 500);
+    return () => clearInterval(id);
+  }, [callStatus]);
+
+  // Interruption disabled intentionally: always let AI finish processing and speaking
+  const interruptAI = useCallback(() => {}, []);
 
   const speakAIResponse = useCallback((text: string) => {
     if (!text) return;
 
+    const mySpeakSeq = ++speakSeqRef.current;
     cancelCurrentTTS();
     lastAiTextRef.current = text.toLowerCase();
     isSpeakingRef.current = true;
     setCallStatus('AI_SPEAKING');
 
-    const watchMs = Math.min(12000, Math.max(3500, text.length * 85));
-    if (ttsWatchdogRef.current) clearTimeout(ttsWatchdogRef.current);
-    ttsWatchdogRef.current = setTimeout(() => {
-      isSpeakingRef.current = false;
-      lastAiEndedAtRef.current = Date.now();
-      if (isCallActiveRef.current && !isMutedRef.current) {
-        setCallStatus('LISTENING');
-      } else if (!isCallActiveRef.current) {
-        setCallStatus('STANDBY');
-      }
-    }, watchMs);
+    const armWatchdog = (ms: number) => {
+      if (ttsWatchdogRef.current) clearTimeout(ttsWatchdogRef.current);
+      ttsWatchdogRef.current = setTimeout(() => {
+        if (mySpeakSeq !== speakSeqRef.current) return;
+        isSpeakingRef.current = false;
+        lastAiEndedAtRef.current = Date.now();
+        if (isCallActiveRef.current && !isMutedRef.current) {
+          setCallStatus('LISTENING');
+        } else if (!isCallActiveRef.current) {
+          setCallStatus('STANDBY');
+        }
+      }, ms);
+    };
+
+    // Allow time for cloud ElevenLabs fetch before falling back to watchdog
+    armWatchdog(18000);
 
     const finishSpeaking = () => {
+      if (mySpeakSeq !== speakSeqRef.current) return;
       if (ttsWatchdogRef.current) clearTimeout(ttsWatchdogRef.current);
       isSpeakingRef.current = false;
       lastAiEndedAtRef.current = Date.now();
@@ -433,8 +459,11 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       text,
       lang: ttsLang,
       onStart: () => {
+        if (mySpeakSeq !== speakSeqRef.current) return;
         isSpeakingRef.current = true;
         setCallStatus('AI_SPEAKING');
+        // Now that audio started playing, extend watchdog cleanly for full utterance duration
+        armWatchdog(Math.min(45000, Math.max(8000, text.length * 100 + 2500)));
       },
       onEnd: finishSpeaking,
       onError: finishSpeaking,
@@ -444,7 +473,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const processUserMessage = useCallback(
     async (userText: string) => {
       const cleaned = (userText || '').trim();
-      if (!cleaned || isProcessingRef.current) return;
+      if (!cleaned || isProcessingRef.current || isSpeakingRef.current) return;
 
       // Deduplicate identical transcripts within 1.2s
       const now = Date.now();
@@ -454,6 +483,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       lastSubmittedRef.current = { text: cleaned.toLowerCase(), at: now };
 
       isProcessingRef.current = true;
+      setProcessingText(cleaned);
       setCallStatus('AI_THINKING');
 
       const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -470,7 +500,11 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           body: JSON.stringify({
             session_id: sessionIdRef.current,
             message: cleaned,
-            screen_context: { ...(screenContextRef.current || {}), origin },
+            screen_context: {
+              ...(screenContextRef.current || {}),
+              speech_lang: speechLangRef.current || 'en-IN',
+              origin,
+            },
             history: messagesRef.current.slice(-12).map(m => ({ role: m.role, content: m.content })),
             last_ticket: latestTicketRef.current,
           }),
@@ -498,7 +532,10 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           },
         ]);
 
-        if (data.action === 'BOOK_TICKET' && data.action_data) {
+        if (data.action === 'SET_LANGUAGE' && data.action_data?.speech_lang) {
+          setSpeechLang(data.action_data.speech_lang as SpeechLang);
+          speakAIResponse(reply);
+        } else if (data.action === 'BOOK_TICKET' && data.action_data) {
           const ticket = data.action_data.ticket || data.action_data;
           setLatestTicket(ticket);
           if (typeof window !== 'undefined') {
@@ -509,8 +546,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           speakAIResponse(reply);
           let ticketIdToUse = data.action_data.ticket_id;
           if (!ticketIdToUse || ticketIdToUse === 'UNKNOWN') {
-            if (latestTicket?.ticket_id) {
-              ticketIdToUse = latestTicket.ticket_id;
+            if (latestTicketRef.current?.ticket_id) {
+              ticketIdToUse = latestTicketRef.current.ticket_id;
             } else if (typeof window !== 'undefined') {
               try {
                 const stored = localStorage.getItem('current_ticket');
@@ -560,12 +597,13 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         speakAIResponse(errMsg);
       } finally {
         isProcessingRef.current = false;
+        setProcessingText('');
         if (!isSpeakingRef.current && isCallActiveRef.current && !isMutedRef.current) {
           setCallStatus('LISTENING');
         }
       }
     },
-    [latestTicket, speakAIResponse]
+    [speakAIResponse]
   );
 
   const startCallRef = useRef<() => void>(() => {});
@@ -582,6 +620,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         cleanupAudioPipeline();
         return;
       }
+      if (!listen247Ref.current && !isCallActiveRef.current) return;
       if (isMutedRef.current) return;
       if (isConnectingRef.current) return;
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return;
@@ -593,7 +632,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       const modeToTry: MicMode = preferredMode || micModeRef.current || 'browser_ws';
-      const lang = speechLangRef.current || 'auto';
+      const lang = speechLangRef.current || 'en-IN';
       const listenMode = isCallActiveRef.current ? 'chat' : 'wake';
       const wsBase = getWsBaseUrl();
 
@@ -607,30 +646,40 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               if (!isSpeakingRef.current && !isProcessingRef.current && !isMutedRef.current) {
                 setCallStatus(isCallActiveRef.current ? 'LISTENING' : 'STANDBY');
               }
+            } else if (msg.type === 'processing') {
+              if (isCallActiveRef.current && !isSpeakingRef.current && !isProcessingRef.current && !isMutedRef.current) {
+                const hintTxt = (msg.text || '').trim();
+                setLiveTranscript('');
+                setProcessingText(hintTxt || 'speech detected');
+                setCallStatus('AI_THINKING');
+              }
             } else if (msg.type === 'vad') {
-              if (!isMutedRef.current) {
+              if (!isMutedRef.current && !isSpeakingRef.current && !isProcessingRef.current) {
                 const lvl = msg.rms ?? 0;
                 setMicLevel(lvl);
-                if (isCallActiveRef.current && (msg.speaking || lvl >= 3) && !isSpeakingRef.current && !isProcessingRef.current) {
+                if (isCallActiveRef.current && (msg.speaking || lvl >= 3)) {
                   triggerHearingPulse();
                   setCallStatus('USER_SPEAKING');
                 }
               }
             } else if (msg.type === 'partial') {
+              if (isSpeakingRef.current || isProcessingRef.current) {
+                return;
+              }
               const txt = (msg.text || '').trim();
               if (!txt) return;
 
               const msSinceAiPartial = Date.now() - lastAiEndedAtRef.current;
               const lowPartial = txt.toLowerCase();
               const isAiSelfEcho =
-                (isSpeakingRef.current || msSinceAiPartial < 1500) &&
+                msSinceAiPartial < 1500 &&
                 Boolean(lastAiTextRef.current) &&
                 lastAiTextRef.current.includes(lowPartial);
               if (isAiSelfEcho) {
                 return;
               }
 
-              // Immediate cancel anytime on "stop stop stop" or "cancel chat"
+              // Cancel when idle/listening on "stop stop stop" or "cancel chat"
               if (CANCEL_RE.test(txt) && Date.now() - lastCommandAtRef.current > 1200) {
                 lastCommandAtRef.current = Date.now();
                 setLiveTranscript('');
@@ -665,36 +714,39 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
 
               triggerHearingPulse();
-              // Allow real-word barge-in even while AI speaks
-              if (isSpeakingRef.current && txt.length >= 5) {
-                interruptAI();
-              }
-              if (!isSpeakingRef.current) {
-                setLiveTranscript(txt);
-                setCallStatus('USER_SPEAKING');
-              }
+              setLiveTranscript(txt);
+              setCallStatus('USER_SPEAKING');
             } else if (msg.type === 'final') {
+              // Never allow user voice to interrupt AI while thinking or speaking
+              if (isSpeakingRef.current || isProcessingRef.current) {
+                setLiveTranscript('');
+                return;
+              }
               const txt = (msg.text || '').trim();
               setLiveTranscript('');
-              if (!txt) return;
-
-              // Guard against AI hearing its own speaker TTS echo (especially gate prompt saying "yes yes yes" / "stop stop stop")
-              const msSinceAi = Date.now() - lastAiEndedAtRef.current;
-              const lowTxt = txt.toLowerCase();
-              if (
-                (isSpeakingRef.current || msSinceAi < 1500) &&
-                lastAiTextRef.current &&
-                (lastAiTextRef.current.includes(lowTxt) ||
-                  lowTxt.includes('repeat') ||
-                  lowTxt.includes('3-word') ||
-                  lowTxt.includes('cancel and close'))
-              ) {
+              if (!txt) {
+                setProcessingText('');
+                if (isCallActiveRef.current && !isMutedRef.current) {
+                  setCallStatus('LISTENING');
+                }
                 return;
               }
 
-              // Immediate cancel anytime on "stop stop stop" or "cancel chat"
+              // Guard against AI hearing its own speaker TTS echo (including partial/multi-word speaker leakage)
+              const msSinceAi = Date.now() - lastAiEndedAtRef.current;
+              const lowTxt = txt.toLowerCase();
+              if (msSinceAi < 2200 && isAiEchoText(lowTxt, lastAiTextRef.current)) {
+                setProcessingText('');
+                if (isCallActiveRef.current && !isMutedRef.current) {
+                  setCallStatus('LISTENING');
+                }
+                return;
+              }
+
+              // Immediate cancel when AI is finished on "stop stop stop" or "cancel chat"
               if (CANCEL_RE.test(txt) && Date.now() - lastCommandAtRef.current > 1200) {
                 lastCommandAtRef.current = Date.now();
+                setProcessingText('');
                 if (phraseGatePendingRef.current) {
                   dismissPhraseGateRef.current();
                 } else if (isCallActiveRef.current) {
@@ -705,14 +757,14 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
               // Gate Verification mode: accept "yes yes yes", block random chatter without looping self-echo reminders
               if (phraseGatePendingRef.current) {
+                setProcessingText('');
                 if (matchesThreeWordPhrase(txt)) {
                   lastCommandAtRef.current = Date.now();
                   confirmPhraseGateRef.current();
                 } else if (
-                  !isSpeakingRef.current &&
-                  msSinceAi >= 1800 &&
+                  msSinceAi >= 2200 &&
                   isMeaningfulVoiceTranscript(txt) &&
-                  Date.now() - lastGatePromptAtRef.current > 12000
+                  Date.now() - lastGatePromptAtRef.current > 20000
                 ) {
                   lastGatePromptAtRef.current = Date.now();
                   const remind = `Say "${CONFIRM_PHRASE}" to start, or "stop stop stop" to close.`;
@@ -731,12 +783,13 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
               // Wake phrase or random-speech confirmation check while in Standby
               if (!isCallActiveRef.current) {
+                setProcessingText('');
                 if (matchesThreeWordPhrase(txt) || (WAKE_RE.test(txt) && Date.now() - lastCommandAtRef.current > 1200)) {
                   lastCommandAtRef.current = Date.now();
                   startCallRef.current();
                 } else if (
                   isMeaningfulVoiceTranscript(txt) &&
-                  Date.now() - lastGatePromptAtRef.current > 12000 &&
+                  Date.now() - lastGatePromptAtRef.current > 20000 &&
                   Date.now() - lastFaceDismissedAtRef.current > 8000
                 ) {
                   beginPhraseGateRef.current('speech', txt);
@@ -744,14 +797,21 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 return;
               }
 
-              // Ignore stray single filler/background noise fragments ('and', 'if', 'the', 'uh', etc.)
-              if (!isMeaningfulVoiceTranscript(txt)) {
+              // Suppress trailing final echo of the 3-word wake gate confirmation ("yes yes yes")
+              if (matchesThreeWordPhrase(txt) && Date.now() - gateConfirmedAtRef.current < 3500) {
+                setProcessingText('');
                 return;
               }
 
-              if (isSpeakingRef.current) {
-                interruptAI();
+              // Ignore stray single filler/background noise fragments ('and', 'if', 'the', 'uh', etc.)
+              if (!isMeaningfulVoiceTranscript(txt)) {
+                setProcessingText('');
+                if (isCallActiveRef.current && !isMutedRef.current) {
+                  setCallStatus('LISTENING');
+                }
+                return;
               }
+
               processUserMessage(txt);
             } else if (msg.type === 'error') {
               setMicError(msg.detail || 'STT error');
@@ -860,9 +920,9 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             if (rms > 0.0001) {
               nonZeroFramesRef.current += 1;
             }
-            const lvl = Math.min(100, Math.round(rms * 900));
+            const lvl = isSpeakingRef.current || isProcessingRef.current ? 0 : Math.min(100, Math.round(rms * 900));
             setMicLevel(lvl);
-            if (isCallActiveRef.current && lvl >= 6 && !isSpeakingRef.current) {
+            if (isCallActiveRef.current && lvl >= 6 && !isSpeakingRef.current && !isProcessingRef.current) {
               triggerHearingPulse();
             }
 
@@ -930,7 +990,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isSpeakingRef.current = false;
         isProcessingRef.current = false;
         cleanupAudioPipeline();
-      } else if (wasRec && !isMutedRef.current) {
+      } else if (wasRec && !isMutedRef.current && (listen247Ref.current || isCallActiveRef.current)) {
         setCallStatus(isCallActiveRef.current ? 'CONNECTING' : 'STANDBY');
         connectAlwaysOnListener();
       }
@@ -946,11 +1006,82 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [pathname, cleanupAudioPipeline, connectAlwaysOnListener]);
 
-  // Connect automatically on initial mount (Always-On 24/7 hearing, except Receptionist)
+  // Sync Listen 24/7 & AI Mode settings from backend + Settings panel toggle
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const applyListenSetting = (en: boolean) => {
+      listen247Ref.current = en;
+      setListen247(en);
+      if (isReceptionistRef.current || isReceptionistSession(pathname)) return;
+      if (!en) {
+        if (!isCallActiveRef.current) {
+          cleanupAudioPipeline();
+          setCallStatus('IDLE');
+        }
+        if (phraseGatePendingRef.current) {
+          setPhraseGatePending(false);
+          phraseGatePendingRef.current = false;
+          setPhrasePromptReason(null);
+        }
+      } else if (!isMutedRef.current) {
+        setCallStatus(isCallActiveRef.current ? 'LISTENING' : 'STANDBY');
+        connectAlwaysOnListener();
+      }
+    };
+
+    try {
+      const savedL = localStorage.getItem('MediVERSE_listen_24_7');
+      if (savedL !== null) applyListenSetting(savedL === 'true');
+      const savedM = localStorage.getItem('MediVERSE_ai_mode') as 'local' | 'huggingface' | 'simple' | null;
+      if (savedM && ['local', 'huggingface', 'simple'].includes(savedM)) setAiMode(savedM);
+    } catch {}
+
+    const origin = window.location.origin;
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
+    fetch(`${apiUrl}/settings/listen_247`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (typeof d?.enabled === 'boolean') {
+          try { localStorage.setItem('MediVERSE_listen_24_7', String(d.enabled)); } catch {}
+          applyListenSetting(d.enabled);
+        }
+      })
+      .catch(() => {});
+    fetch(`${apiUrl}/settings/ai_mode`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (d?.mode && ['local', 'huggingface', 'simple'].includes(d.mode)) {
+          setAiMode(d.mode);
+          try { localStorage.setItem('MediVERSE_ai_mode', d.mode); } catch {}
+        }
+      })
+      .catch(() => {});
+
+    const onListenEvent = (e: Event) => {
+      const en = Boolean((e as CustomEvent)?.detail?.enabled);
+      applyListenSetting(en);
+    };
+    const onModeEvent = (e: Event) => {
+      const m = (e as CustomEvent)?.detail?.mode;
+      if (m && ['local', 'huggingface', 'simple'].includes(m)) setAiMode(m);
+    };
+    window.addEventListener('mediverse-listen-247-change', onListenEvent);
+    window.addEventListener('mediverse-ai-mode-change', onModeEvent);
+    return () => {
+      window.removeEventListener('mediverse-listen-247-change', onListenEvent);
+      window.removeEventListener('mediverse-ai-mode-change', onModeEvent);
+    };
+  }, [pathname, cleanupAudioPipeline, connectAlwaysOnListener]);
+
+  // Connect automatically on mount ONLY when Listen 24/7 is enabled (never Receptionist)
   useEffect(() => {
     if (!isReceptionistSession(pathname)) {
       isReceptionistRef.current = false;
-      connectAlwaysOnListener();
+      if (listen247Ref.current) {
+        connectAlwaysOnListener();
+      } else {
+        setCallStatus('IDLE');
+      }
     } else {
       isReceptionistRef.current = true;
       cleanupAudioPipeline();
@@ -960,7 +1091,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, []);
 
-  // Self-Healing 2.5s Watchdog: keeps lightweight wake/chat WebSocket alive when unmuted
+  // Self-Healing 2.5s Watchdog: only keeps WebSocket alive when actively chatting or Listen 24/7 is ON
   useEffect(() => {
     const interval = setInterval(() => {
       if (isReceptionistSession(pathname)) {
@@ -971,6 +1102,9 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
       isReceptionistRef.current = false;
+      if (!isCallActiveRef.current && !listen247Ref.current) {
+        return;
+      }
       if (!isMutedRef.current && !isConnectingRef.current) {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
           connectAlwaysOnListener();
@@ -980,7 +1114,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => clearInterval(interval);
   }, [pathname, cleanupAudioPipeline, connectAlwaysOnListener]);
 
-  // First gesture audio-context resume & reconnect if suspended by browser autoplay policy
+  // First gesture audio-context resume & reconnect if Listen 24/7 or active call is enabled
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleGesture = () => {
@@ -988,7 +1122,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
         audioCtxRef.current.resume().catch(() => {});
       }
-      if (!isMutedRef.current && (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN)) {
+      if ((isCallActiveRef.current || listen247Ref.current) && !isMutedRef.current && (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN)) {
         connectAlwaysOnListener();
       }
     };
@@ -1016,7 +1150,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       .catch(() => {});
   }, []);
 
-  const startCall = useCallback(() => {
+  const startCall = useCallback((options?: { skipGreet?: boolean; afterGate?: boolean }) => {
     if (isReceptionistRef.current || isReceptionistSession(pathname)) return;
     setIsCallActive(true);
     setIsMuted(false);
@@ -1028,17 +1162,21 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       try {
-        wsRef.current.send(JSON.stringify({ type: 'config', mode: 'chat' }));
+        wsRef.current.send(JSON.stringify({ type: 'config', mode: 'chat', lang: speechLangRef.current || 'en-IN' }));
       } catch {}
     } else {
       connectAlwaysOnListener();
     }
 
     const msgs = messagesRef.current;
-    const isPlaceholderOnly =
-      msgs.length === 0 ||
-      (msgs.length === 1 && msgs[0].role === 'assistant' && msgs[0].content.trim() === 'Hi');
-    if (isPlaceholderOnly) {
+    const isTransientGreetingMsg = (m: ChatMessage) =>
+      m.role === 'assistant' &&
+      (m.content.trim() === 'Hi' ||
+        m.content.includes(`"${CONFIRM_PHRASE}" to start`) ||
+        m.content.includes('"yes yes yes" to start'));
+    const hasOnlyPlaceholderOrGate = msgs.length === 0 || msgs.every(isTransientGreetingMsg);
+    if (!options?.skipGreet && (options?.afterGate || hasOnlyPlaceholderOrGate) && !isGreetingInFlightRef.current) {
+      isGreetingInFlightRef.current = true;
       const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
       fetch(`${apiUrl}/ai_voice/greet`, {
@@ -1046,7 +1184,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           session_id: sessionIdRef.current,
-          lang: speechLangRef.current || 'auto',
+          lang: speechLangRef.current || 'en-IN',
           reset: true,
         }),
       })
@@ -1056,16 +1194,17 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             const greetMsg: ChatMessage = { role: 'assistant', content: d.reply, timestamp: ts };
             setMessages(prev => {
-              const onlyHi =
-                prev.length === 0 ||
-                (prev.length === 1 && prev[0].role === 'assistant' && prev[0].content.trim() === 'Hi');
-              return onlyHi ? [greetMsg] : prev;
+              const onlyTransient = prev.length === 0 || prev.every(isTransientGreetingMsg);
+              return onlyTransient ? [greetMsg] : [...prev, greetMsg];
             });
             setActiveModel(String(d.backend || 'scripted:greeting'));
             speakAIResponse(d.reply);
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          isGreetingInFlightRef.current = false;
+        });
     }
   }, [pathname, connectAlwaysOnListener, speakAIResponse]);
 
@@ -1077,22 +1216,28 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setPhrasePromptReason(null);
     setIsHearingUser(false);
     setLiveTranscript('');
-    setCallStatus(isMutedRef.current ? 'MUTED' : 'STANDBY');
     cancelCurrentTTS();
     isSpeakingRef.current = false;
     isProcessingRef.current = false;
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('close-voice-overlay'));
     }
+    if (!listen247Ref.current) {
+      cleanupAudioPipeline();
+      setCallStatus(isMutedRef.current ? 'MUTED' : 'IDLE');
+      return;
+    }
+    setCallStatus(isMutedRef.current ? 'MUTED' : 'STANDBY');
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       try {
         wsRef.current.send(JSON.stringify({ type: 'config', mode: 'wake' }));
       } catch {}
     }
-  }, []);
+  }, [cleanupAudioPipeline]);
 
   const beginPhraseGate = useCallback(
     (reason: 'face' | 'speech', heardTxt?: string) => {
+      if (!listen247Ref.current) return;
       if (isReceptionistRef.current || isReceptionistSession(pathname) || isMutedRef.current) return;
       if (isCallActiveRef.current || phraseGatePendingRef.current) return;
       lastGatePromptAtRef.current = Date.now();
@@ -1124,10 +1269,11 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const confirmPhraseGate = useCallback(() => {
+    gateConfirmedAtRef.current = Date.now();
     setPhraseGatePending(false);
     phraseGatePendingRef.current = false;
     setPhrasePromptReason(null);
-    startCall();
+    startCall({ afterGate: true });
   }, [startCall]);
 
   const dismissPhraseGate = useCallback(() => {
@@ -1151,6 +1297,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
     if (
+      !listen247Ref.current ||
       isReceptionistRef.current ||
       isReceptionistSession(pathname) ||
       isCallActiveRef.current ||
@@ -1164,6 +1311,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     faceStableTimerRef.current = setTimeout(() => {
       if (
+        listen247Ref.current &&
         !isReceptionistRef.current &&
         !isReceptionistSession(pathname) &&
         !isCallActiveRef.current &&
@@ -1179,7 +1327,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         faceStableTimerRef.current = null;
       }
     };
-  }, [hasFace, pathname]);
+  }, [hasFace, listen247, pathname]);
 
   const toggleCall = () => {
     if (!isCallActive) {
@@ -1198,8 +1346,12 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setLiveTranscript('');
       cleanupAudioPipeline();
     } else {
-      setCallStatus(isCallActiveRef.current ? 'CONNECTING' : 'STANDBY');
-      connectAlwaysOnListener();
+      if (!isCallActiveRef.current && !listen247Ref.current) {
+        startCall();
+      } else {
+        setCallStatus(isCallActiveRef.current ? 'CONNECTING' : 'STANDBY');
+        connectAlwaysOnListener();
+      }
     }
   };
 
@@ -1214,12 +1366,12 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const sendTextMessage = async (text: string) => {
+    if (isProcessingRef.current || isSpeakingRef.current) {
+      return;
+    }
     if (CANCEL_RE.test(text)) {
       dismissPhraseGate();
       return;
-    }
-    if (isSpeakingRef.current) {
-      interruptAI();
     }
     if (phraseGatePendingRef.current) {
       if (matchesThreeWordPhrase(text)) {
@@ -1231,7 +1383,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setPhrasePromptReason(null);
     }
     if (!isCallActiveRef.current) {
-      startCall();
+      startCall({ skipGreet: true });
     }
     await processUserMessage(text);
   };
@@ -1239,27 +1391,11 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const setSpeechLang = useCallback((lang: SpeechLang) => {
     setSpeechLangState(lang);
     speechLangRef.current = lang;
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem('mediverse_speech_lang', lang);
-      } catch {}
-    }
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       try {
         wsRef.current.send(JSON.stringify({ type: 'config', lang }));
       } catch {}
     }
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const savedLang = localStorage.getItem('mediverse_speech_lang') as SpeechLang | null;
-      if (savedLang && ['auto', 'en-IN', 'hi-IN'].includes(savedLang)) {
-        setSpeechLangState(savedLang);
-        speechLangRef.current = savedLang;
-      }
-    } catch {}
   }, []);
 
   const teachSttCorrection = useCallback(
@@ -1299,19 +1435,21 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const clearChat = useCallback(() => {
-    const newSid = 'call-session-' + Math.random().toString(36).substring(2, 9);
+    const newSid = 'call-session-' + Date.now().toString(36) + '-' + Math.random().toString(36).substring(2, 8);
     setSessionId(newSid);
     sessionIdRef.current = newSid;
     setLatestTicket(null);
     latestTicketRef.current = null;
+    setSpeechLangState('en-IN');
+    speechLangRef.current = 'en-IN';
     const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const resetMsgs: ChatMessage[] = [{ role: 'assistant', content: 'Hi', timestamp: ts }];
     setMessages(resetMsgs);
     messagesRef.current = resetMsgs;
     if (typeof window !== 'undefined') {
       try {
-        sessionStorage.setItem('mediverse_voice_session_id', newSid);
-        sessionStorage.setItem('mediverse_voice_messages', JSON.stringify(resetMsgs));
+        sessionStorage.removeItem('mediverse_voice_session_id');
+        sessionStorage.removeItem('mediverse_voice_messages');
         sessionStorage.removeItem('mediverse_voice_ticket');
       } catch {}
     }
@@ -1323,7 +1461,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           session_id: newSid,
-          lang: speechLangRef.current || 'auto',
+          lang: speechLangRef.current || 'en-IN',
           reset: true,
         }),
       })
@@ -1357,6 +1495,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         liveTranscript,
         latestUserQuery,
         latestAssistantReply,
+        processingText,
+        processingElapsed,
         activeModel,
         messages,
         sessionId,
@@ -1381,6 +1521,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         confirmPhrase: CONFIRM_PHRASE,
         confirmPhraseGate,
         dismissPhraseGate,
+        listen247,
+        aiMode,
       }}
     >
       {children}

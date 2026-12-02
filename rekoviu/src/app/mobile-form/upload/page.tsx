@@ -1,11 +1,18 @@
 'use client';
 
-import React, { useState, useRef, Suspense } from 'react';
+import React, { useState, useRef, useEffect, useCallback, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL ||
-  (typeof window !== 'undefined' ? `${window.location.origin}/api/v1` : 'http://localhost:3000/api/v1');
+function getApiBase(): string {
+  if (typeof window !== 'undefined') {
+    const { origin, hostname, port, protocol } = window.location;
+    if (port === '3002') {
+      return `${protocol}//${hostname}:3000/api/v1`;
+    }
+    return `${origin}/api/v1`;
+  }
+  return process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
+}
 
 const DOC_TYPES = [
   { id: 'prescription', label: '💊 Previous Prescription', icon: '💊' },
@@ -19,59 +26,135 @@ const DOC_TYPES = [
 interface UploadedDoc {
   name: string;
   url: string;
+  download_url?: string;
   type: string;
   icon: string;
 }
 
 function UploadContent() {
   const searchParams = useSearchParams();
-  const sessionId = searchParams?.get('session');
+  const sessionId = (searchParams?.get('session') || '').trim();
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [selectedType, setSelectedType] = useState('prescription');
   const [uploads, setUploads] = useState<UploadedDoc[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [loadingDocs, setLoadingDocs] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [done, setDone] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
-  const uploadFile = async (file: File) => {
+  const iconForType = (docType: string) =>
+    DOC_TYPES.find((d) => d.id === docType)?.icon || '📄';
+
+  const loadExistingDocuments = useCallback(async () => {
     if (!sessionId) return;
-    setUploading(true);
+    setLoadingDocs(true);
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('doc_type', selectedType);
-      const res = await fetch(`${API_URL}/sessions/${sessionId}/upload`, {
-        method: 'POST',
-        body: fd,
+      const res = await fetch(`${getApiBase()}/sessions/${encodeURIComponent(sessionId)}/documents`, {
+        cache: 'no-store',
       });
-      if (!res.ok) throw new Error('Upload failed');
+      if (!res.ok) return;
       const data = await res.json();
-      const docType = DOC_TYPES.find(d => d.id === selectedType);
-      setUploads(prev => [...prev, {
-        name: data.name,
-        url: data.url,
-        type: selectedType,
-        icon: docType?.icon || '📄',
-      }]);
-    } catch (e) {
-      alert('Upload failed. Please try again.');
+      if (Array.isArray(data?.documents)) {
+        setUploads(
+          data.documents.map((d: any) => ({
+            name: String(d.name || 'Document'),
+            url: String(d.url || ''),
+            download_url: d.download_url ? String(d.download_url) : undefined,
+            type: String(d.type || 'document'),
+            icon: iconForType(String(d.type || 'document')),
+          }))
+        );
+      }
+    } catch {
+      // Keep page usable even if initial hydrate fails
+    } finally {
+      setLoadingDocs(false);
+    }
+  }, [sessionId]);
+
+  useEffect(() => {
+    void loadExistingDocuments();
+  }, [loadExistingDocuments]);
+
+  const uploadFiles = async (fileList: FileList | File[]) => {
+    if (!sessionId) {
+      setErrorMsg('Missing session ID in URL. Please re-scan the QR code from the kiosk screen.');
+      return;
+    }
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    setUploading(true);
+    setErrorMsg('');
+    const apiBase = getApiBase();
+    try {
+      for (const file of files) {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('doc_type', selectedType);
+        const res = await fetch(`${apiBase}/sessions/${encodeURIComponent(sessionId)}/upload`, {
+          method: 'POST',
+          body: fd,
+        });
+        if (!res.ok) {
+          let detail = `Upload failed (HTTP ${res.status})`;
+          try {
+            const errJson = await res.json();
+            if (errJson?.detail) detail = String(errJson.detail);
+          } catch {
+            // ignore non-json error
+          }
+          throw new Error(detail);
+        }
+        const data = await res.json();
+        setUploads((prev) => [
+          ...prev,
+          {
+            name: String(data.name || file.name),
+            url: String(data.url || ''),
+            download_url: data.download_url ? String(data.download_url) : undefined,
+            type: String(data.type || selectedType),
+            icon: iconForType(String(data.type || selectedType)),
+          },
+        ]);
+      }
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Upload failed. Please try again.');
     } finally {
       setUploading(false);
     }
   };
 
+  const handleDeleteDoc = async (docName: string) => {
+    if (!sessionId || !docName) return;
+    setErrorMsg('');
+    try {
+      const res = await fetch(
+        `${getApiBase()}/sessions/${encodeURIComponent(sessionId)}/documents/${encodeURIComponent(docName)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) throw new Error('Could not remove document');
+      setUploads((prev) => prev.filter((d) => d.name !== docName));
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to remove document');
+    }
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) uploadFile(file);
+    if (e.target.files && e.target.files.length > 0) {
+      void uploadFiles(e.target.files);
+    }
     e.target.value = '';
   };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) uploadFile(file);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void uploadFiles(e.dataTransfer.files);
+    }
   };
 
   if (done) {
@@ -125,6 +208,26 @@ function UploadContent() {
 
       <div style={{ padding: '24px 20px', maxWidth: 480, margin: '0 auto' }}>
 
+        {!sessionId && (
+          <div style={{
+            marginBottom: 16, padding: '14px 16px', borderRadius: 12,
+            background: 'rgba(217, 22, 54, 0.14)', border: '1px solid rgba(217, 22, 54, 0.45)',
+            color: '#ff8a9e', fontFamily: "'Space Grotesk'", fontSize: 13, lineHeight: 1.5,
+          }}>
+            <strong>Missing session ID.</strong> Open this page by scanning the QR code shown on the kiosk screen so your files sync to your ticket.
+          </div>
+        )}
+
+        {errorMsg && (
+          <div style={{
+            marginBottom: 16, padding: '12px 14px', borderRadius: 12,
+            background: 'rgba(255, 69, 58, 0.14)', border: '1px solid rgba(255, 69, 58, 0.45)',
+            color: '#ff8a9e', fontFamily: "'Space Grotesk'", fontSize: 13,
+          }}>
+            {errorMsg}
+          </div>
+        )}
+
         {/* Document Type Selector */}
         <div style={{ marginBottom: 20 }}>
           <p style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: '#999', fontWeight: 700, letterSpacing: '.08em', textTransform: 'uppercase', marginBottom: 12 }}>
@@ -133,6 +236,7 @@ function UploadContent() {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             {DOC_TYPES.map(t => (
               <button
+                type="button"
                 key={t.id}
                 onClick={() => setSelectedType(t.id)}
                 style={{
@@ -154,52 +258,53 @@ function UploadContent() {
           onDragOver={e => { e.preventDefault(); setDragOver(true); }}
           onDragLeave={() => setDragOver(false)}
           onDrop={handleDrop}
-          onClick={() => !uploading && fileRef.current?.click()}
+          onClick={() => !uploading && sessionId && fileRef.current?.click()}
           style={{
             border: `2px dashed ${dragOver ? '#D91636' : uploading ? '#30d158' : 'rgba(255,255,255,0.15)'}`,
             borderRadius: 16, padding: '36px 20px', textAlign: 'center',
             background: dragOver ? 'rgba(217,22,54,0.06)' : 'rgba(255,255,255,0.02)',
-            cursor: uploading ? 'wait' : 'pointer',
+            cursor: !sessionId ? 'not-allowed' : uploading ? 'wait' : 'pointer',
+            opacity: !sessionId ? 0.55 : 1,
             transition: 'all 0.2s', marginBottom: 20,
           }}
         >
           <input
             ref={fileRef}
             type="file"
-            accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.heic"
+            multiple
+            accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.heic,.webp,.txt,.doc,.docx"
             onChange={handleFileChange}
             style={{ display: 'none' }}
-            capture="environment"
           />
           {uploading ? (
             <>
               <div style={{ fontSize: 36, marginBottom: 8 }}>⏳</div>
               <p style={{ fontFamily: "'Space Grotesk'", color: '#30d158', fontWeight: 700, fontSize: 15 }}>
-                Uploading…
+                Uploading & syncing to kiosk…
               </p>
             </>
           ) : (
             <>
               <div style={{ fontSize: 40, marginBottom: 10 }}>📷</div>
               <p style={{ fontFamily: "'Space Grotesk'", color: '#ccc', fontWeight: 700, fontSize: 15, marginBottom: 4 }}>
-                Tap to take photo or choose file
+                Tap to choose file(s) or take photo
               </p>
               <p style={{ fontFamily: "'Space Grotesk'", color: '#555', fontSize: 12 }}>
-                JPG, PNG, PDF, HEIC supported
+                JPG, PNG, PDF, HEIC, DOC supported
               </p>
             </>
           )}
         </div>
 
         {/* Uploaded List */}
-        {uploads.length > 0 && (
+        {(uploads.length > 0 || loadingDocs) && (
           <div style={{ marginBottom: 20 }}>
             <p style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: '#999', fontWeight: 700, letterSpacing: '.08em', textTransform: 'uppercase', marginBottom: 10 }}>
-              Uploaded ({uploads.length})
+              {loadingDocs && uploads.length === 0 ? 'Syncing uploaded files…' : `Uploaded (${uploads.length})`}
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {uploads.map((doc, i) => (
-                <div key={i} style={{
+                <div key={`${doc.name}-${i}`} style={{
                   display: 'flex', alignItems: 'center', gap: 12, padding: '12px 14px',
                   background: 'rgba(48,209,88,0.06)', border: '1px solid rgba(48,209,88,0.2)',
                   borderRadius: 10,
@@ -210,10 +315,21 @@ function UploadContent() {
                       {doc.name}
                     </div>
                     <div style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: '#888', textTransform: 'uppercase' }}>
-                      {doc.type}
+                      {doc.type.replace(/_/g, ' ')}
                     </div>
                   </div>
                   <span style={{ color: '#30d158', fontSize: 18 }}>✓</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteDoc(doc.name)}
+                    style={{
+                      padding: '4px 8px', borderRadius: 6, background: 'rgba(255, 80, 80, 0.14)',
+                      border: '1px solid rgba(255, 80, 80, 0.35)', color: '#ff8a9e',
+                      fontFamily: "'Space Grotesk'", fontSize: 11, fontWeight: 700, cursor: 'pointer',
+                    }}
+                  >
+                    Remove
+                  </button>
                 </div>
               ))}
             </div>

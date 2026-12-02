@@ -76,6 +76,49 @@ def resolve_best_local_qwen_id() -> str:
 
 _LOCAL_MODEL_ID = resolve_best_local_qwen_id()
 
+_PHONE_PII_RE = re.compile(r"(?<!\d)(?:\+?\d{1,3}[\s\-]?)?\d{10,12}(?!\d)")
+_EMAIL_PII_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+_AADHAAR_PII_RE = re.compile(r"\b\d{4}[\s\-]\d{4}[\s\-]\d{4}\b")
+_REG_REF_PII_RE = re.compile(r"\b(?:REG#|VOICE-)[A-Za-z0-9]+\b", re.IGNORECASE)
+
+
+def get_active_ai_mode() -> str:
+    """Resolve runtime AI mode: 'local', 'huggingface', or 'simple'."""
+    try:
+        from app.core.config import settings
+        cfg_mode = str(settings.CONFIG.get("ai_mode") or "").strip().lower()
+    except Exception:
+        cfg_mode = ""
+    mode = (cfg_mode or os.getenv("REKOV_AI_MODE", "local")).strip().lower()
+    return mode if mode in ("local", "huggingface", "simple") else "local"
+
+
+def redact_pii(text: str, extra_names: Optional[List[str]] = None) -> str:
+    """Scrub personal identifiers (phones, emails, IDs, patient names) before any LLM prompt."""
+    out = str(text or "")
+    if not out:
+        return ""
+    out = _PHONE_PII_RE.sub("[REDACTED_PHONE]", out)
+    out = _EMAIL_PII_RE.sub("[REDACTED_EMAIL]", out)
+    out = _AADHAAR_PII_RE.sub("[REDACTED_ID]", out)
+    out = _REG_REF_PII_RE.sub("[REDACTED_REF]", out)
+    if extra_names:
+        for name in extra_names:
+            clean_n = str(name or "").strip()
+            if len(clean_n) >= 3:
+                out = re.sub(r"\b" + re.escape(clean_n) + r"\b", "Patient", out, flags=re.IGNORECASE)
+                for part in clean_n.split():
+                    if len(part) >= 4:
+                        out = re.sub(r"\b" + re.escape(part) + r"\b", "Patient", out, flags=re.IGNORECASE)
+    return out
+
+
+def _sanitize_messages_no_pii(messages: List[dict], extra_names: Optional[List[str]] = None) -> List[dict]:
+    return [
+        {"role": m.get("role", "user"), "content": redact_pii(m.get("content", ""), extra_names=extra_names)}
+        for m in messages
+    ]
+
 _llm_lock = threading.Lock()
 _gen_lock = threading.Lock()
 _local_tokenizer = None
@@ -94,6 +137,15 @@ def clean_room_label(room: Any) -> str:
     if re.match(r"^(room|er bay|bay|counter|ward|icu|lab)\b", s, flags=re.IGNORECASE):
         return s
     return f"Room {s}"
+
+
+def clean_doctor_name(name: Any) -> str:
+    """Return doctor name with a single 'Dr.' prefix (prevents 'Dr. Dr. ...')."""
+    s = str(name or "").strip()
+    if not s or s == "?":
+        return "Duty Specialist"
+    s = re.sub(r"^(?:dr\.?\s+|doctor\s+)+", "", s, flags=re.IGNORECASE).strip()
+    return f"Dr. {s}" if s else "Duty Specialist"
 
 
 def clean_fee_value(fee: Any) -> str:
@@ -116,7 +168,8 @@ def clean_reply_text(text: str, finish_sentence: bool = False) -> str:
     out = re.sub(r"(?<!\*)\*(?!\*)(.*?)\*", r"\1", out)
     out = re.sub(r"^#{1,6}\s*", "", out, flags=re.MULTILINE)
     out = out.replace("`", "")
-    out = re.sub(r"\s{2,}", " ", out).strip()
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
     # If truncated mid-sentence or ending on a dangling title like "Dr.", trim cleanly to the last complete sentence
     if finish_sentence and out and (out[-1] not in ".!?" or re.search(r"\b(?:Dr|Mr|Mrs|Ms|St|Rs)\.$", out)):
         sentence_ends = list(re.finditer(r"(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bRs)(?<!\bSt)[.!?](?=\s|$)", out))
@@ -253,7 +306,7 @@ def _select_rag_records(
         top_docs = avail[:3]
 
     top_combos: List[dict] = []
-    if combos and any(k in lower for k in ["package", "combo", "checkup", "plan", "price", "cost", "fee", "rate", "test", "health check"]):
+    if combos and any(k in lower for k in ["package", "combo", "checkup", "plan", "price", "cost", "fee", "fees", "rate", "test", "health check", "kitna", "kharcha", "paisa", "daam"]):
         top_combos = combos[:4]
 
     return top_depts, top_docs, top_combos
@@ -270,6 +323,8 @@ def build_rag_system_prompt(
     matched_dept_id: Optional[str] = None,
     pending_action: Optional[dict] = None,
     last_ticket: Optional[dict] = None,
+    clinical_hint: Optional[str] = None,
+    include_pii: bool = False,
 ) -> str:
     top_depts, top_docs, top_combos = _select_rag_records(
         user_message, departments, doctors, combos, matched_dept_id=matched_dept_id
@@ -278,45 +333,53 @@ def build_rag_system_prompt(
 
     lines = [
         "You are RITMO, MediVERSE Hospital's AI Receptionist.",
-        "Live on-duty doctors, rooms, wait times, and consultation fees are listed below. Answer directly in 1-2 short plain sentences naming the real doctor, room, and Rs fee (no markdown ** or emojis). Match user language.",
+        "Live on-duty doctors, rooms, wait times, and fees are listed below. Answer in 1-2 short complete sentences naming the real doctor, room, wait time, and Rs fee, and ask if they want to book.",
     ]
 
-    if lang in ("hi", "hinglish"):
-        lines.append("Hinglish guide: bukhar=fever, sardi/khansi=cold/cough, sar dard=headache, pet dard=stomach pain, seena=chest.")
+    if clinical_hint:
+        lines.append(f"Patient Symptom Meaning: {clinical_hint}.")
 
     if screen_context:
         step = screen_context.get("step") or ""
-        pname = screen_context.get("patient_name") or ""
         sel_dept = screen_context.get("selected_department") or ""
         sel_doc = screen_context.get("selected_doctor") or ""
-        sc_bits = [b for b in [f"Screen={step}" if step else "", f"Name={pname}" if pname else "", f"Dept={sel_dept}" if sel_dept else "", f"Doc={sel_doc}" if sel_doc else ""] if b]
+        sc_bits = [b for b in [f"Screen={step}" if step else "", f"Dept={sel_dept}" if sel_dept else "", f"Doc={sel_doc}" if sel_doc else ""] if b]
+        if include_pii and screen_context.get("patient_name"):
+            sc_bits.append(f"Name={screen_context.get('patient_name')}")
         if sc_bits:
-            lines.append("Kiosk: " + ", ".join(sc_bits))
+            lines.append("Kiosk Context: " + ", ".join(sc_bits))
 
     if pending_action:
         lines.append(
-            f"Pending Booking: {pending_action.get('doctor_name', '')} ({pending_action.get('dept_id', '')}, stage={pending_action.get('stage', '')})."
+            f"Pending Selection: {pending_action.get('doctor_name', '')} ({pending_action.get('dept_id', '')}, stage={pending_action.get('stage', '')})."
         )
 
     if last_ticket and isinstance(last_ticket, dict):
-        lines.append(
-            "Confirmed Ticket: "
-            f"Token={last_ticket.get('token_number', '?')}, "
-            f"Patient={last_ticket.get('patient_name', 'Guest')}, "
-            f"Doctor={last_ticket.get('doctor_name', '?')}, "
-            f"Dept={last_ticket.get('department_name', '?')}, "
-            f"{clean_room_label(last_ticket.get('room_number', '?'))}, "
-            f"Fee=Rs {clean_fee_value(last_ticket.get('total_fee', 0))}."
+        t_bits = [
+            f"Doctor={last_ticket.get('doctor_name', '?')}",
+            f"Dept={last_ticket.get('department_name', '?')}",
+            clean_room_label(last_ticket.get("room_number", "?")),
+            f"Fee=Rs {clean_fee_value(last_ticket.get('total_fee', 0))}",
+        ]
+        if include_pii:
+            t_bits.insert(0, f"Token={last_ticket.get('token_number', '?')}")
+        lines.append("Current Visit Context: " + ", ".join(t_bits) + ".")
+
+    if top_depts:
+        dept_summary = "; ".join(
+            f"{d.get('name', '?')} ({d.get('code', '?')}, wait ~{d.get('wait_time_minutes', '10')} min)"
+            for d in top_depts[:4]
         )
+        lines.append("Matching Departments: " + dept_summary)
 
     doc_entries = [
-        f"{doc.get('name', '?')} ({dept_lookup.get(doc.get('department_id'), 'Specialist')}, {clean_room_label(doc.get('room_number'))}, Consultation Fee: Rs {clean_fee_value(doc.get('consultation_fee'))}, Wait: {doc.get('estimated_wait_minutes', '?')} min)"
+        f"{doc.get('name', '?')} ({dept_lookup.get(doc.get('department_id'), 'Specialist')}, {clean_room_label(doc.get('room_number'))}, Fee: Rs {clean_fee_value(doc.get('consultation_fee'))}, Wait: {doc.get('estimated_wait_minutes', '?')}m)"
         for doc in top_docs[:2]
     ]
     if matched_dept_id and doc_entries:
         b_dept = dept_lookup.get(matched_dept_id, "Specialist Care")
-        lines.append(f"On-Duty {b_dept} Doctors Right Now: " + "; ".join(doc_entries) + ". Recommend the doctor, room, Consultation Fee, wait time, and ask if they want to book.")
-    else:
+        lines.append(f"On-Duty {b_dept} Doctors Right Now: " + "; ".join(doc_entries) + ". Recommend the doctor, room, Consultation Fee, wait time, and help them decide.")
+    elif doc_entries:
         lines.append("On-Duty Doctors Right Now: " + "; ".join(doc_entries))
 
     if top_combos:
@@ -324,7 +387,7 @@ def build_rag_system_prompt(
             f"{c.get('title', '?')} Rs {clean_fee_value(c.get('price'))}" for c in top_combos[:3]
         ))
 
-    if recent_tickets and not matched_dept_id and any(k in (user_message or "").lower() for k in ["ticket", "token", "queue", "status"]):
+    if include_pii and recent_tickets and not matched_dept_id and any(k in (user_message or "").lower() for k in ["ticket", "token", "queue", "status"]):
         lines.append("Recent Queue: " + "; ".join(
             f"{t.token_number} ({t.status})" for t in recent_tickets[:2]
         ))
@@ -386,8 +449,10 @@ def _call_cloud_openai_compatible(messages: List[dict], hf_token: str = "") -> O
                 if choices and choices[0].get("message", {}).get("content"):
                     return choices[0]["message"]["content"].strip(), f"online:{model}"
             elif r.status_code in (401, 402, 403):
-                print(f"[LLM] {name} returned {r.status_code}; cooling down provider.")
-                _set_cooldown(name, 300.0)
+                cooldown_secs = 3600.0 if r.status_code == 402 else 300.0
+                reason = " (credits/quota exhausted)" if r.status_code == 402 else ""
+                print(f"[LLM] {name} returned {r.status_code}{reason}; cooling down provider for {int(cooldown_secs)}s.")
+                _set_cooldown(name, cooldown_secs)
                 if name == "hf":
                     break
             else:
@@ -400,7 +465,7 @@ def _call_cloud_openai_compatible(messages: List[dict], hf_token: str = "") -> O
     return None
 
 
-def _call_local_qwen(messages: List[dict], max_new_tokens: int = 56, max_time: float = 14.0) -> Optional[str]:
+def _call_local_qwen(messages: List[dict], max_new_tokens: int = 64, max_time: float = 22.0) -> Optional[str]:
     tok, mod = _ensure_local_qwen()
     if tok is None or mod is None:
         return None
@@ -438,21 +503,52 @@ def generate_llm_reply(
     offline_only: Optional[bool] = None,
     max_new_tokens: int = 64,
     max_history: int = 2,
+    force_qwen: bool = False,
+    extra_pii_names: Optional[List[str]] = None,
 ) -> Tuple[Optional[str], str]:
     """
     Run Qwen's best available online or offline model and return `(cleaned_reply, backend_name)`.
-    When `offline_only` (or `REKOV_OFFLINE_FIRST=1`), runs Local Ollama / Local Qwen directly in ~1.5-3s.
+    - Always scrubs personal identifiers (`redact_pii`) before sending context to any LLM.
+    - Respects `ai_mode`:
+      * `'simple'`: stays silent (`None, 'simple:scripted'`) unless `force_qwen=True` (user clicked Ask to Qwen),
+        then picks whichever ready backend responds first, mostly local-focused (Ollama / local Qwen first, HF fallback).
+      * `'local'`: Ollama -> Local Qwen only.
+      * `'huggingface'`: Cloud (HF / OpenAI / Groq / OpenRouter) -> Ollama -> Local Qwen fallback.
     """
     global _active_backend_name
 
-    messages: List[dict] = [{"role": "system", "content": system_prompt}]
+    active_mode = get_active_ai_mode()
+    if active_mode == "simple" and not force_qwen:
+        return None, "simple:scripted"
+
+    raw_messages: List[dict] = [{"role": "system", "content": system_prompt}]
     prior = history[:-1] if history and history[-1].get("role") == "user" else history
     for m in prior[-max_history:]:
         role = m.get("role")
         content = (m.get("content") or "").strip()
         if role in ("user", "assistant") and content:
-            messages.append({"role": role, "content": content})
-    messages.append({"role": "user", "content": user_message})
+            raw_messages.append({"role": role, "content": content})
+    raw_messages.append({"role": "user", "content": user_message})
+    messages = _sanitize_messages_no_pii(raw_messages, extra_names=extra_pii_names)
+
+    def _try_cloud() -> Optional[Tuple[str, str]]:
+        cloud_res = _call_cloud_openai_compatible(messages, hf_token=hf_token)
+        if cloud_res:
+            raw_txt, cloud_label = cloud_res if isinstance(cloud_res, tuple) else (cloud_res, "online:Qwen")
+            return clean_reply_text(raw_txt, finish_sentence=True), cloud_label
+        return None
+
+    def _try_ollama() -> Optional[Tuple[str, str]]:
+        raw = _call_ollama(messages)
+        if raw:
+            return clean_reply_text(raw, finish_sentence=True), "offline:ollama-qwen"
+        return None
+
+    def _try_local() -> Optional[Tuple[str, str]]:
+        raw = _call_local_qwen(messages, max_new_tokens=max_new_tokens)
+        if raw:
+            return clean_reply_text(raw, finish_sentence=True), f"offline:{_LOCAL_MODEL_ID}"
+        return None
 
     prefer_offline = (
         offline_only
@@ -460,21 +556,22 @@ def generate_llm_reply(
         else os.getenv("REKOV_OFFLINE_FIRST", "0").strip().lower() in ("1", "true", "yes")
     )
 
-    if not prefer_offline:
-        cloud_res = _call_cloud_openai_compatible(messages, hf_token=hf_token)
-        if cloud_res:
-            raw_txt, cloud_label = cloud_res if isinstance(cloud_res, tuple) else (cloud_res, "online:Qwen")
-            _active_backend_name = cloud_label
-            return clean_reply_text(raw_txt, finish_sentence=True), cloud_label
+    if active_mode == "local" or prefer_offline:
+        cascade = (_try_ollama, _try_local) if offline_only else (_try_ollama, _try_local, _try_cloud)
+    elif active_mode == "simple":
+        # Mostly local-focused cascade, falling back seamlessly to pre-configured HF if local isn't cached/ready
+        if _local_model is not None or _snapshot_has_complete_weights(_LOCAL_MODEL_ID):
+            cascade = (_try_ollama, _try_local, _try_cloud)
+        else:
+            cascade = (_try_ollama, _try_cloud, _try_local)
+    else:
+        # huggingface mode
+        cascade = (_try_cloud, _try_ollama, _try_local)
 
-    raw = _call_ollama(messages)
-    if raw:
-        _active_backend_name = "offline:ollama-qwen"
-        return clean_reply_text(raw, finish_sentence=True), _active_backend_name
-
-    raw = _call_local_qwen(messages, max_new_tokens=max_new_tokens)
-    if raw:
-        _active_backend_name = f"offline:{_LOCAL_MODEL_ID}"
-        return clean_reply_text(raw, finish_sentence=True), _active_backend_name
+    for step_fn in cascade:
+        hit = step_fn()
+        if hit and hit[0]:
+            _active_backend_name = hit[1]
+            return hit
 
     return None, "offline:fallback"

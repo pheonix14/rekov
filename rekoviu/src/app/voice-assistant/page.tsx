@@ -41,7 +41,7 @@ function VoiceAssistantContent() {
     toggleCall,
     toggleMute,
     sendTextMessage,
-    interruptAI,
+    processingElapsed,
     addMessage,
     isIvrMode
   } = useVoiceCall();
@@ -62,7 +62,8 @@ function VoiceAssistantContent() {
           const stored = localStorage.getItem('current_ticket');
           if (stored) {
             const t = JSON.parse(stored);
-            ticketContext = `Token: ${t.token_number} | Dr. ${t.doctor_name} | ${t.room_number}`;
+            const docName = /^dr\.?\s/i.test(t.doctor_name || '') ? t.doctor_name : `Dr. ${t.doctor_name}`;
+            ticketContext = `Token: ${t.token_number} | ${docName} | ${t.room_number}`;
           }
         } catch {}
       }
@@ -107,9 +108,9 @@ function VoiceAssistantContent() {
   const statusText = isMuted
     ? 'MIC MUTED'
     : isAISpeaking
-    ? (isIvrMode ? 'IVR SPEAKING...' : 'AI SPEAKING...')
+    ? (isIvrMode ? 'IVR SPEAKING — PLEASE WAIT...' : 'AI SPEAKING — PLEASE WAIT...')
     : isThinking
-    ? 'THINKING...'
+    ? `PROCESSING${processingElapsed > 0 ? ` (${processingElapsed}s)` : ''}...`
     : liveTranscript
     ? `WORD DETECTED: "${liveTranscript}"`
     : isUserSpeaking
@@ -288,20 +289,6 @@ function VoiceAssistantContent() {
 
           {/* Controls Bar */}
           <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
-            {/* Interrupt AI Button */}
-            {isAISpeaking && (
-              <button
-                onClick={interruptAI}
-                style={{
-                  padding: '12px 20px', borderRadius: 24, background: 'rgba(255, 159, 10, 0.2)',
-                  border: '1px solid #ff9f0a', color: '#ff9f0a', fontFamily: "'Space Grotesk', sans-serif",
-                  fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8
-                }}
-              >
-                [HALT] INTERRUPT AI
-              </button>
-            )}
-
             {/* Mute Button */}
             <button
               onClick={toggleMute}

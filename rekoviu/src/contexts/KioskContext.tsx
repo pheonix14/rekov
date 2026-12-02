@@ -53,12 +53,28 @@ export interface StepTimestamps {
   vitals?: string;
 }
 
+export interface ScanAutofillMeta {
+  documentType?: string | null;
+  matchedDoctorId?: string | null;
+  matchedDoctorName?: string | null;
+  matchedDoctorRoom?: string | null;
+  matchedDeptId?: string | null;
+  matchedDeptName?: string | null;
+  matchedDoctorDb?: boolean;
+  matchedDepartmentDb?: boolean;
+  autoFilledDept?: boolean;
+  autoFilledDoctor?: boolean;
+  autoFilledDetails?: boolean;
+  autoFilledVitals?: boolean;
+}
+
 const KIOSK_NAV_HANDOFF_KEY = 'rekov_nav_handoff_v1';
 
 interface StoredKioskState {
   sessionId?: string;
   patientName: string;
   patientPhone: string;
+  phoneSkipped?: boolean;
   patientAge: number | null;
   patientGender: string;
   attachedDocs: AttachedDocument[];
@@ -67,6 +83,7 @@ interface StoredKioskState {
   selectedCombos: string[];
   vitals: VitalsInput;
   savedAt: StepTimestamps;
+  scanAutofillMeta?: ScanAutofillMeta | null;
   lastSyncedAt?: string;
 }
 
@@ -109,6 +126,7 @@ interface KioskContextValue {
   // Recorded form data
   patientName: string;
   patientPhone: string;
+  phoneSkipped: boolean;
   patientAge: number | null;
   patientGender: string;
   attachedDocs: AttachedDocument[];
@@ -117,10 +135,12 @@ interface KioskContextValue {
   selectedCombos: string[];
   vitals: VitalsInput;
   savedAt: StepTimestamps;
+  scanAutofillMeta: ScanAutofillMeta | null;
   lastSyncedAt: string | null;
 
   // Setters
   updateIdentity: (field: 'name' | 'phone', val: string) => void;
+  skipPhone: (skip?: boolean) => void;
   updateDetails: (fields: { age?: number | null; gender?: string }) => void;
   addAttachedDoc: (doc: AttachedDocument) => void;
   removeAttachedDoc: (index: number) => void;
@@ -182,6 +202,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
 
   const [patientName, setPatientName] = useState('');
   const [patientPhone, setPatientPhone] = useState('');
+  const [phoneSkipped, setPhoneSkipped] = useState(false);
   const [patientAge, setPatientAge] = useState<number | null>(null);
   const [patientGender, setPatientGender] = useState<string>('');
   const [attachedDocs, setAttachedDocs] = useState<AttachedDocument[]>([]);
@@ -193,7 +214,13 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
   const [selectedCombos, setSelectedCombos] = useState<string[]>([]);
   const [vitals, setVitals] = useState<VitalsInput>(DEFAULT_VITALS);
   const [savedAt, setSavedAt] = useState<StepTimestamps>({});
+  const [scanAutofillMeta, setScanAutofillMeta] = useState<ScanAutofillMeta | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
+  const doctorsRef = useRef<Doctor[]>([]);
+  const departmentsRef = useRef<Department[]>([]);
+  doctorsRef.current = doctors;
+  departmentsRef.current = departments;
 
   const [submitting, setSubmitting] = useState(false);
   const [ticket, setTicket] = useState<QueueTicket | null>(null);
@@ -256,6 +283,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
             setSessionId(handoff.sessionId);
             if (handoff.patientName) setPatientName(handoff.patientName);
             if (handoff.patientPhone) setPatientPhone(handoff.patientPhone);
+            if (typeof handoff.phoneSkipped === 'boolean') setPhoneSkipped(handoff.phoneSkipped);
             if (handoff.patientAge !== undefined) setPatientAge(handoff.patientAge);
             if (handoff.patientGender) setPatientGender(handoff.patientGender);
             if (Array.isArray(handoff.attachedDocs)) setAttachedDocs(handoff.attachedDocs);
@@ -264,6 +292,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
             if (Array.isArray(handoff.selectedCombos)) setSelectedCombos(handoff.selectedCombos);
             if (handoff.vitals) setVitals(handoff.vitals);
             if (handoff.savedAt) setSavedAt(handoff.savedAt);
+            if (handoff.scanAutofillMeta !== undefined) setScanAutofillMeta(handoff.scanAutofillMeta);
             return;
           }
         }
@@ -351,7 +380,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       const telSymptoms = localStorage.getItem('telegram_symptoms');
 
       if (whatsappPhone) {
-        setPatientPhone(whatsappPhone);
+        setPatientPhone(whatsappPhone.replace(/\D/g, '').slice(-10));
         localStorage.removeItem('whatsapp_phone');
       }
       if (telName) {
@@ -425,8 +454,13 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
   // ── Field setters with server event recording ──────────────────────────────
   const updateIdentity = useCallback(
     (field: 'name' | 'phone', val: string) => {
-      if (field === 'name') setPatientName(val);
-      else setPatientPhone(val);
+      if (field === 'name') {
+        setPatientName(val);
+      } else {
+        const cleanDigits = val.replace(/\D/g, '').slice(0, 10);
+        setPatientPhone(cleanDigits);
+        if (cleanDigits.length > 0) setPhoneSkipped(false);
+      }
 
       // Instant real-time broadcast to Voice AI overlay
       if (typeof window !== 'undefined') {
@@ -458,6 +492,24 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       }, 450);
     },
     [sessionId, pathname, patientName, patientPhone]
+  );
+
+  const skipPhone = useCallback(
+    (skip = true) => {
+      setPhoneSkipped(skip);
+      if (skip) setPatientPhone('');
+      if (sessionId) {
+        logSessionEvent({
+          session_id: sessionId,
+          event_type: 'click',
+          page: '/kiosk/identity',
+          element: 'skip-phone',
+          value: skip ? 'skipped' : 'unskipped',
+        });
+        setLastSyncedAt(new Date().toISOString());
+      }
+    },
+    [sessionId]
   );
 
   const updateDetails = useCallback(
@@ -540,19 +592,110 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     const handleApplyScan = (e: any) => {
       const d = e.detail || {};
       if (d.patient_name) setPatientName(String(d.patient_name));
-      if (d.phone) setPatientPhone(String(d.phone));
+      if (d.phone) {
+        setPatientPhone(String(d.phone).replace(/\D/g, '').slice(-10));
+        setPhoneSkipped(false);
+      }
       if (typeof d.age === 'number' && d.age > 0) setPatientAge(d.age);
       if (d.gender) setPatientGender(String(d.gender));
       if (d.national_id) setPatientNationalId(String(d.national_id));
       if (typeof d.insurance_member === 'boolean') setInsuranceMember(d.insurance_member);
       if (d.insurance_id) setInsuranceId(String(d.insurance_id));
-      if (d.department_id) setSelectedDepId(String(d.department_id));
-      if (d.vitals || (Array.isArray(d.symptoms) && d.symptoms.length > 0)) {
+
+      // Match scanned Doctor and/or Department against loaded hospital database catalog
+      const liveDocs = doctorsRef.current;
+      const liveDepts = departmentsRef.current;
+      const cleanDocName = (raw?: string | null) =>
+        String(raw || '')
+          .toLowerCase()
+          .replace(/\b(?:dr|doctor|prof|mbbs|md|ms|dm|mch|dnb)\b\.?/gi, ' ')
+          .replace(/[^a-z\s]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+      let matchedDoc: Doctor | undefined =
+        d.doctor_id ? liveDocs.find((doc) => doc.id === String(d.doctor_id)) : undefined;
+      if (!matchedDoc && d.doctor_name) {
+        const target = cleanDocName(d.doctor_name);
+        if (target) {
+          const tTokens = target.split(' ').filter(Boolean);
+          matchedDoc = liveDocs.find((doc) => {
+            const dClean = cleanDocName(doc.name);
+            return dClean === target || (tTokens.length >= 2 && tTokens.every((tok) => dClean.includes(tok)));
+          });
+        }
+      }
+
+      let matchedDepId: string | null = null;
+      if (matchedDoc?.department_id) {
+        matchedDepId = matchedDoc.department_id;
+      } else if (d.department_id) {
+        matchedDepId = String(d.department_id);
+      } else if (d.department_name) {
+        const dNameLow = String(d.department_name).toLowerCase().trim();
+        const foundDep = liveDepts.find(
+          (dep) => dep.name.toLowerCase() === dNameLow || dep.name.toLowerCase().includes(dNameLow)
+        );
+        if (foundDep) matchedDepId = foundDep.id;
+      }
+
+      const matchedDepObj = matchedDepId ? liveDepts.find((dep) => dep.id === matchedDepId) : undefined;
+      const nowIso = new Date().toISOString();
+      const savedPatch: Partial<StepTimestamps> = {};
+
+      const resolvedDocId = matchedDoc?.id || (d.doctor_id && d.matched_doctor_db ? String(d.doctor_id) : null);
+
+      if (matchedDepId) {
+        setSelectedDepId(matchedDepId);
+        savedPatch.service = nowIso;
+      }
+      if (resolvedDocId) {
+        setSelectedDocId(resolvedDocId);
+        savedPatch.doctor = nowIso;
+      } else if (matchedDepId) {
+        // Ensure stale doctor from another department isn't kept if dept changed via scan
+        setSelectedDocId((prevDoc) => {
+          const prevObj = liveDocs.find((doc) => doc.id === prevDoc);
+          return prevObj && prevObj.department_id === matchedDepId ? prevDoc : null;
+        });
+      }
+
+      const hasAge = typeof d.age === 'number' && d.age > 0;
+      const hasGender = Boolean(d.gender && String(d.gender).trim());
+      if (hasAge && hasGender) {
+        savedPatch.details = nowIso;
+      }
+
+      const hasVitals = Boolean(d.vitals && Object.keys(d.vitals).length > 0);
+      const hasSymptoms = Array.isArray(d.symptoms) && d.symptoms.length > 0;
+      if (hasVitals || hasSymptoms) {
         setVitals((prev) => ({
           ...prev,
           ...(d.vitals || {}),
-          symptoms: Array.isArray(d.symptoms) && d.symptoms.length > 0 ? d.symptoms : prev.symptoms,
+          symptoms: hasSymptoms ? d.symptoms : prev.symptoms,
         }));
+        savedPatch.vitals = nowIso;
+      }
+
+      if (Object.keys(savedPatch).length > 0) {
+        setSavedAt((prev) => ({ ...prev, ...savedPatch }));
+      }
+
+      if (matchedDepId || resolvedDocId || d.matched_doctor_db || d.matched_department_db) {
+        setScanAutofillMeta({
+          documentType: d.document_type || null,
+          matchedDoctorId: resolvedDocId,
+          matchedDoctorName: matchedDoc?.name || (d.matched_doctor_db ? d.doctor_name : null) || null,
+          matchedDoctorRoom: matchedDoc?.room_number || d.doctor_room || null,
+          matchedDeptId: matchedDepId,
+          matchedDeptName: matchedDepObj?.name || d.department_name || null,
+          matchedDoctorDb: Boolean(matchedDoc || d.matched_doctor_db),
+          matchedDepartmentDb: Boolean(matchedDepObj || d.matched_department_db || matchedDepId),
+          autoFilledDept: Boolean(matchedDepId),
+          autoFilledDoctor: Boolean(resolvedDocId),
+          autoFilledDetails: hasAge && hasGender,
+          autoFilledVitals: hasVitals || hasSymptoms,
+        });
       }
     };
 
@@ -568,6 +711,9 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     (depId: string) => {
       setSelectedDepId(depId);
       setSelectedDocId(null); // reset doctor if switching department
+      setScanAutofillMeta((prev) =>
+        prev && prev.matchedDeptId === depId ? { ...prev, autoFilledDoctor: false } : null
+      );
       setSavedAt((prev) => ({ ...prev, service: new Date().toISOString() }));
       if (sessionId) {
         logSessionEvent({
@@ -658,7 +804,8 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     return getBaseFee() + getCombosTotal();
   }, [getBaseFee, getCombosTotal]);
 
-  const isIdentityComplete = Boolean(patientName.trim() && patientPhone.trim());
+  const hasValidPhone = phoneSkipped || /^\d{10}$/.test(patientPhone.trim());
+  const isIdentityComplete = Boolean(patientName.trim() && hasValidPhone);
   const isDetailsComplete = Boolean(
     patientAge !== null && patientAge >= 1 && patientAge <= 120 && patientGender.trim().length > 0
   );
@@ -686,7 +833,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
         patient: {
           national_id: patientNationalId || 'ID-' + Math.floor(100000 + Math.random() * 900000),
           full_name: patientName.trim() || 'Guest Patient',
-          phone: patientPhone.trim() || '0000000000',
+          phone: phoneSkipped ? '0000000000' : (patientPhone.trim() || '0000000000'),
           age: patientAge !== null && patientAge >= 1 ? patientAge : 35,
           gender: patientGender || 'Other',
           insurance_member: insuranceMember,
@@ -697,7 +844,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
         attached_docs: attachedDocs,
       };
     },
-    [selectedDepId, selectedDocId, selectedCombos, vitals, patientName, patientPhone, patientAge, patientGender, patientNationalId, insuranceMember, insuranceId, sessionId, attachedDocs]
+    [selectedDepId, selectedDocId, selectedCombos, vitals, patientName, patientPhone, phoneSkipped, patientAge, patientGender, patientNationalId, insuranceMember, insuranceId, sessionId, attachedDocs]
   );
 
   // ── Animated Page Transition (real pathname-tracked progress bar + guaranteed non-stick fallback)
@@ -817,6 +964,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
                 sessionId,
                 patientName,
                 patientPhone,
+                phoneSkipped,
                 patientAge,
                 patientGender,
                 attachedDocs,
@@ -825,6 +973,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
                 selectedCombos,
                 vitals,
                 savedAt: nextSavedAt,
+                scanAutofillMeta,
               };
               sessionStorage.setItem(KIOSK_NAV_HANDOFF_KEY, JSON.stringify(snapshot));
             } catch {
@@ -845,6 +994,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       savedAt,
       patientName,
       patientPhone,
+      phoneSkipped,
       patientAge,
       patientGender,
       attachedDocs,
@@ -854,6 +1004,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       selectedDepId,
       selectedDocId,
       selectedCombos,
+      scanAutofillMeta,
       isServerReady,
     ]
   );
@@ -861,7 +1012,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
   // ── Submit full payload to server ──────────────────────────────────────────
   const submitToServer = useCallback(
     async (skipVitals = false) => {
-      if (submitting || !selectedDepId || !patientName.trim() || !patientPhone.trim()) return;
+      if (submitting || !selectedDepId || !patientName.trim() || (!phoneSkipped && !/^\d{10}$/.test(patientPhone.trim()))) return;
 
       setSubmitting(true);
       // Launch live database upload modal with progress percentage
@@ -976,6 +1127,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       selectedDepId,
       patientName,
       patientPhone,
+      phoneSkipped,
       buildServerPayload,
       sessionId,
       selectedCombos,
@@ -996,6 +1148,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     setSessionId(newId);
     setPatientName('');
     setPatientPhone('');
+    setPhoneSkipped(false);
     setPatientAge(null);
     setPatientGender('');
     setAttachedDocs([]);
@@ -1004,6 +1157,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     setSelectedCombos([]);
     setVitals(DEFAULT_VITALS);
     setSavedAt({});
+    setScanAutofillMeta(null);
     setLastSyncedAt(null);
     setTicket(null);
     setUploadState({
@@ -1025,6 +1179,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     }
     setPatientName('');
     setPatientPhone('');
+    setPhoneSkipped(false);
     setPatientAge(null);
     setPatientGender('');
     setAttachedDocs([]);
@@ -1033,6 +1188,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     setSelectedCombos([]);
     setVitals(DEFAULT_VITALS);
     setSavedAt({});
+    setScanAutofillMeta(null);
     setLastSyncedAt(null);
     setTicket(null);
     router.push('/');
@@ -1047,6 +1203,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       loadingCatalog,
       patientName,
       patientPhone,
+      phoneSkipped,
       patientAge,
       patientGender,
       attachedDocs,
@@ -1055,8 +1212,10 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       selectedCombos,
       vitals,
       savedAt,
+      scanAutofillMeta,
       lastSyncedAt,
       updateIdentity,
+      skipPhone,
       updateDetails,
       addAttachedDoc,
       removeAttachedDoc,
@@ -1095,6 +1254,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       loadingCatalog,
       patientName,
       patientPhone,
+      phoneSkipped,
       patientAge,
       patientGender,
       attachedDocs,
@@ -1103,8 +1263,10 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       selectedCombos,
       vitals,
       savedAt,
+      scanAutofillMeta,
       lastSyncedAt,
       updateIdentity,
+      skipPhone,
       updateDetails,
       addAttachedDoc,
       removeAttachedDoc,

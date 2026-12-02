@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '@/services/api';
+import { ReceptionistTicketDocsModal } from './ReceptionistTicketDocsModal';
 
 interface ReceptionistHistoryAuditProps {
   autosaveEnabled: boolean;
@@ -23,7 +24,10 @@ export const ReceptionistHistoryAudit: React.FC<ReceptionistHistoryAuditProps> =
   const [ticketSource, setTicketSource] = useState('LOADING');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [historySearch, setHistorySearch] = useState('');
-  const [drafts, setDrafts] = useState<Record<string, { patient_name: string; patient_phone: string }>>({});
+  const [drafts, setDrafts] = useState<
+    Record<string, { patient_name: string; patient_phone: string; patient_age: string; patient_gender: string }>
+  >({});
+  const [docsModalTicket, setDocsModalTicket] = useState<any>(null);
   const autosaveTimersRef = useRef<Record<string, any>>({});
 
   // Audit Logger State
@@ -72,36 +76,84 @@ export const ReceptionistHistoryAudit: React.FC<ReceptionistHistoryAuditProps> =
     loadAuditLogs();
   }, []);
 
-  const commitPatientSave = async (ticket: any, name: string, phone: string) => {
+  const commitPatientSave = async (
+    ticket: any,
+    name: string,
+    phone: string,
+    ageStr?: string,
+    genderStr?: string
+  ) => {
+    const cleanPhone = phone.replace(/\D/g, '').slice(0, 10);
+    if (cleanPhone.length !== 10) {
+      onAutosaveStatus('PHONE MUST BE 10 DIGITS');
+      return;
+    }
+    const rawAge = (ageStr ?? '').trim();
+    const parsedAge = rawAge ? parseInt(rawAge, 10) : null;
+    if (parsedAge !== null && (Number.isNaN(parsedAge) || parsedAge < 1 || parsedAge > 120)) {
+      onAutosaveStatus('AGE MUST BE 1–120');
+      return;
+    }
+    const cleanGender = (genderStr ?? '').trim();
     onAutosaveStatus('AUTOSAVING...');
     try {
       await api.put(`/receptionist/patients/${ticket.ticket_id}`, {
         patient_name: name,
-        patient_phone: phone,
+        patient_phone: cleanPhone,
+        ...(parsedAge !== null ? { patient_age: parsedAge } : {}),
+        ...(cleanGender ? { patient_gender: cleanGender } : {}),
       });
       const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       onAutosaveStatus(`AUTOSAVED ${ts}`);
       setTickets((prev) =>
-        prev.map((t) => (t.ticket_id === ticket.ticket_id ? { ...t, patient_name: name, patient_phone: phone } : t))
+        prev.map((t) =>
+          t.ticket_id === ticket.ticket_id
+            ? {
+                ...t,
+                patient_name: name,
+                patient_phone: cleanPhone,
+                patient_age: parsedAge ?? t.patient_age,
+                patient_gender: cleanGender || t.patient_gender,
+              }
+            : t
+        )
       );
       if (subView === 'audit') loadAuditLogs();
     } catch {
       try {
         localStorage.setItem(
           `rec_draft_${ticket.ticket_id}`,
-          JSON.stringify({ patient_name: name, patient_phone: phone })
+          JSON.stringify({
+            patient_name: name,
+            patient_phone: cleanPhone,
+            patient_age: parsedAge,
+            patient_gender: cleanGender,
+          })
         );
       } catch {}
       onAutosaveStatus('SAVED LOCALLY (FALLBACK)');
     }
   };
 
-  const handleDraftChange = (ticket: any, field: 'patient_name' | 'patient_phone', value: string) => {
+  const handleDraftChange = (
+    ticket: any,
+    field: 'patient_name' | 'patient_phone' | 'patient_age' | 'patient_gender',
+    value: string
+  ) => {
     const current = drafts[ticket.ticket_id] || {
       patient_name: ticket.patient_name || '',
       patient_phone: ticket.patient_phone || '',
+      patient_age:
+        ticket.patient_age !== null && ticket.patient_age !== undefined ? String(ticket.patient_age) : '',
+      patient_gender: ticket.patient_gender || '',
     };
-    const next = { ...current, [field]: value };
+    const nextValue =
+      field === 'patient_phone'
+        ? value.replace(/\D/g, '').slice(0, 10)
+        : field === 'patient_age'
+        ? value.replace(/\D/g, '').slice(0, 3)
+        : value;
+    const next = { ...current, [field]: nextValue };
     setDrafts((prev) => ({ ...prev, [ticket.ticket_id]: next }));
 
     if (!autosaveEnabled) return;
@@ -110,7 +162,7 @@ export const ReceptionistHistoryAudit: React.FC<ReceptionistHistoryAuditProps> =
     }
     onAutosaveStatus('EDITING...');
     autosaveTimersRef.current[ticket.ticket_id] = setTimeout(() => {
-      commitPatientSave(ticket, next.patient_name, next.patient_phone);
+      commitPatientSave(ticket, next.patient_name, next.patient_phone, next.patient_age, next.patient_gender);
     }, 650);
   };
 
@@ -283,6 +335,9 @@ export const ReceptionistHistoryAudit: React.FC<ReceptionistHistoryAuditProps> =
                   <th style={{ padding: '12px 14px' }}>Token &amp; Time</th>
                   <th style={{ padding: '12px 14px' }}>Patient Name (Autosave)</th>
                   <th style={{ padding: '12px 14px' }}>Phone (Autosave)</th>
+                  <th style={{ padding: '12px 14px' }}>Age</th>
+                  <th style={{ padding: '12px 14px' }}>Gender</th>
+                  <th style={{ padding: '12px 14px' }}>Docs</th>
                   <th style={{ padding: '12px 14px' }}>Dept / Doctor</th>
                   <th style={{ padding: '12px 14px' }}>Status</th>
                   <th style={{ padding: '12px 14px', textAlign: 'right' }}>Actions</th>
@@ -293,7 +348,11 @@ export const ReceptionistHistoryAudit: React.FC<ReceptionistHistoryAuditProps> =
                   const d = drafts[t.ticket_id] || {
                     patient_name: t.patient_name || '',
                     patient_phone: t.patient_phone || '',
+                    patient_age:
+                      t.patient_age !== null && t.patient_age !== undefined ? String(t.patient_age) : '',
+                    patient_gender: t.patient_gender || '',
                   };
+                  const docList = Array.isArray(t.attached_docs) ? t.attached_docs : [];
                   return (
                     <tr key={t.ticket_id || i} style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
                       <td style={{ padding: '10px 14px' }}>
@@ -320,12 +379,15 @@ export const ReceptionistHistoryAudit: React.FC<ReceptionistHistoryAuditProps> =
                       </td>
                       <td style={{ padding: '10px 14px' }}>
                         <input
-                          type="text"
+                          type="tel"
+                          inputMode="numeric"
+                          pattern="[0-9]{10}"
+                          maxLength={10}
                           value={d.patient_phone}
                           onChange={(e) => handleDraftChange(t, 'patient_phone', e.target.value)}
                           style={{
                             width: '100%',
-                            minWidth: 120,
+                            minWidth: 115,
                             padding: '6px 8px',
                             background: 'rgba(255,255,255,0.04)',
                             border: '1px solid rgba(255,255,255,0.12)',
@@ -334,6 +396,87 @@ export const ReceptionistHistoryAudit: React.FC<ReceptionistHistoryAuditProps> =
                             fontSize: 12,
                           }}
                         />
+                      </td>
+                      <td style={{ padding: '10px 14px' }}>
+                        <input
+                          type="number"
+                          min={1}
+                          max={120}
+                          placeholder="—"
+                          value={d.patient_age}
+                          onChange={(e) => handleDraftChange(t, 'patient_age', e.target.value)}
+                          style={{
+                            width: 64,
+                            padding: '6px 8px',
+                            background: 'rgba(255,255,255,0.04)',
+                            border: '1px solid rgba(255,255,255,0.12)',
+                            borderRadius: 5,
+                            color: '#fff',
+                            fontSize: 12,
+                          }}
+                        />
+                      </td>
+                      <td style={{ padding: '10px 14px' }}>
+                        <select
+                          value={d.patient_gender}
+                          onChange={(e) => handleDraftChange(t, 'patient_gender', e.target.value)}
+                          style={{
+                            padding: '6px 8px',
+                            background: '#0f1218',
+                            border: '1px solid rgba(255,255,255,0.12)',
+                            borderRadius: 5,
+                            color: '#fff',
+                            fontSize: 12,
+                          }}
+                        >
+                          <option value="">—</option>
+                          <option value="Male">Male</option>
+                          <option value="Female">Female</option>
+                          <option value="Other">Other</option>
+                        </select>
+                      </td>
+                      <td style={{ padding: '10px 14px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          {docList.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setDocsModalTicket(t)}
+                              style={{
+                                padding: '3px 7px',
+                                borderRadius: 5,
+                                border: '1px solid rgba(100,210,255,0.45)',
+                                background: 'rgba(100,210,255,0.14)',
+                                color: '#7dd3fc',
+                                fontSize: 11,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {docList.length}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            title="Show Documents or QR Upload with Phone"
+                            onClick={() => setDocsModalTicket(t)}
+                            style={{
+                              width: 26,
+                              height: 26,
+                              borderRadius: 6,
+                              border: '1px solid rgba(48,209,88,0.55)',
+                              background: 'rgba(48,209,88,0.16)',
+                              color: '#63e6be',
+                              fontSize: 15,
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            +
+                          </button>
+                        </div>
                       </td>
                       <td style={{ padding: '10px 14px', fontSize: 12 }}>
                         <div>{t.department_name || t.department_id || 'GEN'}</div>
@@ -358,7 +501,9 @@ export const ReceptionistHistoryAudit: React.FC<ReceptionistHistoryAuditProps> =
                           {!autosaveEnabled && (
                             <button
                               type="button"
-                              onClick={() => commitPatientSave(t, d.patient_name, d.patient_phone)}
+                              onClick={() =>
+                                commitPatientSave(t, d.patient_name, d.patient_phone, d.patient_age, d.patient_gender)
+                              }
                               style={{ padding: '5px 8px', borderRadius: 4, border: '1px solid #007aff', background: 'rgba(0,122,255,0.14)', color: '#3897ff', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                             >
                               Save
@@ -492,6 +637,18 @@ export const ReceptionistHistoryAudit: React.FC<ReceptionistHistoryAuditProps> =
           </div>
         </div>
       )}
+
+      <ReceptionistTicketDocsModal
+        ticket={docsModalTicket}
+        onClose={() => setDocsModalTicket(null)}
+        onDocsUpdated={(tid, nextDocs, sid) => {
+          setTickets((prev) =>
+            prev.map((row) =>
+              row.ticket_id === tid ? { ...row, attached_docs: nextDocs, session_id: sid } : row
+            )
+          );
+        }}
+      />
     </div>
   );
 };

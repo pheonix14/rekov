@@ -1,3 +1,4 @@
+import hmac
 import os
 from typing import Optional
 
@@ -9,11 +10,14 @@ from pydantic import BaseModel
 from app.core.database import SessionLocal, WhatsappSession
 from app.services.queue_service import queue_service
 from app.services.whatsapp_service import (
+    _get_wasenderapi_config,
     build_ticket_confirmation_message,
     check_waha_health,
     format_phone_number,
     get_waha_qr_png,
+    load_wp_config,
     request_waha_pairing_code,
+    send_ticket_user_pdf_whatsapp,
     send_whatsapp_dm,
     send_wp_json_test,
     start_waha_session,
@@ -82,7 +86,10 @@ def _save_whatsapp_kiosk_session(phone: str) -> None:
 
 
 def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = None) -> str:
-    """Process an incoming WhatsApp message via unified whatsapp_manager.bot + WAHA."""
+    """
+    Process an incoming WhatsApp message via unified whatsapp_manager.bot + WAHA/WaSenderAPI.
+    Always ensures every booked WhatsApp registration dispatches the real User PDF receipt.
+    """
     raw_text = (text or "").strip()
     lower_text = raw_text.lower()
 
@@ -91,15 +98,50 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
         send_whatsapp_dm(chat_id, reply, session=session)
         return reply
 
+    if lower_text in ("pdf", "/pdf", "receipt", "get pdf", "send pdf"):
+        digits = _extract_sender_digits(chat_id)
+        ticket = queue_service.get_ticket(digits[-10:] if len(digits) > 10 else digits)
+        if ticket:
+            pdf_res = send_ticket_user_pdf_whatsapp(ticket, phone_number=chat_id, ensure_pdf=True, session=session)
+            reply = f"Here is your MediVERSE User PDF receipt for token *{ticket.token_number}*."
+            if not pdf_res.get("ok"):
+                send_whatsapp_dm(chat_id, reply + f"\n(Gateway notice: {pdf_res.get('error') or pdf_res.get('reason')})", session=session)
+            return reply
+
     try:
         from app.services.whatsapp_manager import handle_whatsapp_bot_message, reset_whatsapp_bot_session
-        if lower_text in ("/start", "restart", "new registration"):
+        if lower_text in ("/start", "restart", "new registration", "/register", "reset"):
             res = reset_whatsapp_bot_session(chat_id)
         else:
             res = handle_whatsapp_bot_message(chat_id, raw_text)
         reply = res.get("reply") or "Welcome to MediVERSE Hospital! Please share your full name."
+
         if res.get("action") == "BOOK_TICKET":
             _save_whatsapp_kiosk_session(_extract_sender_digits(chat_id))
+            action_data = res.get("action_data")
+            if isinstance(action_data, dict) and action_data.get("ticket_id"):
+                pdf_res = send_ticket_user_pdf_whatsapp(
+                    action_data,
+                    phone_number=chat_id,
+                    caption=reply,
+                    ensure_pdf=True,
+                    session=session,
+                )
+                try:
+                    from app.services.whatsapp_manager.bot import _extract_wa_digits, _upsert_wa_bot_session
+                    _upsert_wa_bot_session(
+                        _extract_wa_digits(chat_id),
+                        session_id=str(res.get("session_id") or action_data.get("session_id") or ""),
+                        reg_id=str(res.get("reg_id") or ""),
+                        step="done",
+                        ticket_id=str(action_data.get("ticket_id") or ""),
+                        token_number=str(action_data.get("token_number") or ""),
+                        reg_number=str(action_data.get("reg_number") or ""),
+                        pdf_sent=bool(pdf_res.get("pdf_sent") or pdf_res.get("ok")),
+                    )
+                except Exception:
+                    pass
+                return reply
     except Exception as exc:
         print(f"[WhatsApp] Bot bridge error: {exc}")
         reply = "Welcome to MediVERSE Hospital! Please share your full name or reply 'status <TOKEN>'."
@@ -271,7 +313,7 @@ def whatsapp_request_pairing_code(phone_number: Optional[str] = None, session: O
 
 @router.post("/send-ticket/{ticket_id}")
 def send_ticket_whatsapp(ticket_id: str, phone_number: Optional[str] = None):
-    """Send (or resend) a ticket confirmation & receipt link via WhatsApp WAHA."""
+    """Send (or resend) ticket confirmation summary + real User PDF receipt via WhatsApp."""
     ticket = queue_service.get_ticket(ticket_id)
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found")
@@ -280,13 +322,13 @@ def send_ticket_whatsapp(ticket_id: str, phone_number: Optional[str] = None):
     if not target_phone:
         raise HTTPException(status_code=400, detail="No patient phone number available for this ticket")
 
-    msg = build_ticket_confirmation_message(ticket)
-    result = send_whatsapp_dm(target_phone, msg)
+    result = send_ticket_user_pdf_whatsapp(ticket, phone_number=target_phone, ensure_pdf=True)
     if not result.get("ok"):
-        status_code = 400 if result.get("skipped") else 502
+        code = int(result.get("status_code") or 0)
+        status_code = 429 if code == 429 else (400 if result.get("skipped") else 502)
         raise HTTPException(
             status_code=status_code,
-            detail=result.get("error") or result.get("reason") or "Failed to send ticket WhatsApp DM",
+            detail=result.get("error") or result.get("reason") or "Failed to send ticket WhatsApp PDF",
         )
     return result
 
@@ -305,11 +347,43 @@ async def verify_whatsapp_webhook(request: Request):
 @router.post("/webhook")
 async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
     """
-    Unified webhook endpoint supporting WAHA (`devlikeapro/waha`) events
-    as well as Meta WhatsApp Cloud API payloads.
+    Unified webhook endpoint supporting WaSenderAPI (`messages.upsert`), WAHA (`devlikeapro/waha`),
+    and Meta WhatsApp Cloud API payloads.
     """
     try:
         data = await request.json()
+
+        # 0. WaSenderAPI webhook payload: {"event": "messages.upsert", "data": {"key": {...}, "message": {...}}}
+        if isinstance(data, dict) and str(data.get("event") or "").lower().startswith("messages") and isinstance(data.get("data"), dict):
+            ws_cfg = _get_wasenderapi_config(load_wp_config())
+            expected_sig = ws_cfg.get("webhook_secret") or ""
+            if expected_sig:
+                got_sig = request.headers.get("X-Webhook-Signature") or ""
+                if not hmac.compare_digest(got_sig, expected_sig):
+                    raise HTTPException(status_code=401, detail="Invalid WaSenderAPI webhook signature")
+
+            ev_data = data["data"]
+            key = ev_data.get("key") if isinstance(ev_data.get("key"), dict) else {}
+            if key.get("fromMe"):
+                return {"status": "ignored", "reason": "fromMe"}
+
+            raw_sender = str(key.get("cleanedSenderPn") or key.get("remoteJid") or "").strip()
+            if not raw_sender or raw_sender == "status@broadcast" or raw_sender.endswith("@g.us"):
+                return {"status": "ignored", "reason": "non-dm-or-empty"}
+
+            msg_obj = ev_data.get("message") if isinstance(ev_data.get("message"), dict) else {}
+            body = str(
+                msg_obj.get("conversation")
+                or (msg_obj.get("extendedTextMessage") or {}).get("text")
+                or (msg_obj.get("imageMessage") or {}).get("caption")
+                or (msg_obj.get("documentMessage") or {}).get("caption")
+                or ""
+            ).strip()
+            if not body:
+                return {"status": "ignored", "reason": "empty-text"}
+
+            background_tasks.add_task(process_whatsapp_message, raw_sender, body)
+            return {"status": "queued", "provider": "wasenderapi", "chat_id": raw_sender}
 
         # 1. WAHA webhook payload: {"event": "message", "session": "default", "payload": {...}}
         if isinstance(data, dict) and "payload" in data and isinstance(data["payload"], dict):

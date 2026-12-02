@@ -16,7 +16,11 @@ export interface DocumentScanResult {
   ocr_engine: string;
   qr_detected: boolean;
   patient_name?: string;
+  doctor_id?: string | null;
   doctor_name?: string | null;
+  doctor_specialty?: string | null;
+  doctor_room?: string | null;
+  matched_doctor_db?: boolean;
   clinic_name?: string | null;
   clinic_phone?: string | null;
   needs_review?: boolean;
@@ -29,6 +33,7 @@ export interface DocumentScanResult {
   insurance_id?: string | null;
   department_id?: string | null;
   department_name?: string | null;
+  matched_department_db?: boolean;
   vitals?: {
     systolic_bp?: number;
     diastolic_bp?: number;
@@ -570,6 +575,27 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
               })}
             </div>
 
+            {(result.matched_doctor_db || result.matched_department_db) && (
+              <div
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 10,
+                  background: 'rgba(48, 209, 88, 0.14)',
+                  border: '1px solid rgba(48, 209, 88, 0.45)',
+                  color: '#86efac',
+                  fontFamily: "'Space Grotesk', sans-serif",
+                  fontSize: 11.5,
+                  lineHeight: 1.4,
+                }}
+              >
+                Hospital DB Match:{' '}
+                {result.department_name ? <strong>{result.department_name}</strong> : null}
+                {result.department_name && result.matched_doctor_db && result.doctor_name ? ' • ' : null}
+                {result.matched_doctor_db && result.doctor_name ? <strong>{result.doctor_name}</strong> : null}
+                {' '}— Department &amp; Doctor steps auto-filled! Enter your Name below (or after closing) and optionally skip Phone.
+              </div>
+            )}
+
             {result.needs_review && (
               <div
                 style={{
@@ -593,10 +619,14 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
                 type="text"
                 placeholder="Patient Name"
                 value={result.patient_name || ''}
+                onKeyDown={e => e.stopPropagation()}
                 onChange={e => {
                   const next = { ...result, patient_name: e.target.value };
                   setResult(next);
                   onScanApplied(next);
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('kiosk-apply-scan', { detail: next }));
+                  }
                 }}
                 style={{
                   padding: '7px 10px',
@@ -609,13 +639,21 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
                 }}
               />
               <input
-                type="text"
-                placeholder="Patient Phone"
+                type="tel"
+                inputMode="numeric"
+                pattern="[0-9]{10}"
+                maxLength={10}
+                placeholder="10-digit Phone"
                 value={result.phone || ''}
+                onKeyDown={e => e.stopPropagation()}
                 onChange={e => {
-                  const next = { ...result, phone: e.target.value };
+                  const clean = e.target.value.replace(/\D/g, '').slice(0, 10);
+                  const next = { ...result, phone: clean };
                   setResult(next);
                   onScanApplied(next);
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('kiosk-apply-scan', { detail: next }));
+                  }
                 }}
                 style={{
                   padding: '7px 10px',
@@ -631,11 +669,15 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
                 type="text"
                 placeholder="Age"
                 value={result.age ?? ''}
+                onKeyDown={e => e.stopPropagation()}
                 onChange={e => {
                   const num = parseInt(e.target.value.replace(/\D/g, ''), 10);
                   const next = { ...result, age: Number.isFinite(num) ? num : null };
                   setResult(next);
                   onScanApplied(next);
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('kiosk-apply-scan', { detail: next }));
+                  }
                 }}
                 style={{
                   padding: '7px 10px',
@@ -649,10 +691,14 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
               />
               <select
                 value={result.gender || ''}
+                onKeyDown={e => e.stopPropagation()}
                 onChange={e => {
                   const next = { ...result, gender: e.target.value || null };
                   setResult(next);
                   onScanApplied(next);
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('kiosk-apply-scan', { detail: next }));
+                  }
                 }}
                 style={{
                   padding: '7px 10px',

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useCallback } from 'react';
+import { getApiBase } from '@/services/api';
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -24,7 +25,6 @@ interface AwakeStats {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const API_BASE    = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4040/api/v1';
 const REPO_URL    = 'https://github.com/pheonix14/rekov';
 const AUTHOR_URL  = 'https://github.com/pheonix14';
 const REFRESH_MS  = 10_000;   // refresh stats every 10 s
@@ -168,7 +168,7 @@ export default function AwakePage() {
 
   const fetchStats = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/awake/stats`, { cache: 'no-store' });
+      const res = await fetch(`${getApiBase()}/awake/stats`, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: AwakeStats = await res.json();
       setStats(data);
@@ -189,7 +189,7 @@ export default function AwakePage() {
     setPinging(true);
     setPingRes('');
     try {
-      const res  = await fetch(`${API_BASE}/awake/ping`);
+      const res  = await fetch(`${getApiBase()}/awake/ping`);
       const data = await res.json();
       const sb   = data.supabase?.ok ? `Cloud DB OK (${data.supabase.ms}ms)` : `Cloud DB FAIL`;
       const rd   = data.render?.ok   ? `Render OK (${data.render.ms}ms)`     : `Render FAIL`;

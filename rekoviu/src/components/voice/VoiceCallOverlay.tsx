@@ -5,7 +5,7 @@ import { useVoiceCall } from '@/contexts/VoiceCallContext';
 import { useRouter, usePathname } from 'next/navigation';
 
 export const VoiceCallOverlay: React.FC = () => {
-  const { isCallActive, callStatus, isMuted, liveTranscript, toggleCall, toggleMute, interruptAI } = useVoiceCall();
+  const { isCallActive, callStatus, isMuted, liveTranscript, processingElapsed, toggleCall, toggleMute } = useVoiceCall();
   const router = useRouter();
   const pathname = usePathname();
 
@@ -29,7 +29,7 @@ export const VoiceCallOverlay: React.FC = () => {
     : callStatus === 'AI_SPEAKING'
     ? 'AI SPEAKING...'
     : callStatus === 'AI_THINKING'
-    ? 'THINKING...'
+    ? `PROCESSING${processingElapsed > 0 ? ` (${processingElapsed}s)` : ''}...`
     : callStatus === 'USER_SPEAKING'
     ? 'LISTENING...'
     : 'CALL ACTIVE • LISTENING 24/7';
@@ -120,7 +120,7 @@ export const VoiceCallOverlay: React.FC = () => {
                 letterSpacing: '0.04em'
               }}
             >
-              TAP ANYWHERE TO TALK
+              {callStatus === 'AI_SPEAKING' || callStatus === 'AI_THINKING' ? 'PLEASE WAIT UNTIL AI FINISHES' : 'TAP ANYWHERE TO TALK'}
             </span>
           </div>
         </div>
@@ -130,29 +130,6 @@ export const VoiceCallOverlay: React.FC = () => {
 
         {/* Action Controls */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {/* Interrupt Button (if AI speaking) */}
-          {callStatus === 'AI_SPEAKING' && (
-            <button
-              onClick={interruptAI}
-              title="Interrupt AI Speech"
-              style={{
-                background: 'rgba(255, 159, 10, 0.2)',
-                border: '1px solid #ff9f0a',
-                color: '#ff9f0a',
-                borderRadius: '50%',
-                width: 34,
-                height: 34,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                fontSize: '14px',
-                fontWeight: 700
-              }}
-            >
-              HALT
-            </button>
-          )}
 
           {/* Mute Button */}
           <button

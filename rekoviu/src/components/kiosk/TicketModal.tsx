@@ -3,8 +3,7 @@
 import React, { useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { QueueTicket } from '@/types';
-import html2canvas from 'html2canvas';
-import { DigitalTicketCard, buildReceiptUrl, formatTicketReceiptMessage } from './DigitalTicketCard';
+import { DigitalTicketCard, buildReceiptUrl, downloadReceiptAsPdf, formatTicketReceiptMessage } from './DigitalTicketCard';
 import { useVoiceCall } from '@/contexts/VoiceCallContext';
 import { useCurrency } from '@/contexts/CurrencyContext';
 import { sendTicketWhatsApp } from '@/services/whatsapp';
@@ -54,14 +53,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({ ticket, onClose }) => 
   };
 
   const handleDownload = async () => {
-    if (receiptRef.current) {
-      const canvas = await html2canvas(receiptRef.current, { scale: 2 });
-      const dataUrl = canvas.toDataURL('image/png');
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = `MediVERSE-ticket-${ticket.ticket_id}.png`;
-      link.click();
-    }
+    await downloadReceiptAsPdf(receiptRef.current, ticket);
   };
 
   const handleOpenVoiceAssistant = () => {
@@ -423,7 +415,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({ ticket, onClose }) => 
                     borderRadius: 8,
                   }}
                 >
-                  DOWNLOAD BILL
+                  DOWNLOAD PDF RECEIPT
                 </button>
                 <button
                   onClick={handleGoToQueueBoard}

@@ -28,8 +28,11 @@ def get_health_combos():
 
 @router.post("/ticket", response_model=QueueTicket)
 def create_kiosk_ticket(request: TicketCreateRequest):
-    ticket = queue_service.create_ticket(request)
-    return ticket
+    try:
+        ticket = queue_service.create_ticket(request)
+        return ticket
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
 
 from pydantic import BaseModel
 class VoiceIntentRequest(BaseModel):
@@ -134,7 +137,7 @@ def get_patient_history(lookup: str):
     finally:
         db.close()
 
-from fastapi import Request
+from fastapi import BackgroundTasks, Request
 from fastapi.responses import PlainTextResponse
 
 @router.get("/whatsapp/webhook")
@@ -151,19 +154,40 @@ async def verify_whatsapp_webhook(request: Request):
     raise HTTPException(status_code=403, detail="Verification failed")
 
 @router.post("/whatsapp/webhook")
-async def receive_whatsapp_message(request: Request):
+async def receive_whatsapp_message(request: Request, background_tasks: BackgroundTasks):
     from app.core.database import SessionLocal, WhatsappSession
     try:
         data = await request.json()
         phone_number = None
+        body_text = ""
+        waha_session = None
+
+        # WaSenderAPI webhook payload
+        if isinstance(data, dict) and str(data.get("event") or "").lower().startswith("messages") and isinstance(data.get("data"), dict):
+            ev_data = data["data"]
+            key = ev_data.get("key") if isinstance(ev_data.get("key"), dict) else {}
+            if not key.get("fromMe"):
+                raw_from = str(key.get("cleanedSenderPn") or key.get("remoteJid") or "")
+                if raw_from and raw_from != "status@broadcast" and not raw_from.endswith("@g.us"):
+                    phone_number = "".join(ch for ch in raw_from.split("@", 1)[0] if ch.isdigit())
+                    msg_obj = ev_data.get("message") if isinstance(ev_data.get("message"), dict) else {}
+                    body_text = str(
+                        msg_obj.get("conversation")
+                        or (msg_obj.get("extendedTextMessage") or {}).get("text")
+                        or (msg_obj.get("imageMessage") or {}).get("caption")
+                        or (msg_obj.get("documentMessage") or {}).get("caption")
+                        or ""
+                    ).strip()
 
         # WAHA webhook payload
-        if isinstance(data, dict) and isinstance(data.get("payload"), dict):
+        if not phone_number and isinstance(data, dict) and isinstance(data.get("payload"), dict):
             payload = data["payload"]
             if not payload.get("fromMe"):
                 raw_from = str(payload.get("from") or "")
                 if raw_from and raw_from != "status@broadcast" and not raw_from.endswith("@g.us"):
                     phone_number = "".join(ch for ch in raw_from.split("@", 1)[0] if ch.isdigit())
+                    body_text = str(payload.get("body") or "").strip()
+                    waha_session = data.get("session") or "default"
 
         # Meta Cloud API webhook payload
         if not phone_number and isinstance(data, dict) and data.get("entry"):
@@ -173,6 +197,7 @@ async def receive_whatsapp_message(request: Request):
             messages = value.get("messages", [])
             if messages:
                 phone_number = messages[0].get("from")
+                body_text = str((messages[0].get("text") or {}).get("body") or "").strip()
 
         if phone_number:
             db = SessionLocal()
@@ -182,6 +207,9 @@ async def receive_whatsapp_message(request: Request):
                 db.commit()
             finally:
                 db.close()
+            if body_text:
+                from rekovbot.whatsapp.router import process_whatsapp_message
+                background_tasks.add_task(process_whatsapp_message, phone_number, body_text, waha_session)
             return {"status": "success", "phone_number": phone_number}
     except Exception as e:
         print("WhatsApp Webhook Error:", e)

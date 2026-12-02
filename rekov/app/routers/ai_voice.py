@@ -10,12 +10,14 @@ import threading
 from app.services.ai_voice.voice_service import (
     generate_voice_response,
     get_session_history,
+    handle_chat_file_upload,
     start_guided_greeting,
 )
 from app.services.ai_voice.elevenlabs_service import (
     generate_tts_audio,
     get_elevenlabs_api_key,
     get_elevenlabs_voice_id,
+    synthesize_tts_with_meta,
 )
 from app.services.ai_voice.llm_brain import warm_llm_async, get_llm_status
 from app.services.ai_voice.stt_service import (
@@ -51,6 +53,7 @@ class ChatResponse(BaseModel):
     reply: str
     action: Optional[str] = None
     action_data: Optional[dict] = None
+    quick_replies: Optional[List[dict]] = None
     audio_base64: Optional[str] = None
     is_ivr_mode: bool = False
     backend: Optional[str] = None
@@ -64,16 +67,20 @@ class TTSRequest(BaseModel):
 
 class TTSResponse(BaseModel):
     audio_base64: Optional[str] = None
+    provider: str = "none"
+    elevenlabs_configured: bool = False
 
 @router.post("/tts", response_model=TTSResponse)
 @router.post("/tts/", response_model=TTSResponse)
 def synthesize_tts(request: TTSRequest):
-    """Generate high-definition neural audio (Indian English / Hindi) for any text."""
-    audio_bytes = generate_tts_audio(request.text, voice_id=request.voice)
-    audio_b64 = None
-    if audio_bytes:
-        audio_b64 = base64.b64encode(audio_bytes).decode('utf-8')
-    return TTSResponse(audio_base64=audio_b64)
+    """Generate TTS audio (strictly ElevenLabs-only when key is configured)."""
+    audio_bytes, provider, eleven_cfg = synthesize_tts_with_meta(request.text, voice_id=request.voice)
+    audio_b64 = base64.b64encode(audio_bytes).decode('utf-8') if audio_bytes else None
+    return TTSResponse(
+        audio_base64=audio_b64,
+        provider=provider,
+        elevenlabs_configured=eleven_cfg,
+    )
 
 class GreetRequest(BaseModel):
     session_id: Optional[str] = None
@@ -134,12 +141,46 @@ def chat_with_voice_assistant(request: ChatRequest):
         reply=result["reply"],
         action=result.get("action"),
         action_data=result.get("action_data"),
+        quick_replies=result.get("quick_replies"),
         audio_base64=audio_b64,
         is_ivr_mode=bool(result.get("is_ivr_mode", False)),
         backend=result.get("backend"),
         model_used=result.get("backend"),
         model_mode="online" if str(result.get("backend", "")).startswith(("cloud", "online")) else "local",
         intake_stage=result.get("intake_stage"),
+    )
+
+
+@router.post("/upload-chat-file", response_model=ChatResponse)
+@router.post("/upload-chat-file/", response_model=ChatResponse)
+async def upload_chat_file(
+    session_id: str = Form(...),
+    purpose: str = Form("auto"),
+    file: UploadFile = File(...),
+):
+    """Upload a PDF/image in Web UI chat (stored for booking OR QR-decoded via Qwen for status check)."""
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty file uploaded")
+    res = handle_chat_file_upload(
+        session_id=session_id,
+        file_bytes=raw_bytes,
+        filename=file.filename or "upload.pdf",
+        content_type=file.content_type or "",
+        purpose=purpose,
+    )
+    return ChatResponse(
+        session_id=res["session_id"],
+        reply=res["reply"],
+        action=res.get("action"),
+        action_data=res.get("action_data"),
+        quick_replies=res.get("quick_replies"),
+        audio_base64=None,
+        is_ivr_mode=bool(res.get("is_ivr_mode", False)),
+        backend=res.get("backend"),
+        model_used=res.get("backend"),
+        model_mode="online" if str(res.get("backend", "")).startswith(("cloud", "online")) else "local",
+        intake_stage=res.get("intake_stage"),
     )
 
 class HistoryResponse(BaseModel):
@@ -242,7 +283,7 @@ async def websocket_browser_stt(websocket: WebSocket):
     Server streams back real-time RMS levels, Vosk partials, and Google/Vosk finals.
     """
     await websocket.accept()
-    lang = websocket.query_params.get("lang", "auto")
+    lang = websocket.query_params.get("lang", "en-IN")
     listen_mode = websocket.query_params.get("mode", "wake")
     stream_session = SpeechStreamSession(lang=lang, use_google=(listen_mode != "wake"))
     last_vad_sent = 0.0
@@ -276,7 +317,10 @@ async def websocket_browser_stt(websocket: WebSocket):
             if not pcm_bytes:
                 continue
 
-            ev = await stream_session.feed_pcm(pcm_bytes)
+            async def _notify_processing(hint_txt: str):
+                await websocket.send_json({"type": "processing", "text": hint_txt})
+
+            ev = await stream_session.feed_pcm(pcm_bytes, on_processing=_notify_processing)
             now = time.monotonic()
 
             if ev.get("partial"):
@@ -304,6 +348,8 @@ async def websocket_browser_stt(websocket: WebSocket):
             await websocket.send_json({"type": "error", "detail": str(e)})
         except Exception:
             pass
+    finally:
+        stream_session.close()
 
 
 import threading as _host_threading
@@ -324,7 +370,7 @@ async def websocket_host_mic_stt(websocket: WebSocket):
     global _host_mic_gen, _host_mic_active
 
     await websocket.accept()
-    lang = websocket.query_params.get("lang", "auto")
+    lang = websocket.query_params.get("lang", "en-IN")
     listen_mode = websocket.query_params.get("mode", "wake")
     stream_session = SpeechStreamSession(lang=lang, use_google=(listen_mode != "wake"))
     loop = asyncio.get_running_loop()
@@ -385,7 +431,10 @@ async def websocket_host_mic_stt(websocket: WebSocket):
             except asyncio.TimeoutError:
                 await websocket.send_json({"type": "vad", "rms": 0.0, "speaking": False})
                 continue
-            ev = await stream_session.feed_pcm(pcm_bytes)
+            async def _notify_processing(hint_txt: str):
+                await websocket.send_json({"type": "processing", "text": hint_txt})
+
+            ev = await stream_session.feed_pcm(pcm_bytes, on_processing=_notify_processing)
             now = time.monotonic()
 
             if ev.get("partial"):
@@ -423,6 +472,7 @@ async def websocket_host_mic_stt(websocket: WebSocket):
                 sd_stream.close()
             except Exception:
                 pass
+        stream_session.close()
         with _host_mic_lock:
             if _host_mic_active and _host_mic_active[0] is sd_stream:
                 _host_mic_active = None

@@ -136,16 +136,17 @@ class RSSRankingModel:
         ticket_model: TicketModel,
         stepped_back_promoted_token: Optional[str] = None,
     ) -> None:
-        """Best-effort WhatsApp notification when a patient is called or stepped back to #2."""
+        """Best-effort WhatsApp + Telegram notification when a patient is called or stepped back to #2."""
         try:
             from app.services.queue_service import queue_service
-            from app.services.whatsapp_service import send_now_calling_dm_async, send_stepped_back_dm_async
+            from app.services.turn_notification_service import notify_patient_turn_async
 
             schema = queue_service._model_to_schema(ticket_model)
-            if stepped_back_promoted_token:
-                send_stepped_back_dm_async(schema, stepped_back_promoted_token)
-            else:
-                send_now_calling_dm_async(schema)
+            notify_patient_turn_async(
+                schema,
+                event_type="now_calling",
+                stepped_back_promoted_token=stepped_back_promoted_token,
+            )
         except Exception:
             pass
 
@@ -291,16 +292,18 @@ class RSSRankingModel:
                             if current.no_show_count == 1 and eligible_now:
                                 # Swap #1 <-> #2 (1 2 3 4 -> 2 1 3 4): keep #1 in WAITING right behind #2
                                 top_token = eligible_now[0][0].token_number
+                                top_name = eligible_now[0][0].patient_name or top_token
                                 current.status = "WAITING"
                                 current.call_attempts = 0
                                 current.rss_rank = 2
                                 current.promotion_note = (
-                                    f"Missed {self.config.max_calls} calls -> stepped to #2 behind {top_token}"
+                                    f"Missed {self.config.max_calls} calls -> stepped to #2 behind {top_name} ({top_token})"
                                 )
                                 stepped_back_ticket = current
                                 waiting_list.append(current)
                                 print(
-                                    f"[RSS] 5-CALL SWAP -> {top_token} #1, {current.token_number} #2"
+                                    f"[RSS] 5-CALL SWAP -> {top_name} ({top_token}) #1, "
+                                    f"{current.patient_name} ({current.token_number}) #2"
                                 )
                             else:
                                 # Repeat miss or no waiting replacement -> mark SKIPPED
@@ -333,8 +336,8 @@ class RSSRankingModel:
                         promo_note = None
                         if stepped_back_ticket is not None:
                             promo_note = (
-                                f"Promoted #2 -> #1: {top_t.token_number} ({top_t.patient_name}); "
-                                f"{stepped_back_ticket.token_number} ({stepped_back_ticket.patient_name}) "
+                                f"Promoted #2 -> #1: {top_t.patient_name} ({top_t.token_number}); "
+                                f"{stepped_back_ticket.patient_name} ({stepped_back_ticket.token_number}) "
                                 f"stepped to #2 after {self.config.max_calls} missed calls"
                             )
                             self.last_promotion_event = promo_note
@@ -351,8 +354,8 @@ class RSSRankingModel:
                             called_tickets_to_notify.append((stepped_back_ticket, top_t.token_number))
                         elif skipped_ticket is not None:
                             promo_note = (
-                                f"Promoted #2 -> #1: {top_t.token_number} ({top_t.patient_name}) "
-                                f"after {skipped_ticket.token_number} marked No-Show"
+                                f"Promoted #2 -> #1: {top_t.patient_name} ({top_t.token_number}) "
+                                f"after {skipped_ticket.patient_name} ({skipped_ticket.token_number}) marked No-Show"
                             )
                             self.last_promotion_event = promo_note
                             events.append(

@@ -297,21 +297,30 @@ def get_sync_status() -> dict:
         
         # Also fetch recent 20 tickets for reception dashboard display
         recent_records = db.query(TicketModel).order_by(TicketModel.id.desc()).limit(20).all()
-        recent_list = [
-            {
+        recent_list = []
+        for r in recent_records:
+            try:
+                docs_val = json.loads(getattr(r, "attached_docs", None) or "[]")
+                if not isinstance(docs_val, list):
+                    docs_val = []
+            except Exception:
+                docs_val = []
+            recent_list.append({
                 "ticket_id": r.ticket_id,
                 "token_number": r.token_number,
                 "patient_name": r.patient_name,
                 "patient_phone": r.patient_phone,
+                "patient_age": getattr(r, "patient_age", None),
+                "patient_gender": getattr(r, "patient_gender", None),
+                "session_id": getattr(r, "session_id", None),
+                "attached_docs": docs_val,
                 "department_id": r.department_id,
                 "doctor_id": r.doctor_id,
                 "status": r.status,
                 "priority_level": r.priority_level,
                 "synced": r.synced,
-                "created_at": r.created_at.isoformat() if r.created_at else ""
-            }
-            for r in recent_records
-        ]
+                "created_at": r.created_at.isoformat() if r.created_at else "",
+            })
     finally:
         db.close()
 

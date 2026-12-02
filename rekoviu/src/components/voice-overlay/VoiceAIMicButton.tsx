@@ -12,6 +12,7 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
     isCallActive,
     callStatus,
     isMuted,
+    listen247,
     isHearingUser,
     liveTranscript,
     startCall,
@@ -23,8 +24,8 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
   const isSpeaking = isCallActive && callStatus === 'AI_SPEAKING';
   const isThinking = isCallActive && callStatus === 'AI_THINKING';
 
-  // State label: GREEN ONLY WHEN ACTIVE AND HEARING USER; calm STANDBY waiting for "start chat"
-  let labelText = 'say "yes yes yes"';
+  // State label: GREEN ONLY WHEN ACTIVE AND HEARING USER; STANDBY only when Listen 24/7 is ON
+  let labelText = listen247 ? 'say "yes yes yes"' : 'tap to voice chat';
   let dotColor = '#94a3b8';
   let badgeBorder = 'rgba(255, 255, 255, 0.15)';
   let badgeBg = 'rgba(16, 18, 22, 0.94)';

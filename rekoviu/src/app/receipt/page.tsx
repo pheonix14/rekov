@@ -3,12 +3,12 @@
 import React, { useEffect, useState, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { QueueTicket } from '@/types';
-import { getTicketStatus } from '@/services/api';
-import html2canvas from 'html2canvas';
+import { getDoctorReceiptPdfUrl, getTicketStatus } from '@/services/api';
 import {
   DigitalTicketCard,
   buildReceiptUrl,
   decodeReceiptPayload,
+  downloadReceiptAsPdf,
   formatTicketReceiptMessage,
 } from '@/components/kiosk/DigitalTicketCard';
 import { useVoiceCall } from '@/contexts/VoiceCallContext';
@@ -17,7 +17,7 @@ function ReceiptContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { isCallActive, startCall, addMessage } = useVoiceCall();
-  const id = searchParams?.get('id');
+  const id = searchParams?.get('id') || searchParams?.get('token');
   const encodedData = searchParams?.get('d');
 
   const [ticket, setTicket] = useState<QueueTicket | null>(null);
@@ -34,6 +34,17 @@ function ReceiptContent() {
         try {
           const saved = localStorage.getItem(`rekov_ticket_${id}`);
           if (saved) return JSON.parse(saved);
+          const current = localStorage.getItem('current_ticket');
+          if (current) {
+            const parsed = JSON.parse(current) as QueueTicket;
+            const norm = id.trim().toLowerCase();
+            if (
+              parsed?.ticket_id?.toLowerCase() === norm ||
+              parsed?.token_number?.toLowerCase() === norm
+            ) {
+              return parsed;
+            }
+          }
         } catch {
           // ignore storage error
         }
@@ -67,13 +78,8 @@ function ReceiptContent() {
   }, [ticket]);
 
   const handleDownload = async () => {
-    if (!receiptRef.current || !ticket) return;
-    const canvas = await html2canvas(receiptRef.current, { scale: 2 });
-    const dataUrl = canvas.toDataURL('image/png');
-    const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = `MediVERSE-ticket-${ticket.ticket_id}.png`;
-    link.click();
+    if (!ticket) return;
+    await downloadReceiptAsPdf(receiptRef.current, ticket);
   };
 
   if (loading) {
@@ -322,8 +328,48 @@ function ReceiptContent() {
               borderRadius: 8,
             }}
           >
-            SAVE RECEIPT
+            SAVE RECEIPT PDF
           </button>
+          {ticket?.ticket_id && (
+            <>
+              <button
+                onClick={() => {
+                  window.open(getDoctorReceiptPdfUrl(ticket.ticket_id), '_blank');
+                }}
+                style={{
+                  padding: '12px 16px',
+                  borderRadius: '10px',
+                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                  background: 'rgba(16, 185, 129, 0.14)',
+                  color: '#34d399',
+                  fontWeight: 700,
+                  fontSize: '12px',
+                  letterSpacing: '0.06em',
+                  cursor: 'pointer',
+                }}
+              >
+                {ticket.receipt_version && ticket.receipt_version > 1 ? `DOWNLOAD UPGRADED PDF (v${ticket.receipt_version})` : 'DOWNLOAD PDF'}
+              </button>
+              <button
+                onClick={() => {
+                  getTicketStatus(ticket.ticket_id).then((fresh) => setTicket(fresh)).catch(() => {});
+                }}
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '10px',
+                  border: '1px solid rgba(255, 255, 255, 0.18)',
+                  background: 'rgba(255, 255, 255, 0.06)',
+                  color: '#e5e7eb',
+                  fontWeight: 700,
+                  fontSize: '12px',
+                  letterSpacing: '0.06em',
+                  cursor: 'pointer',
+                }}
+              >
+                REFRESH
+              </button>
+            </>
+          )}
           <button
             onClick={() => router.push('/queue-board')}
             style={{

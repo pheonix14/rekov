@@ -34,6 +34,10 @@ class TicketModel(Base):
     room_number = Column(String)
     patient_name = Column(String)
     patient_phone = Column(String, nullable=True)
+    patient_age = Column(Integer, nullable=True)
+    patient_gender = Column(String, nullable=True)
+    session_id = Column(String, nullable=True)
+    attached_docs = Column(String, default="[]")
     status = Column(String, default="WAITING") # WAITING, IN_CONSULTATION, COMPLETED, CANCELLED
     priority_level = Column(String, default="STANDARD")
     triage_score = Column(Integer, default=1)
@@ -155,6 +159,14 @@ def init_db():
                     conn.execute(text("ALTER TABLE tickets ADD COLUMN no_show_count INTEGER DEFAULT 0"))
                 if "promotion_note" not in columns:
                     conn.execute(text("ALTER TABLE tickets ADD COLUMN promotion_note VARCHAR"))
+                if "patient_age" not in columns:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN patient_age INTEGER"))
+                if "patient_gender" not in columns:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN patient_gender VARCHAR"))
+                if "session_id" not in columns:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN session_id VARCHAR"))
+                if "attached_docs" not in columns:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN attached_docs VARCHAR DEFAULT '[]'"))
                 conn.commit()
             
             # Clean up expired receipts older than 24 hours

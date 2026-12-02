@@ -399,6 +399,18 @@ def print_ascii_qr(data_url: str, label: str = "Scan QR to open this digital rec
 
 # ── 1. BOOK TICKET (100% Web UI Parity via API or queue_service) ──────────────
 
+def is_valid_10_digit_phone(val: str) -> bool:
+    """Return True iff trimmed val is strictly 10 ASCII digits."""
+    clean = (val or "").strip()
+    return len(clean) == 10 and all("0" <= c <= "9" for c in clean)
+
+
+def normalize_10_digit_phone(val: str, default: str = "0000000000") -> str:
+    """Return val trimmed if valid 10-digit phone, else default."""
+    clean = (val or "").strip()
+    return clean if is_valid_10_digit_phone(clean) else default
+
+
 def _parse_int(val: Any, default: int) -> int:
     try:
         return int(float(str(val).strip()))
@@ -423,7 +435,8 @@ def book_ticket(action_data: dict) -> dict:
     if pname.lower() in ("", "patient", "<name>", "unknown", "none", "guest"):
         pname = "Guest Patient"
 
-    phone = str(action_data.get("phone") or action_data.get("patient_phone") or "0000000000").strip() or "0000000000"
+    raw_phone = str(action_data.get("phone") or action_data.get("patient_phone") or "").strip()
+    phone = normalize_10_digit_phone(raw_phone, default="0000000000")
     age = _parse_int(action_data.get("age"), 35)
     gender = str(action_data.get("gender") or "Unknown")
     insurance_member = bool(action_data.get("insurance_member", False))

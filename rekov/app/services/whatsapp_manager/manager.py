@@ -16,9 +16,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.core.database import MobileSession, SessionLocal
+from app.services.pdf_service import ensure_user_receipt_pdf
 from app.services.whatsapp_service import (
+    _get_wasenderapi_config,
     build_ticket_confirmation_message,
     check_waha_health,
+    get_active_whatsapp_provider,
+    load_wp_config,
+    mark_ticket_whatsapp_managed,
     send_whatsapp_dm,
     send_whatsapp_file,
     to_waha_chat_id,
@@ -113,22 +118,54 @@ def _write_outbox_entries(entries: List[dict]) -> None:
         )
 
 
+def _upsert_outbox_entry(entry: dict) -> None:
+    """Insert or update an outbox entry keyed by dispatch_id cleanly under lock."""
+    did = str(entry.get("dispatch_id") or "").strip()
+    with _OUTBOX_LOCK:
+        entries: List[dict] = []
+        if DISPATCH_LOG.is_file():
+            for line in DISPATCH_LOG.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entries.append(json.loads(line))
+                except Exception:
+                    continue
+        if did:
+            replaced = False
+            for idx, existing in enumerate(entries):
+                if str(existing.get("dispatch_id") or "") == did:
+                    entries[idx] = entry
+                    replaced = True
+                    break
+            if not replaced:
+                entries.append(entry)
+        else:
+            entries.append(entry)
+        DISPATCH_LOG.write_text(
+            "\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + ("\n" if entries else ""),
+            encoding="utf-8",
+        )
+
+
 def _collect_attachment_paths(ticket: Dict[str, Any], docs: List[dict]) -> List[Dict[str, str]]:
     """Collect real on-disk files (generated user PDF receipt + uploaded docs) to send."""
     files: List[Dict[str, str]] = []
     tid = str(ticket.get("ticket_id") or "").strip()
     token = str(ticket.get("token_number") or "").strip()
     if tid:
-        receipt_pdf = BACKEND_DIR / "data" / "receipts_user" / f"{tid}_user.pdf"
-        # Wait briefly for queue_service's async PDF writer thread to flush to disk
-        for _ in range(15):
-            if receipt_pdf.is_file() and receipt_pdf.stat().st_size > 0:
-                break
-            time.sleep(0.1)
+        ensured_path, ensured_name = ensure_user_receipt_pdf(ticket)
+        receipt_pdf = Path(ensured_path) if ensured_path else (BACKEND_DIR / "data" / "receipts_user" / f"{tid}_user.pdf")
+        if not (receipt_pdf.is_file() and receipt_pdf.stat().st_size > 0):
+            for _ in range(10):
+                if receipt_pdf.is_file() and receipt_pdf.stat().st_size > 0:
+                    break
+                time.sleep(0.1)
         if receipt_pdf.is_file() and receipt_pdf.stat().st_size > 0:
             files.append({
                 "path": str(receipt_pdf),
-                "name": f"MediVERSE_Receipt_{token or tid}.pdf",
+                "name": ensured_name or f"MediVERSE_Receipt_{token or tid}.pdf",
                 "caption": f"Digital Consultation Receipt ({token or tid})",
             })
     for d in docs:
@@ -150,30 +187,70 @@ def _deliver_record(record: dict) -> dict:
         record["delivery_result"] = {"ok": False, "reason": "No valid WhatsApp number provided"}
         return record
 
-    health = check_waha_health(timeout=0.6)
-    if not health.get("reachable"):
-        record["status"] = "WAHA_OFFLINE_QUEUED"
-        record["delivery_result"] = {"ok": False, "reason": health.get("detail") or "WAHA unreachable"}
-        record["attachment_results"] = []
-        record["last_attempt_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        return record
+    mark_ticket_whatsapp_managed(record.get("ticket_id"))
 
-    dm_res = send_whatsapp_dm(phone, str(record.get("message") or ""))
+    provider = get_active_whatsapp_provider()
+    if provider == "waha":
+        health = check_waha_health(timeout=0.6)
+        if not health.get("reachable"):
+            record["status"] = "WAHA_OFFLINE_QUEUED"
+            record["delivery_result"] = {"ok": False, "reason": health.get("detail") or "WAHA unreachable"}
+            record["attachment_results"] = []
+            record["last_attempt_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            return record
+    elif provider == "wasenderapi":
+        ws = _get_wasenderapi_config(load_wp_config())
+        if not ws.get("enabled") or not ws.get("api_key"):
+            record["status"] = "PROVIDER_NOT_CONFIGURED"
+            record["delivery_result"] = {"ok": False, "reason": "WaSenderAPI key not configured"}
+            record["attachment_results"] = []
+            record["last_attempt_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            return record
+
+    msg_text = str(record.get("message") or "").strip()
+    atts = list(record.get("attachment_files") or [])
     att_results: List[dict] = []
-    for att in record.get("attachment_files") or []:
-        f_res = send_whatsapp_file(
+    dm_res: dict = {"ok": False}
+
+    if atts:
+        # Send first attachment (User PDF receipt) WITH the full confirmation summary as caption
+        first_att = atts[0]
+        first_res = send_whatsapp_file(
             phone,
-            att["path"],
-            caption=att.get("caption", ""),
-            filename=att.get("name"),
+            first_att["path"],
+            caption=msg_text or first_att.get("caption", ""),
+            filename=first_att.get("name"),
         )
-        att_results.append(f_res)
+        att_results.append(first_res)
+
+        if provider == "wasenderapi":
+            if first_res.get("ok"):
+                dm_res = first_res
+            elif first_res.get("status_code") != 429:
+                dm_res = send_whatsapp_dm(phone, msg_text)
+            else:
+                dm_res = first_res
+        else:
+            dm_res = send_whatsapp_dm(phone, msg_text)
+
+        for att in atts[1:]:
+            f_res = send_whatsapp_file(
+                phone,
+                att["path"],
+                caption=att.get("caption", ""),
+                filename=att.get("name"),
+            )
+            att_results.append(f_res)
+    else:
+        dm_res = send_whatsapp_dm(phone, msg_text)
 
     all_att_ok = all(r.get("ok") for r in att_results) if att_results else True
     if dm_res.get("ok") and all_att_ok:
         record["status"] = "SENT"
     elif dm_res.get("ok") or any(r.get("ok") for r in att_results):
         record["status"] = "PARTIAL_SENT"
+    elif dm_res.get("status_code") == 429:
+        record["status"] = "RATE_LIMITED_QUEUED"
     else:
         record["status"] = "WAHA_OFFLINE_QUEUED"
 
@@ -221,7 +298,9 @@ def send_registration_package_whatsapp(
     full_message = base_msg + ("\n\n" + "\n".join(extra_lines) if extra_lines else "")
     attachment_files = _collect_attachment_paths(ticket, docs)
 
+    import uuid as _uuid
     dispatch_record: Dict[str, Any] = {
+        "dispatch_id": f"wa_{_uuid.uuid4().hex[:12]}",
         "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "session_id": session_id or "",
         "ticket_id": ticket.get("ticket_id", ""),
@@ -238,9 +317,12 @@ def send_registration_package_whatsapp(
         "status": "QUEUED" if chat_id else "NO_VALID_PHONE",
     }
 
+    if tid := str(ticket.get("ticket_id") or "").strip():
+        mark_ticket_whatsapp_managed(tid)
+
     def _run():
         done = _deliver_record(dispatch_record)
-        _append_outbox_entry(done)
+        _upsert_outbox_entry(done)
         return {
             **done.get("delivery_result", {}),
             "status": done["status"],
@@ -253,6 +335,7 @@ def send_registration_package_whatsapp(
         }
 
     if async_send:
+        _upsert_outbox_entry(dispatch_record)
         threading.Thread(target=_run, daemon=True).start()
         return {
             "ok": bool(chat_id),
@@ -269,7 +352,7 @@ def send_registration_package_whatsapp(
 def get_whatsapp_manager_outbox(limit: int = 50) -> Dict[str, Any]:
     """Return recent whatsapp_manager dispatches and queue status counts."""
     entries = _read_outbox_entries()
-    pending = sum(1 for e in entries if e.get("status") in ("QUEUED", "WAHA_OFFLINE_QUEUED", "PARTIAL_SENT"))
+    pending = sum(1 for e in entries if e.get("status") in ("QUEUED", "WAHA_OFFLINE_QUEUED", "PARTIAL_SENT", "RATE_LIMITED_QUEUED"))
     sent = sum(1 for e in entries if e.get("status") == "SENT")
     return {
         "total": len(entries),
@@ -287,7 +370,7 @@ def flush_queued_whatsapp_dispatches() -> Dict[str, Any]:
     still_queued = 0
     updated: List[dict] = []
     for entry in entries:
-        if entry.get("status") in ("QUEUED", "WAHA_OFFLINE_QUEUED", "PARTIAL_SENT"):
+        if entry.get("status") in ("QUEUED", "WAHA_OFFLINE_QUEUED", "PARTIAL_SENT", "RATE_LIMITED_QUEUED"):
             retried += 1
             entry = _deliver_record(entry)
             if entry["status"] == "SENT":

@@ -100,7 +100,7 @@ def _banner():
     _speak(T("welcome_short", "Welcome to REKOV. Please fill in the patient details."))
 
 
-def _field(label: str, step: int, total: int, default: str = "", required: bool = False) -> str | None:
+def _field(label: str, step: int, total: int, default: str = "", required: bool = False, digits_exact: int | None = None) -> str | None:
     tag = f"[{step}/{total}]"
     prompt = f"  {dim(tag)} {LM.color}{label}{_RESET}"
     if default:
@@ -124,6 +124,15 @@ def _field(label: str, step: int, total: int, default: str = "", required: bool 
                 LM.set(detected)
 
         if val:
+            if digits_exact is not None:
+                from ritmo.ticketflow import is_valid_10_digit_phone
+                clean = val.strip()
+                valid = (is_valid_10_digit_phone(clean) if digits_exact == 10
+                         else (len(clean) == digits_exact and all("0" <= c <= "9" for c in clean)))
+                if not valid:
+                    print(red(f"  Please enter an exact {digits_exact}-digit number (digits only)."))
+                    continue
+                return clean
             return val
         if default:
             return default
@@ -394,7 +403,7 @@ def run_normal_mode():
             return
 
         print()
-        phone = _field(T("your_phone", "Phone Number"), 1, 4, default="0000000000")
+        phone = _field(T("your_phone", "Phone Number (10 digits)"), 1, 4, default="0000000000", required=True, digits_exact=10)
         if phone is None:
             print(yellow(f"\n  {T('cancelled', 'Registration cancelled.')}"))
             return

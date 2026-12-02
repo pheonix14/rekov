@@ -21,6 +21,9 @@ import threading
 import traceback
 from datetime import datetime
 
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
 ROOT_DIR     = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKEND_DIR  = os.path.join(ROOT_DIR, "rekov")
 FRONTEND_DIR = os.path.join(ROOT_DIR, "rekoviu")
@@ -102,6 +105,19 @@ def _load_config():
                 if "enabled" in waha or "WAHA_ENABLED" in cfg:
                     en = waha.get("enabled", cfg.get("WAHA_ENABLED", True))
                     os.environ.setdefault("WAHA_ENABLED", "true" if en else "false")
+                tg_cfg = cfg.get("telegram", {}) if isinstance(cfg.get("telegram"), dict) else {}
+                tg_tok = str(tg_cfg.get("bot_token") or cfg.get("TELEGRAM_BOT_TOKEN") or "").strip()
+                if tg_tok and "YOUR_TELEGRAM" not in tg_tok.upper() and "PLACEHOLDER" not in tg_tok.upper():
+                    os.environ.setdefault("TELEGRAM_BOT_TOKEN", tg_tok)
+                if tg_cfg.get("mode") or cfg.get("TELEGRAM_MODE"):
+                    os.environ.setdefault("TELEGRAM_MODE", str(tg_cfg.get("mode") or cfg.get("TELEGRAM_MODE")))
+                if tg_cfg.get("public_url") or cfg.get("TELEGRAM_PUBLIC_URL"):
+                    os.environ.setdefault("TELEGRAM_PUBLIC_URL", str(tg_cfg.get("public_url") or cfg.get("TELEGRAM_PUBLIC_URL")))
+                if tg_cfg.get("webhook_secret") or cfg.get("TELEGRAM_WEBHOOK_SECRET"):
+                    os.environ.setdefault("TELEGRAM_WEBHOOK_SECRET", str(tg_cfg.get("webhook_secret") or cfg.get("TELEGRAM_WEBHOOK_SECRET")))
+                if "enabled" in tg_cfg or "TELEGRAM_ENABLED" in cfg:
+                    tg_en = tg_cfg.get("enabled", cfg.get("TELEGRAM_ENABLED", True))
+                    os.environ.setdefault("TELEGRAM_ENABLED", "true" if tg_en else "false")
                 # Tell frontend/backend the API is under /api/v1 on the same origin
                 os.environ["NEXT_PUBLIC_API_URL"] = "http://localhost:3000/api/v1"
                 return
@@ -142,6 +158,11 @@ try:
 except Exception:
     telegram_router = None
 
+try:
+    from rekovbot.hub_router import router as bot_hub_router
+except Exception:
+    bot_hub_router = None
+
 
 @asynccontextmanager
 async def _lifespan(app_instance: FastAPI):
@@ -156,7 +177,17 @@ async def _lifespan(app_instance: FastAPI):
                 fn()
             except Exception as exc:
                 print(f"[WRN] {label} startup skipped: {exc}")
+    try:
+        from tgbot import start_telegram_bot_if_configured
+        start_telegram_bot_if_configured()
+    except Exception as exc:
+        print(f"[WRN] Telegram bot startup skipped: {exc}")
     yield
+    try:
+        from tgbot import stop_telegram_bot
+        stop_telegram_bot()
+    except Exception:
+        pass
 
 
 app = FastAPI(title="REKOV", version="10.0.0", docs_url="/api/docs", lifespan=_lifespan)
@@ -190,6 +221,8 @@ if _routers_ok:
     app.include_router(whatsapp_router,       prefix=f"{API_PREFIX}/bot", tags=["whatsapp"])
     if telegram_router is not None:
         app.include_router(telegram_router,   prefix=f"{API_PREFIX}/bot", tags=["telegram"])
+    if bot_hub_router is not None:
+        app.include_router(bot_hub_router,    prefix=f"{API_PREFIX}/bot", tags=["bot_hub"])
 
 # Mount Next.js static export (if available)
 NEXT_EXPORT = os.path.join(FRONTEND_DIR, "out")
@@ -200,6 +233,29 @@ NEXT_DOT    = os.path.join(FRONTEND_DIR, ".next")
 async def static_clean_urls_middleware(request, call_next):
     if request.url.path.startswith("/api"):
         return await call_next(request)
+
+    if request.method in ("GET", "HEAD") and os.path.isdir(NEXT_EXPORT):
+        path_clean = request.url.path.strip("/")
+        if path_clean and "." not in os.path.basename(path_clean):
+            # Serve Next.js exported folder index.html directly so query params (?session=...) never redirect away
+            candidate1 = os.path.join(NEXT_EXPORT, path_clean, "index.html")
+            if os.path.isfile(candidate1):
+                return FileResponse(candidate1)
+            candidate2 = os.path.join(NEXT_EXPORT, f"{path_clean}.html")
+            if os.path.isfile(candidate2):
+                return FileResponse(candidate2)
+        elif not path_clean:
+            root_index = os.path.join(NEXT_EXPORT, "index.html")
+            if os.path.isfile(root_index):
+                return FileResponse(root_index)
+        else:
+            asset_file = os.path.join(NEXT_EXPORT, path_clean)
+            if os.path.isfile(asset_file):
+                return FileResponse(asset_file)
+            if path_clean.endswith(".txt"):
+                rsc_fallback = os.path.join(NEXT_EXPORT, path_clean[:-4], "index.txt")
+                if os.path.isfile(rsc_fallback):
+                    return FileResponse(rsc_fallback)
 
     response = await call_next(request)
     if response.status_code == 404 and request.method in ("GET", "HEAD"):

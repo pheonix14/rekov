@@ -13,8 +13,38 @@ import mimetypes
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
+
+_WASENDER_SEND_LOCK = threading.Lock()
+_WASENDER_LAST_SEND_AT = 0.0
+_DISPATCH_DEDUPE_LOCK = threading.Lock()
+_RECENT_TICKET_DISPATCH: dict[str, float] = {}
+_WA_BOT_INFO_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def mark_ticket_whatsapp_managed(ticket_id: Optional[str]) -> None:
+    tid = str(ticket_id or "").strip()
+    if not tid:
+        return
+    with _DISPATCH_DEDUPE_LOCK:
+        _RECENT_TICKET_DISPATCH[tid] = time.monotonic()
+
+
+def is_ticket_whatsapp_recent(ticket_id: Optional[str], ttl_seconds: float = 20.0) -> bool:
+    tid = str(ticket_id or "").strip()
+    if not tid:
+        return False
+    now = time.monotonic()
+    with _DISPATCH_DEDUPE_LOCK:
+        ts = _RECENT_TICKET_DISPATCH.get(tid)
+        if ts is None:
+            return False
+        if (now - ts) <= ttl_seconds:
+            return True
+        _RECENT_TICKET_DISPATCH.pop(tid, None)
+        return False
 
 import requests
 from dotenv import load_dotenv
@@ -40,9 +70,48 @@ def _as_bool(value: Any, default: bool = True) -> bool:
 def _clean_secret(value: Any) -> str:
     text = str(value or "").strip()
     upper = text.upper()
-    if not text or upper.startswith("YOUR_") or text in {"your-waha-api-key", "your-secret-api-key", "http://your-server-ip:3000"}:
+    if not text or upper.startswith("YOUR_") or text in {
+        "your-waha-api-key",
+        "your-secret-api-key",
+        "http://your-server-ip:3000",
+    }:
         return ""
     return text
+
+
+def _get_wasenderapi_config(wp: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    wp_data = wp if wp is not None else load_wp_config()
+    ws = wp_data.get("wasenderapi", {}) if isinstance(wp_data.get("wasenderapi"), dict) else {}
+    cfg = settings.CONFIG if isinstance(settings.CONFIG, dict) else {}
+    cfg_ws = cfg.get("wasenderapi", {}) if isinstance(cfg.get("wasenderapi"), dict) else {}
+
+    base_url = (
+        _clean_secret(ws.get("base_url"))
+        or os.getenv("WASENDERAPI_BASE_URL", "")
+        or _clean_secret(cfg_ws.get("base_url"))
+        or "https://www.wasenderapi.com"
+    ).strip().rstrip("/")
+    api_key = (
+        _clean_secret(ws.get("api_key"))
+        or _clean_secret(wp_data.get("wasenderapi_api_key"))
+        or _clean_secret(os.getenv("WASENDERAPI_KEY"))
+        or _clean_secret(os.getenv("WASENDERAPI_API_KEY"))
+        or _clean_secret(cfg_ws.get("api_key"))
+        or _clean_secret(cfg.get("WASENDERAPI_KEY"))
+    ).strip()
+    webhook_secret = (
+        _clean_secret(ws.get("webhook_secret"))
+        or _clean_secret(os.getenv("WASENDERAPI_WEBHOOK_SECRET"))
+        or _clean_secret(cfg_ws.get("webhook_secret"))
+    ).strip()
+    enabled_raw = ws.get("enabled") if "enabled" in ws else cfg_ws.get("enabled", bool(api_key))
+    enabled = _as_bool(enabled_raw, default=bool(api_key))
+    return {
+        "enabled": enabled,
+        "base_url": base_url,
+        "api_key": api_key,
+        "webhook_secret": webhook_secret,
+    }
 
 
 def get_wp_config_path() -> Path:
@@ -69,11 +138,15 @@ def load_wp_config() -> dict[str, Any]:
 
 
 def get_active_whatsapp_provider(wp: Optional[dict[str, Any]] = None) -> str:
-    """Resolve active WhatsApp delivery backend: 'meta_cloud', 'twilio', or 'waha'."""
+    """Resolve active WhatsApp delivery backend: 'wasenderapi', 'meta_cloud', 'twilio', or 'waha'."""
     wp_data = wp if wp is not None else load_wp_config()
     explicit = str(wp_data.get("provider") or "").strip().lower()
-    if explicit in {"meta_cloud", "twilio", "waha"}:
+    if explicit in {"wasenderapi", "meta_cloud", "twilio", "waha"}:
         return explicit
+
+    ws = _get_wasenderapi_config(wp_data)
+    if ws["enabled"] and ws["api_key"]:
+        return "wasenderapi"
 
     meta = wp_data.get("meta_cloud", {}) if isinstance(wp_data.get("meta_cloud"), dict) else {}
     if _as_bool(meta.get("enabled"), default=False) and _clean_secret(meta.get("phone_number_id")) and _clean_secret(meta.get("access_token")):
@@ -272,6 +345,129 @@ def _send_twilio_dm(digits: str, text: str, wp: dict[str, Any], timeout: float =
         return {"ok": False, "provider": "twilio", "chat_id": to_addr, "error": str(exc)}
 
 
+def _extract_wasender_retry_after(resp: requests.Response, body: Any) -> float:
+    hdr = resp.headers.get("Retry-After")
+    for cand in (hdr, body.get("retry_after") if isinstance(body, dict) else None):
+        if cand is not None:
+            try:
+                return max(1.0, float(cand))
+            except (TypeError, ValueError):
+                pass
+    return 5.2
+
+
+def _wasenderapi_post_send_message(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timeout: float,
+    *,
+    retry_on_429: bool = True,
+) -> tuple[requests.Response, Any]:
+    global _WASENDER_LAST_SEND_AT
+    with _WASENDER_SEND_LOCK:
+        elapsed = time.monotonic() - _WASENDER_LAST_SEND_AT
+        if _WASENDER_LAST_SEND_AT > 0 and elapsed < 1.2:
+            time.sleep(1.2 - elapsed)
+        resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+        _WASENDER_LAST_SEND_AT = time.monotonic()
+        body = resp.json() if "application/json" in resp.headers.get("content-type", "") else resp.text[:300]
+        if resp.status_code == 429 and retry_on_429:
+            wait_sec = min(_extract_wasender_retry_after(resp, body) + 0.4, 6.2)
+            print(f"[WHATSAPP] WASENDER 429 rate-limit; waiting {wait_sec:.1f}s before retry...")
+            time.sleep(wait_sec)
+            resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+            _WASENDER_LAST_SEND_AT = time.monotonic()
+            body = resp.json() if "application/json" in resp.headers.get("content-type", "") else resp.text[:300]
+        return resp, body
+
+
+def _send_wasenderapi_dm(digits: str, text: str, wp: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
+    ws = _get_wasenderapi_config(wp)
+    if not ws["enabled"] or not ws["api_key"]:
+        return {"ok": False, "skipped": True, "reason": "wasenderapi api_key not configured or disabled in wp.json"}
+
+    to_e164 = f"+{digits.lstrip('+')}"
+    url = f"{ws['base_url']}/api/send-message"
+    payload = {"to": to_e164, "text": text}
+    try:
+        resp, body = _wasenderapi_post_send_message(
+            url,
+            {"Authorization": f"Bearer {ws['api_key']}", "Content-Type": "application/json"},
+            payload,
+            timeout=timeout,
+        )
+        if resp.ok:
+            print(f"[WHATSAPP] WASENDER SENT {to_e164} -> HTTP {resp.status_code}")
+            return {"ok": True, "provider": "wasenderapi", "status_code": resp.status_code, "chat_id": to_e164, "response": body}
+        err_msg = f"WaSenderAPI HTTP {resp.status_code}"
+        if resp.status_code == 429:
+            err_msg = "WaSenderAPI rate limit (HTTP 429). Wait ~5s and tap Retry."
+        print(f"[WHATSAPP] WASENDER FAIL {to_e164} -> {err_msg}")
+        return {"ok": False, "provider": "wasenderapi", "status_code": resp.status_code, "chat_id": to_e164, "error": err_msg, "response": body}
+    except requests.RequestException as exc:
+        return {"ok": False, "provider": "wasenderapi", "chat_id": to_e164, "error": str(exc)}
+
+
+def _send_wasenderapi_file(
+    digits: str,
+    file_path: str,
+    caption: str,
+    filename: Optional[str],
+    wp: dict[str, Any],
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    ws = _get_wasenderapi_config(wp)
+    if not ws["enabled"] or not ws["api_key"]:
+        return {"ok": False, "skipped": True, "reason": "wasenderapi api_key not configured or disabled in wp.json"}
+
+    fp = Path(file_path)
+    if not fp.is_file():
+        return {"ok": False, "skipped": True, "reason": f"File not found: {file_path}"}
+
+    to_e164 = f"+{digits.lstrip('+')}"
+    resolved_name = filename or fp.name
+    mime, _ = mimetypes.guess_type(resolved_name)
+    mime = mime or "application/octet-stream"
+    headers = {"Authorization": f"Bearer {ws['api_key']}", "Content-Type": "application/json"}
+
+    try:
+        b64_data = base64.b64encode(fp.read_bytes()).decode("ascii")
+        up_resp = requests.post(
+            f"{ws['base_url']}/api/upload",
+            headers=headers,
+            json={"base64": f"data:{mime};base64,{b64_data}"},
+            timeout=timeout,
+        )
+        up_body = up_resp.json() if "application/json" in up_resp.headers.get("content-type", "") else {}
+        public_url = up_body.get("publicUrl") if isinstance(up_body, dict) else None
+        if not up_resp.ok or not public_url:
+            return {"ok": False, "provider": "wasenderapi", "status_code": up_resp.status_code, "chat_id": to_e164, "filename": resolved_name, "error": f"WaSenderAPI upload failed (HTTP {up_resp.status_code})"}
+
+        payload: dict[str, Any] = {"to": to_e164, "text": caption or resolved_name}
+        if mime.startswith("image/"):
+            payload["imageUrl"] = public_url
+        else:
+            payload["documentUrl"] = public_url
+            payload["fileName"] = resolved_name
+
+        send_resp, send_body = _wasenderapi_post_send_message(
+            f"{ws['base_url']}/api/send-message",
+            headers,
+            payload,
+            timeout=timeout,
+        )
+        if send_resp.ok:
+            print(f"[WHATSAPP] WASENDER FILE SENT {to_e164} -> {resolved_name}")
+            return {"ok": True, "provider": "wasenderapi", "status_code": send_resp.status_code, "chat_id": to_e164, "filename": resolved_name, "response": send_body}
+        err_msg = f"WaSenderAPI HTTP {send_resp.status_code}"
+        if send_resp.status_code == 429:
+            err_msg = "WaSenderAPI rate limit (HTTP 429). Wait ~5s and tap Retry."
+        return {"ok": False, "provider": "wasenderapi", "status_code": send_resp.status_code, "chat_id": to_e164, "filename": resolved_name, "error": err_msg, "response": send_body}
+    except Exception as exc:
+        return {"ok": False, "provider": "wasenderapi", "chat_id": to_e164, "filename": resolved_name, "error": str(exc)}
+
+
 def send_whatsapp_dm(
     user_phone_number: str,
     message_text: str,
@@ -280,7 +476,7 @@ def send_whatsapp_dm(
     timeout: float = 5.0,
 ) -> dict[str, Any]:
     """
-    Send a WhatsApp text DM via active provider in wp.json (`meta_cloud`, `twilio`, or `waha`).
+    Send a WhatsApp text DM via active provider in wp.json (`wasenderapi`, `meta_cloud`, `twilio`, or `waha`).
     Safe to call synchronously or from background threads; never raises.
     """
     wp = load_wp_config()
@@ -294,11 +490,13 @@ def send_whatsapp_dm(
         }
 
     provider = get_active_whatsapp_provider(wp)
-    if provider in {"meta_cloud", "twilio"}:
+    if provider in {"wasenderapi", "meta_cloud", "twilio"}:
         digits = format_phone_number(user_phone_number, default_country_code=cfg["default_country_code"])
         if not digits:
             return {"ok": False, "skipped": True, "reason": "Invalid or placeholder phone number"}
         digits_only = digits.split("@", 1)[0]
+        if provider == "wasenderapi":
+            return _send_wasenderapi_dm(digits_only, text, wp, timeout=max(timeout, 30.0))
         if provider == "meta_cloud":
             return _send_meta_cloud_dm(digits_only, text, wp, timeout=max(timeout, 10.0))
         return _send_twilio_dm(digits_only, text, wp, timeout=max(timeout, 10.0))
@@ -397,10 +595,16 @@ def send_whatsapp_file(
     timeout: float = 10.0,
 ) -> dict[str, Any]:
     """
-    Send a real PDF/image/document attachment through WAHA `POST /api/sendFile`.
-    Encodes local disk bytes as base64 so WAHA can deliver even on private LANs.
+    Send a real PDF/image/document attachment through active WhatsApp provider (WaSenderAPI or WAHA).
     """
+    wp = load_wp_config()
     cfg = get_waha_config()
+    if get_active_whatsapp_provider(wp) == "wasenderapi":
+        digits = format_phone_number(user_phone_number, default_country_code=cfg["default_country_code"])
+        if not digits:
+            return {"ok": False, "skipped": True, "reason": "Invalid or placeholder phone number"}
+        return _send_wasenderapi_file(digits.split("@", 1)[0], file_path, caption, filename, wp, timeout=max(timeout, 30.0))
+
     if not cfg["enabled"]:
         return {"ok": False, "skipped": True, "reason": "WAHA integration is disabled"}
 
@@ -445,8 +649,194 @@ def send_whatsapp_file(
         return {"ok": False, "chat_id": chat_id, "filename": filename or fp.name, "error": str(exc)}
 
 
+def _extract_wasender_media_node(ev_data: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    msg_obj = ev_data.get("message") if isinstance(ev_data.get("message"), dict) else {}
+    doc_msg = (
+        msg_obj.get("documentMessage")
+        or ((msg_obj.get("documentWithCaptionMessage") or {}).get("message") or {}).get("documentMessage")
+    )
+    if isinstance(doc_msg, dict) and doc_msg:
+        return doc_msg, "document"
+    img_msg = msg_obj.get("imageMessage")
+    if isinstance(img_msg, dict) and img_msg:
+        return img_msg, "image"
+    return {}, ""
+
+
+def download_whatsapp_media(
+    provider: str,
+    media_info: dict[str, Any],
+    *,
+    timeout: float = 25.0,
+) -> tuple[Optional[bytes], str, str]:
+    """
+    Download incoming PDF/image media sent by a patient on WhatsApp (WaSenderAPI, WAHA, or Meta).
+    Returns `(file_bytes, filename, mime_type)`.
+    """
+    wp = load_wp_config()
+    prov = (provider or "").lower()
+
+    if prov == "wasenderapi":
+        ev_data = media_info.get("event_data") if isinstance(media_info.get("event_data"), dict) else {}
+        node, kind = _extract_wasender_media_node(ev_data)
+        default_name = "whatsapp_image.jpg" if kind == "image" else "whatsapp_document.pdf"
+        default_mime = "image/jpeg" if kind == "image" else "application/pdf"
+        fname = str(node.get("fileName") or node.get("title") or default_name).strip()
+        mime = str(node.get("mimetype") or default_mime).split(";", 1)[0].strip()
+
+        raw_b64 = media_info.get("base64") or node.get("base64")
+        if isinstance(raw_b64, str) and raw_b64.strip():
+            payload_b64 = raw_b64.split(",", 1)[-1].strip()
+            try:
+                return base64.b64decode(payload_b64), fname, mime
+            except Exception:
+                pass
+
+        ws = _get_wasenderapi_config(wp)
+        dl_url = ""
+        if ws.get("enabled") and ws.get("api_key"):
+            try:
+                dec = requests.post(
+                    f"{ws['base_url']}/api/decrypt-media",
+                    headers={"Authorization": f"Bearer {ws['api_key']}", "Content-Type": "application/json"},
+                    json={"data": {"messages": ev_data}},
+                    timeout=timeout,
+                )
+                if dec.ok:
+                    dec_body = dec.json() if "application/json" in dec.headers.get("content-type", "") else {}
+                    if isinstance(dec_body, dict):
+                        dl_url = str(
+                            dec_body.get("publicUrl")
+                            or (dec_body.get("data") or {}).get("publicUrl")
+                            or dec_body.get("url")
+                            or ""
+                        ).strip()
+            except Exception as exc:
+                print(f"[WHATSAPP] WaSenderAPI decrypt-media error: {exc}")
+
+        if not dl_url:
+            cand = str(node.get("publicUrl") or node.get("mediaUrl") or node.get("url") or "").strip()
+            if cand.startswith(("http://", "https://")) and ".enc" not in cand:
+                dl_url = cand
+
+        if dl_url.startswith(("http://", "https://")):
+            try:
+                r = requests.get(dl_url, timeout=timeout)
+                if r.ok and r.content:
+                    return r.content, fname, mime
+            except Exception as exc:
+                print(f"[WHATSAPP] WaSenderAPI media GET failed: {exc}")
+        return None, fname, mime
+
+    if prov == "waha":
+        payload = media_info.get("payload") if isinstance(media_info.get("payload"), dict) else {}
+        media_obj = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+        mime = str(media_obj.get("mimetype") or payload.get("mimetype") or "application/pdf").split(";", 1)[0].strip()
+        ext = mimetypes.guess_extension(mime) or ".pdf"
+        fname = str(media_obj.get("filename") or payload.get("mediaName") or f"whatsapp_upload{ext}").strip()
+
+        raw_b64 = media_obj.get("data") or payload.get("mediaBase64")
+        if isinstance(raw_b64, str) and raw_b64.strip():
+            try:
+                return base64.b64decode(raw_b64.split(",", 1)[-1].strip()), fname, mime
+            except Exception:
+                pass
+
+        media_url = str(media_obj.get("url") or payload.get("mediaUrl") or "").strip()
+        cfg = get_waha_config()
+        if media_url.startswith("/"):
+            media_url = f"{cfg['base_url']}{media_url}"
+        if media_url.startswith(("http://", "https://")):
+            try:
+                r = requests.get(media_url, headers=_waha_headers(cfg["api_key"]), timeout=timeout)
+                if r.ok and r.content:
+                    return r.content, fname, mime
+            except Exception as exc:
+                print(f"[WHATSAPP] WAHA media GET failed: {exc}")
+        return None, fname, mime
+
+    if prov == "meta":
+        msg = media_info.get("message") if isinstance(media_info.get("message"), dict) else {}
+        mtype = str(msg.get("type") or "")
+        node = msg.get(mtype) if isinstance(msg.get(mtype), dict) else {}
+        media_id = str(node.get("id") or "").strip()
+        mime = str(node.get("mime_type") or ("image/jpeg" if mtype == "image" else "application/pdf")).split(";", 1)[0].strip()
+        fname = str(node.get("filename") or f"whatsapp_{mtype or 'doc'}.pdf").strip()
+        meta_cfg = wp.get("meta_cloud", {}) if isinstance(wp.get("meta_cloud"), dict) else {}
+        token = _clean_secret(meta_cfg.get("access_token"))
+        if media_id and token:
+            try:
+                meta_res = requests.get(
+                    f"https://graph.facebook.com/v19.0/{media_id}",
+                    headers={"Authorization": f"Bearer {token}"},
+                    timeout=timeout,
+                )
+                if meta_res.ok:
+                    dl_url = str((meta_res.json() or {}).get("url") or "")
+                    if dl_url:
+                        bin_res = requests.get(dl_url, headers={"Authorization": f"Bearer {token}"}, timeout=timeout)
+                        if bin_res.ok and bin_res.content:
+                            return bin_res.content, fname, mime
+            except Exception as exc:
+                print(f"[WHATSAPP] Meta media GET failed: {exc}")
+        return None, fname, mime
+
+    return None, "whatsapp_file.pdf", "application/pdf"
+
+
 def check_waha_health(timeout: float = 2.5) -> dict[str, Any]:
-    """Query WAHA `/api/sessions` to inspect connectivity and active WhatsApp session status."""
+    """Query active WhatsApp gateway (`wasenderapi` or `waha`) to inspect connectivity and session status."""
+    wp = load_wp_config()
+    provider = get_active_whatsapp_provider(wp)
+    if provider == "wasenderapi":
+        ws = _get_wasenderapi_config(wp)
+        masked_ws = f"***{ws['api_key'][-4:]}" if len(ws["api_key"]) >= 4 else ("***" if ws["api_key"] else "")
+        if not ws["enabled"] or not ws["api_key"]:
+            return {
+                "enabled": False,
+                "provider": "wasenderapi",
+                "reachable": False,
+                "base_url": ws["base_url"],
+                "session": "unconfigured",
+                "api_key_configured": bool(ws["api_key"]),
+                "api_key_preview": masked_ws,
+                "sessions": [],
+                "detail": "WaSenderAPI disabled or missing api_key",
+            }
+        try:
+            resp = requests.get(
+                f"{ws['base_url']}/api/status",
+                headers={"Authorization": f"Bearer {ws['api_key']}"},
+                timeout=timeout,
+            )
+            data = resp.json() if "application/json" in resp.headers.get("content-type", "") else {}
+            raw_st = str(data.get("status") or ("connected" if resp.ok else "error")).lower()
+            mapped_st = "WORKING" if raw_st == "connected" else raw_st.upper()
+            return {
+                "enabled": True,
+                "provider": "wasenderapi",
+                "reachable": resp.ok,
+                "status_code": resp.status_code,
+                "base_url": ws["base_url"],
+                "session": raw_st,
+                "api_key_configured": True,
+                "api_key_preview": masked_ws,
+                "sessions": [{"name": "default", "status": mapped_st, "engine": "wasenderapi"}],
+                "detail": f"Connected to WaSenderAPI ({raw_st})" if resp.ok else f"WaSenderAPI returned HTTP {resp.status_code}",
+            }
+        except Exception as exc:
+            return {
+                "enabled": True,
+                "provider": "wasenderapi",
+                "reachable": False,
+                "base_url": ws["base_url"],
+                "session": "error",
+                "api_key_configured": True,
+                "api_key_preview": masked_ws,
+                "sessions": [],
+                "detail": str(exc),
+            }
+
     cfg = get_waha_config()
     masked_key = f"***{cfg['api_key'][-4:]}" if len(cfg["api_key"]) >= 4 else ("***" if cfg["api_key"] else "")
 
@@ -652,7 +1042,8 @@ def build_now_calling_message(ticket: Any) -> str:
     doctor_name = getattr(ticket, "doctor_name", None) or "Duty Specialist"
     room_number = getattr(ticket, "room_number", None) or "Consultation Room"
     return (
-        f"NOW CALLING - Token {token_number}\n"
+        f"NOW CALLING - {patient_name}\n"
+        f"Code: {token_number}\n"
         f"Hello {patient_name}, {doctor_name} is ready to see you now.\n"
         f"Please proceed to {room_number}."
     )
@@ -674,10 +1065,165 @@ def send_registration_welcome_dm_async(
     send_whatsapp_dm_async(phone, msg)
 
 
-def send_ticket_confirmation_dm(ticket: Any) -> dict[str, Any]:
+def get_whatsapp_bot_info(refresh: bool = False) -> dict[str, Any]:
+    """
+    Resolve non-secret public hospital WhatsApp bot number and `https://wa.me/...` link.
+    Never exposes API keys or webhook secrets.
+    """
+    now = time.monotonic()
+    cached = _WA_BOT_INFO_CACHE.get("data")
+    if not refresh and cached and (now - float(_WA_BOT_INFO_CACHE.get("ts") or 0.0)) < 300.0:
+        return dict(cached)
+
+    wp = load_wp_config()
+    provider = get_active_whatsapp_provider(wp)
+    cfg = get_waha_config()
+    wp_waha = wp.get("waha", {}) if isinstance(wp.get("waha"), dict) else {}
+    wp_ws = wp.get("wasenderapi", {}) if isinstance(wp.get("wasenderapi"), dict) else {}
+
+    raw_phone = str(
+        wp.get("bot_phone")
+        or wp_ws.get("bot_phone")
+        or wp_waha.get("pairing_phone")
+        or os.getenv("WHATSAPP_BOT_PHONE", "")
+        or ""
+    ).strip()
+
+    if not raw_phone and provider == "wasenderapi":
+        ws = _get_wasenderapi_config(wp)
+        if ws["enabled"] and ws["api_key"]:
+            try:
+                resp = requests.get(
+                    f"{ws['base_url']}/api/user",
+                    headers={"Authorization": f"Bearer {ws['api_key']}"},
+                    timeout=3.5,
+                )
+                if resp.ok:
+                    body = resp.json() if "application/json" in resp.headers.get("content-type", "") else {}
+                    uid = str(((body.get("data") or {}) if isinstance(body, dict) else {}).get("id") or "")
+                    digits = re.sub(r"\D", "", uid.split("@", 1)[0].split(":", 1)[0])
+                    if len(digits) >= 10:
+                        raw_phone = digits
+            except Exception:
+                pass
+
+    if not raw_phone and provider == "waha":
+        h = check_waha_health(timeout=1.0)
+        for sess in (h.get("sessions") or []):
+            me_id = str(((sess.get("me") or {}) if isinstance(sess, dict) else {}).get("id") or "")
+            digits = re.sub(r"\D", "", me_id.split("@", 1)[0])
+            if len(digits) >= 10:
+                raw_phone = digits
+                break
+
+    bot_digits = re.sub(r"\D", "", raw_phone)
+    display_phone = f"+{bot_digits}" if bot_digits else ""
+    wa_link = f"https://wa.me/{bot_digits}" if bot_digits else ""
+
+    res = {
+        "enabled": bool(cfg.get("enabled") or provider == "wasenderapi"),
+        "provider": provider,
+        "bot_phone": bot_digits,
+        "bot_display_phone": display_phone,
+        "wa_link": wa_link,
+    }
+    _WA_BOT_INFO_CACHE["ts"] = now
+    _WA_BOT_INFO_CACHE["data"] = dict(res)
+    return res
+
+
+def send_ticket_user_pdf_whatsapp(
+    ticket: Any,
+    *,
+    phone_number: Optional[str] = None,
+    caption: Optional[str] = None,
+    ensure_pdf: bool = True,
+    session: Optional[str] = None,
+) -> dict[str, Any]:
+    """
+    Send the ticket confirmation summary AND attached User PDF (`{ticket_id}_user.pdf`) to WhatsApp.
+    On WaSenderAPI sends ONE combined message (`text` caption + PDF document) to prevent HTTP 429.
+    """
+    phone = str(phone_number or (ticket.get("patient_phone") if isinstance(ticket, dict) else getattr(ticket, "patient_phone", "")) or "").strip()
+    if not phone:
+        return {"ok": False, "skipped": True, "reason": "No patient phone on ticket"}
+
+    if isinstance(ticket, dict):
+        class _TV:
+            pass
+        tv = _TV()
+        for k, v in ticket.items():
+            setattr(tv, k, v)
+        ticket_obj = tv
+        tid = str(ticket.get("ticket_id") or "").strip()
+        token = str(ticket.get("token_number") or "").strip()
+    else:
+        ticket_obj = ticket
+        tid = str(getattr(ticket, "ticket_id", "") or "").strip()
+        token = str(getattr(ticket, "token_number", "") or "").strip()
+
+    msg = (caption or build_ticket_confirmation_message(ticket_obj)).strip()
+
+    pdf_path = ""
+    pdf_name = f"MediVERSE_Receipt_{token or tid or 'visit'}.pdf"
+    if ensure_pdf:
+        try:
+            from app.services.pdf_service import ensure_user_receipt_pdf
+            pdf_path, generated_name = ensure_user_receipt_pdf(ticket)
+            if generated_name:
+                pdf_name = generated_name
+        except Exception:
+            pdf_path = ""
+    elif tid:
+        candidate = _BACKEND_DIR / "data" / "receipts_user" / f"{tid}_user.pdf"
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            pdf_path = str(candidate)
+
+    provider = get_active_whatsapp_provider()
+    has_pdf = bool(pdf_path and Path(pdf_path).is_file() and Path(pdf_path).stat().st_size > 0)
+
+    if tid:
+        mark_ticket_whatsapp_managed(tid)
+
+    if has_pdf:
+        file_res = send_whatsapp_file(
+            phone,
+            pdf_path,
+            caption=msg,
+            filename=pdf_name,
+            session=session,
+            timeout=30.0,
+        )
+        if provider == "wasenderapi":
+            if file_res.get("ok") or file_res.get("status_code") == 429:
+                return {**file_res, "pdf_sent": bool(file_res.get("ok")), "pdf_filename": pdf_name}
+            # Non-429 upload fallback: deliver full text DM + PDF link cleanly
+            dm_res = send_whatsapp_dm(phone, msg, session=session)
+            return {**dm_res, "pdf_sent": False, "pdf_fallback_reason": file_res.get("error")}
+
+        # WAHA / other provider: send text summary right after PDF so both text + PDF arrive cleanly
+        dm_res = send_whatsapp_dm(phone, msg, session=session)
+        return {
+            **dm_res,
+            "ok": bool(dm_res.get("ok") or file_res.get("ok")),
+            "pdf_sent": bool(file_res.get("ok")),
+            "pdf_filename": pdf_name,
+            "file_result": file_res,
+        }
+
+    dm_res = send_whatsapp_dm(phone, msg, session=session)
+    return {**dm_res, "pdf_sent": False}
+
+
+def send_ticket_confirmation_dm(ticket: Any, *, force: bool = False, include_pdf: bool = True) -> dict[str, Any]:
     phone = getattr(ticket, "patient_phone", None)
     if not phone:
         return {"ok": False, "skipped": True, "reason": "No patient phone on ticket"}
+    tid = str(getattr(ticket, "ticket_id", "") or "").strip()
+    if not force and tid and is_ticket_whatsapp_recent(tid):
+        return {"ok": True, "deduped": True, "reason": "Confirmation + PDF already handled"}
+    if include_pdf:
+        return send_ticket_user_pdf_whatsapp(ticket, phone_number=phone, ensure_pdf=bool(force))
     msg = build_ticket_confirmation_message(ticket)
     return send_whatsapp_dm(phone, msg)
 

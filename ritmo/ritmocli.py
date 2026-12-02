@@ -43,6 +43,7 @@ from ritmo.ticketflow import (
     generate_receipt,
     get_queue_board,
     get_ticket,
+    is_valid_10_digit_phone,
     normalize_ticket_dict,
     print_web_ui_ticket_card,
 )
@@ -244,8 +245,11 @@ def _do_booking(action_data: dict, logger=None) -> dict:
         if not pname or pname in ("Patient", "<name>", "unknown", ""):
             pname = input(cyan("  Patient name  : ")).strip() or "Guest Patient"
         phone = action_data.get("phone", "")
-        if not phone:
-            phone = input(cyan("  Phone number  : ")).strip() or "0000000000"
+        while not is_valid_10_digit_phone(str(phone)):
+            if str(phone).strip():
+                print(red("  Phone number must be exactly 10 digits."))
+            entered = input(cyan("  Phone number (10 digits) : ")).strip()
+            phone = entered or "0000000000"
         age = action_data.get("age", "")
         if not age:
             age = input(cyan("  Age           : ")).strip() or "35"
