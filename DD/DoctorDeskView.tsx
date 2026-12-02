@@ -7,6 +7,7 @@ import { clearStaffSession } from '@/services/staffAuth';
 import {
   fetchQueueBoard,
   fetchDoctors,
+  fetchDepartments,
   callNextPatient,
   updateTicketStatus,
   notifyUpcoming,
@@ -15,7 +16,7 @@ import {
   getApiBase,
   api,
 } from '@/services/api';
-import { QueueBoardResponse, Doctor, QueueTicket, AttachedDocument } from '@/types';
+import { QueueBoardResponse, Doctor, Department, QueueTicket, AttachedDocument } from '@/types';
 import { DoctorReceiptScannerPanel } from './DoctorReceiptScannerPanel';
 import { DoctorStarMenu } from './DoctorStarMenu';
 import { DoctorProfileModal } from './DoctorProfileModal';
@@ -24,6 +25,8 @@ import DoctorAiChatModal from './DoctorAiChatModal';
 export function DoctorDeskView() {
   const router = useRouter();
   const [doctor, setDoctor] = useState<Doctor | null>(null);
+  const [allDoctors, setAllDoctors] = useState<Doctor[]>([]);
+  const [allDepartments, setAllDepartments] = useState<Department[]>([]);
   const [boardData, setBoardData] = useState<QueueBoardResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [isPresent, setIsPresent] = useState(true);
@@ -53,7 +56,12 @@ export function DoctorDeskView() {
 
   const syncDoctorFromList = async (docId: string, preferredName?: string | null) => {
     try {
-      const docs = await fetchDoctors();
+      const [docs, depts] = await Promise.all([
+        fetchDoctors(),
+        fetchDepartments().catch(() => [] as Department[]),
+      ]);
+      setAllDoctors(docs);
+      if (depts.length > 0) setAllDepartments(depts);
       const matched = docs.find((d) => d.id === docId) || docs[0];
       if (!matched) return;
       setDoctor({
@@ -66,6 +74,26 @@ export function DoctorDeskView() {
     } catch {
       // Non-fatal: keep existing doctor profile state when offline
     }
+  };
+
+  const handleSwitchDoctor = (nextDoc: Doctor) => {
+    const displayName = `${nextDoc.name}${nextDoc.specialty ? ` (${nextDoc.specialty})` : ''}`;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('user_id', nextDoc.id);
+      localStorage.setItem('user_name', displayName);
+      if (nextDoc.department_id) {
+        localStorage.setItem('department_id', nextDoc.department_id);
+      }
+    }
+    setPreviewDoc(null);
+    setAiChatOpen(false);
+    setQrScannerOpen(false);
+    setProfileOpen(false);
+    setDoctor({
+      ...nextDoc,
+      name: displayName,
+    });
+    applyPresenceState(Boolean(nextDoc.is_available));
   };
 
   // Supabase & Offline Backup Status
@@ -604,9 +632,12 @@ export function DoctorDeskView() {
           >
             <DoctorStarMenu
               doctor={doctor}
+              doctors={allDoctors}
+              departments={allDepartments}
               isSyncing={isSyncing}
               disabled={!isPresent}
               compact={callPanelCollapsed}
+              onSelectDoctor={handleSwitchDoctor}
               onOpenProfile={() => {
                 if (isPresent) setProfileOpen(true);
               }}
@@ -828,24 +859,75 @@ export function DoctorDeskView() {
                           }}>
                             {statusLabel}
                           </span>
-                          {explicitSelectedPatient && currentPatient && explicitSelectedPatient.ticket_id !== currentPatient.ticket_id && (
-                            <button
-                              type="button"
-                              onClick={() => setSelectedTicketId(null)}
-                              style={{
-                                padding: '2px 8px',
-                                borderRadius: 6,
-                                background: 'rgba(255,255,255,0.06)',
-                                border: '1px solid rgba(255,255,255,0.16)',
-                                color: '#ddd',
-                                fontSize: 10.5,
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                              }}
-                            >
-                              Back to Active
-                            </button>
-                          )}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            {(isActiveCall || p.status === 'NOW_CALLING' || p.status === 'IN_CONSULTATION') && (
+                              <div
+                                style={{
+                                  display: 'inline-flex',
+                                  borderRadius: 7,
+                                  overflow: 'hidden',
+                                  border: '1px solid rgba(255,255,255,0.16)',
+                                  background: 'var(--bg-input)',
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  disabled={loading || !isPresent}
+                                  onClick={() => handleMarkAbsent(p.ticket_id)}
+                                  title="Mark Absent / Skip"
+                                  style={{
+                                    padding: '4px 12px',
+                                    border: 'none',
+                                    borderRight: '1px solid rgba(255,255,255,0.14)',
+                                    background: 'rgba(255,59,48,0.18)',
+                                    color: '#ff6b63',
+                                    fontFamily: "'Space Grotesk'",
+                                    fontSize: 11.5,
+                                    fontWeight: 800,
+                                    cursor: loading || !isPresent ? 'not-allowed' : 'pointer',
+                                  }}
+                                >
+                                  A
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={loading || !isPresent || p.status === 'IN_CONSULTATION'}
+                                  onClick={() => handleMarkPresent(p.ticket_id)}
+                                  title={p.status === 'IN_CONSULTATION' ? 'Patient Present (In Consultation)' : 'Mark Present'}
+                                  style={{
+                                    padding: '4px 12px',
+                                    border: 'none',
+                                    background: p.status === 'IN_CONSULTATION' ? '#34c759' : 'rgba(52,199,89,0.18)',
+                                    color: p.status === 'IN_CONSULTATION' ? '#041b0b' : '#34c759',
+                                    fontFamily: "'Space Grotesk'",
+                                    fontSize: 11.5,
+                                    fontWeight: 800,
+                                    cursor: loading || !isPresent || p.status === 'IN_CONSULTATION' ? 'not-allowed' : 'pointer',
+                                  }}
+                                >
+                                  P
+                                </button>
+                              </div>
+                            )}
+                            {explicitSelectedPatient && currentPatient && explicitSelectedPatient.ticket_id !== currentPatient.ticket_id && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedTicketId(null)}
+                                style={{
+                                  padding: '3px 8px',
+                                  borderRadius: 6,
+                                  background: 'rgba(255,255,255,0.06)',
+                                  border: '1px solid rgba(255,255,255,0.16)',
+                                  color: '#ddd',
+                                  fontSize: 10.5,
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Back to Active
+                              </button>
+                            )}
+                          </div>
                         </div>
 
                         <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 28, letterSpacing: '.04em', lineHeight: 1.05, color: '#fff' }}>
@@ -1118,6 +1200,37 @@ export function DoctorDeskView() {
                           </p>
                         )}
                       </div>
+
+                      {(isActiveCall || p.status === 'NOW_CALLING' || p.status === 'IN_CONSULTATION') && (
+                        <button
+                          type="button"
+                          disabled={loading || !isPresent}
+                          onClick={() => handleMarkCompleted(p.ticket_id)}
+                          style={{
+                            width: '100%',
+                            padding: '13px 16px',
+                            borderRadius: 10,
+                            border: 'none',
+                            background: '#34c759',
+                            color: '#041b0b',
+                            fontFamily: "'Space Grotesk'",
+                            fontSize: 13.5,
+                            fontWeight: 800,
+                            letterSpacing: '.1em',
+                            textTransform: 'uppercase',
+                            cursor: loading || !isPresent ? 'not-allowed' : 'pointer',
+                            boxShadow: '0 6px 20px rgba(52, 199, 89, 0.25)',
+                          }}
+                        >
+                          COMPLETE ✓
+                        </button>
+                      )}
+
+                      {notifyMsg && (
+                        <div style={{ padding: '8px 12px', background: 'rgba(217,22,54,0.1)', border: '1px solid rgba(217,22,54,0.3)', borderRadius: 6, fontFamily: "'Space Grotesk'", fontSize: 12, color: '#ff8da1' }}>
+                          {notifyMsg}
+                        </div>
+                      )}
                     </div>
                   );
                 })() : (
@@ -1138,119 +1251,52 @@ export function DoctorDeskView() {
             </div>
           </div>
 
-          {/* Right: Simple Consultation Controls + Upcoming Queue */}
+          {/* Right: Upcoming Queue (actions live on left sidebar) */}
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            {/* Compact Top Consultation Bar */}
-            <div style={{ padding: '18px 28px', borderBottom: '1px solid var(--border-color)', background: 'var(--bg-card)' }}>
+            {/* Compact Top Status Strip */}
+            <div style={{ padding: '14px 28px', borderBottom: '1px solid var(--border-color)', background: 'var(--bg-card)' }}>
               {currentPatient ? (
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  <span style={{
+                    fontFamily: "'Space Grotesk'",
+                    fontSize: 11.5,
+                    fontWeight: 800,
+                    letterSpacing: '.12em',
+                    color: currentPatient.status === 'IN_CONSULTATION' ? '#34c759' : '#D91636',
+                    textTransform: 'uppercase',
+                  }}>
+                    {currentPatient.status === 'IN_CONSULTATION' ? 'IN CONSULTATION' : 'NOW CALLING'}
+                  </span>
+                  <span style={{ fontFamily: "'Bebas Neue'", fontSize: 26, letterSpacing: '.04em', lineHeight: 1 }}>
+                    {currentPatient.patient_name}
+                  </span>
+                  <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, padding: '3px 9px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', borderRadius: 4 }}>
+                    {currentPatient.token_number}
+                  </span>
+                  {currentPatient.status === 'NOW_CALLING' && (
+                    <>
                       <span style={{
-                        fontFamily: "'Space Grotesk'",
-                        fontSize: 11.5,
-                        fontWeight: 800,
-                        letterSpacing: '.12em',
-                        color: currentPatient.status === 'IN_CONSULTATION' ? '#34c759' : '#D91636',
-                        textTransform: 'uppercase',
+                        fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, padding: '3px 8px',
+                        background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.2)',
+                        color: '#fff', borderRadius: 4,
                       }}>
-                        {currentPatient.status === 'IN_CONSULTATION' ? 'IN CONSULTATION' : 'NOW CALLING'}
+                        CALL {currentPatient.call_attempts || 1}/{currentPatient.max_calls || 5}
                       </span>
-                      <span style={{ fontFamily: "'Bebas Neue'", fontSize: 28, letterSpacing: '.04em', lineHeight: 1 }}>
-                        {currentPatient.patient_name}
+                      <span style={{
+                        fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, padding: '3px 8px',
+                        background: timerSeconds <= 60 ? 'rgba(255,59,48,0.2)' : 'rgba(217,22,54,0.1)',
+                        border: `1px solid ${timerSeconds <= 60 ? '#ff3b30' : '#D91636'}`,
+                        color: timerSeconds <= 60 ? '#ff3b30' : '#D91636', borderRadius: 4,
+                      }}>
+                        {formatTimer(currentPatient.next_call_in_seconds ?? timerSeconds)}
                       </span>
-                      <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, padding: '3px 9px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', borderRadius: 4 }}>
-                        {currentPatient.token_number}
-                      </span>
-                      {currentPatient.status === 'NOW_CALLING' && (
-                        <>
-                          <span style={{
-                            fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, padding: '3px 8px',
-                            background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.2)',
-                            color: '#fff', borderRadius: 4,
-                          }}>
-                            CALL {currentPatient.call_attempts || 1}/{currentPatient.max_calls || 5}
-                          </span>
-                          <span style={{
-                            fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, padding: '3px 8px',
-                            background: timerSeconds <= 60 ? 'rgba(255,59,48,0.2)' : 'rgba(217,22,54,0.1)',
-                            border: `1px solid ${timerSeconds <= 60 ? '#ff3b30' : '#D91636'}`,
-                            color: timerSeconds <= 60 ? '#ff3b30' : '#D91636', borderRadius: 4,
-                          }}>
-                            {formatTimer(currentPatient.next_call_in_seconds ?? timerSeconds)}
-                          </span>
-                        </>
-                      )}
-                    </div>
-
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-                      {currentPatient.status === 'NOW_CALLING' && (
-                        <button
-                          disabled={loading || !isPresent}
-                          onClick={() => handleMarkPresent(currentPatient.ticket_id)}
-                          style={{
-                            padding: '9px 14px', background: '#34c759', border: 'none',
-                            fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, borderRadius: 5, color: '#fff',
-                            letterSpacing: '.05em', textTransform: 'uppercase', cursor: !isPresent ? 'not-allowed' : 'pointer',
-                          }}
-                        >
-                          MARK PRESENT
-                        </button>
-                      )}
-                      <button
-                        disabled={loading || !isPresent}
-                        onClick={() => handleMarkAbsent(currentPatient.ticket_id)}
-                        style={{
-                          padding: '9px 14px', background: 'rgba(255,59,48,0.2)', border: '1px solid #ff3b30',
-                          fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, borderRadius: 5, color: '#ff3b30',
-                          letterSpacing: '.05em', textTransform: 'uppercase', cursor: !isPresent ? 'not-allowed' : 'pointer',
-                        }}
-                      >
-                        MARK ABSENT / SKIP
-                      </button>
-                      <button
-                        disabled={loading || !isPresent}
-                        onClick={() => handleSendNotification(currentPatient.ticket_id)}
-                        style={{
-                          padding: '9px 14px', background: 'var(--bg-input)', border: '1px solid var(--border-color)',
-                          fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, borderRadius: 5, color: 'var(--text-primary)',
-                          letterSpacing: '.05em', textTransform: 'uppercase', cursor: !isPresent ? 'not-allowed' : 'pointer',
-                        }}
-                      >
-                        WHATSAPP ALERT
-                      </button>
-                      <button
-                        disabled={loading || !isPresent}
-                        onClick={() => handleMarkCompleted(currentPatient.ticket_id)}
-                        style={{
-                          padding: '9px 14px', background: '#D91636', border: 'none',
-                          fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, borderRadius: 5, color: '#fff',
-                          letterSpacing: '.05em', textTransform: 'uppercase', cursor: !isPresent ? 'not-allowed' : 'pointer',
-                        }}
-                      >
-                        COMPLETE
-                      </button>
-                    </div>
-                  </div>
-                  {notifyMsg && (
-                    <div style={{ marginTop: 10, padding: '7px 12px', background: 'rgba(217,22,54,0.1)', border: '1px solid rgba(217,22,54,0.3)', borderRadius: 4, fontFamily: "'Space Grotesk'", fontSize: 13, color: '#ff8da1' }}>
-                      {notifyMsg}
-                    </div>
+                    </>
                   )}
                 </div>
               ) : (
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-                  <div>
-                    <p style={{ fontFamily: "'Space Grotesk'", fontSize: 15, color: 'var(--text-secondary)', margin: 0 }}>
-                      No patient currently in consultation. Click any row below to inspect their profile &amp; documents on the left.
-                    </p>
-                    {notifyMsg && (
-                      <p style={{ fontFamily: "'Space Grotesk'", fontSize: 12.5, color: '#ff8da1', marginTop: 6 }}>
-                        {notifyMsg}
-                      </p>
-                    )}
-                  </div>
-                </div>
+                <p style={{ fontFamily: "'Space Grotesk'", fontSize: 14, color: 'var(--text-secondary)', margin: 0 }}>
+                  No patient currently in consultation. Click any row below to inspect their profile &amp; documents on the left.
+                </p>
               )}
             </div>
 

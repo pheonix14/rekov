@@ -1,13 +1,16 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import type { Doctor } from '@/types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { Department, Doctor } from '@/types';
 
 export interface DoctorStarMenuProps {
   doctor: Doctor;
+  doctors?: Doctor[];
+  departments?: Department[];
   isSyncing: boolean;
   disabled?: boolean;
   compact?: boolean;
+  onSelectDoctor?: (doc: Doctor) => void;
   onOpenProfile: () => void;
   onOpenHistory: () => void;
   onManualSync: () => void | Promise<void>;
@@ -16,9 +19,12 @@ export interface DoctorStarMenuProps {
 
 export function DoctorStarMenu({
   doctor,
+  doctors = [],
+  departments = [],
   isSyncing,
   disabled = false,
   compact = false,
+  onSelectDoctor,
   onOpenProfile,
   onOpenHistory,
   onManualSync,
@@ -26,7 +32,58 @@ export function DoctorStarMenu({
 }: DoctorStarMenuProps) {
   const [authorizedDoctor, setAuthorizedDoctor] = useState(false);
   const [open, setOpen] = useState(false);
+  const [selectedDeptId, setSelectedDeptId] = useState<string>(doctor?.department_id || '');
   const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (doctor?.department_id) {
+      setSelectedDeptId(doctor.department_id);
+    }
+  }, [doctor?.department_id, open]);
+
+  // Group doctors by department and keep strictly max 2 doctors per department for clean live testing
+  const { deptOptions, doctorsByDept } = useMemo(() => {
+    const deptNameMap = new Map<string, string>();
+    for (const dept of departments) {
+      if (dept?.id) deptNameMap.set(dept.id, dept.name || dept.id);
+    }
+
+    const grouped = new Map<string, Doctor[]>();
+    const sourceDoctors = doctors.length > 0 ? doctors : doctor?.id ? [doctor] : [];
+    for (const d of sourceDoctors) {
+      const did = (d.department_id || '').trim() || 'unassigned';
+      const bucket = grouped.get(did) || [];
+      bucket.push(d);
+      grouped.set(did, bucket);
+    }
+
+    const cappedByDept = new Map<string, Doctor[]>();
+    for (const [did, list] of grouped.entries()) {
+      const topTwo = list.slice(0, 2);
+      if (doctor?.id && (doctor.department_id || '').trim() === did && !topTwo.some((x) => x.id === doctor.id)) {
+        const activeFull = list.find((x) => x.id === doctor.id) || doctor;
+        if (topTwo.length >= 2) {
+          topTwo[1] = activeFull;
+        } else {
+          topTwo.push(activeFull);
+        }
+      }
+      cappedByDept.set(did, topTwo);
+    }
+
+    const opts = Array.from(cappedByDept.keys()).map((did) => ({
+      id: did,
+      name: deptNameMap.get(did) || did.replace(/^dep_/i, '').toUpperCase(),
+    }));
+    opts.sort((a, b) => a.name.localeCompare(b.name));
+
+    return { deptOptions: opts, doctorsByDept: cappedByDept };
+  }, [doctors, departments, doctor]);
+
+  const activeDeptId = selectedDeptId && doctorsByDept.has(selectedDeptId)
+    ? selectedDeptId
+    : deptOptions[0]?.id || '';
+  const deptDoctors = doctorsByDept.get(activeDeptId) || [];
 
   // Strict Doctor-Only visibility guard
   useEffect(() => {
@@ -150,17 +207,113 @@ export function DoctorStarMenu({
             position: 'absolute',
             top: 42,
             left: 0,
-            width: 224,
+            width: 268,
             background: '#121218',
             border: '1px solid rgba(255, 214, 10, 0.4)',
             borderRadius: 12,
-            padding: 8,
+            padding: 10,
             boxShadow: '0 18px 46px rgba(0, 0, 0, 0.78)',
             display: 'flex',
             flexDirection: 'column',
-            gap: 6,
+            gap: 7,
           }}
         >
+          {deptOptions.length > 0 && onSelectDoctor && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                paddingBottom: 8,
+                marginBottom: 2,
+                borderBottom: '1px solid rgba(255,255,255,0.09)',
+              }}
+            >
+              <div
+                style={{
+                  fontSize: 10,
+                  fontWeight: 800,
+                  letterSpacing: '.08em',
+                  color: '#ffd60a',
+                  textTransform: 'uppercase',
+                }}
+              >
+                Live Switch (2 / Dept)
+              </div>
+
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                <span style={{ fontSize: 10, fontWeight: 700, color: '#9ca3af', textTransform: 'uppercase' }}>
+                  Department
+                </span>
+                <select
+                  data-testid="star-menu-department-select"
+                  value={activeDeptId}
+                  onChange={(e) => {
+                    const nextDeptId = e.target.value;
+                    setSelectedDeptId(nextDeptId);
+                    const nextList = doctorsByDept.get(nextDeptId) || [];
+                    if (nextList[0]) {
+                      onSelectDoctor(nextList[0]);
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '7px 9px',
+                    borderRadius: 8,
+                    background: '#1b1b24',
+                    border: '1px solid rgba(255,255,255,0.14)',
+                    color: '#f2f2f7',
+                    fontFamily: "'Space Grotesk'",
+                    fontSize: 12,
+                    fontWeight: 700,
+                    outline: 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {deptOptions.map((dept) => (
+                    <option key={dept.id} value={dept.id}>
+                      {dept.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                <span style={{ fontSize: 10, fontWeight: 700, color: '#9ca3af', textTransform: 'uppercase' }}>
+                  Doctor ({deptDoctors.length} max)
+                </span>
+                <select
+                  data-testid="star-menu-doctor-select"
+                  value={deptDoctors.some((d) => d.id === doctor?.id) ? doctor.id : (deptDoctors[0]?.id || '')}
+                  onChange={(e) => {
+                    const chosen = deptDoctors.find((d) => d.id === e.target.value);
+                    if (chosen) {
+                      onSelectDoctor(chosen);
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '7px 9px',
+                    borderRadius: 8,
+                    background: '#1b1b24',
+                    border: '1px solid rgba(255,255,255,0.14)',
+                    color: '#f2f2f7',
+                    fontFamily: "'Space Grotesk'",
+                    fontSize: 12,
+                    fontWeight: 700,
+                    outline: 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {deptDoctors.map((docItem) => (
+                    <option key={docItem.id} value={docItem.id}>
+                      {docItem.name}{docItem.room_number ? ` • ${docItem.room_number}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
           <button
             type="button"
             data-testid="star-menu-profile"
