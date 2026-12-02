@@ -7,6 +7,7 @@ export interface DoctorStarMenuProps {
   doctor: Doctor;
   isSyncing: boolean;
   disabled?: boolean;
+  compact?: boolean;
   onOpenProfile: () => void;
   onOpenHistory: () => void;
   onManualSync: () => void | Promise<void>;
@@ -17,6 +18,7 @@ export function DoctorStarMenu({
   doctor,
   isSyncing,
   disabled = false,
+  compact = false,
   onOpenProfile,
   onOpenHistory,
   onManualSync,
@@ -87,9 +89,10 @@ export function DoctorStarMenu({
       style={{
         position: 'absolute',
         top: 14,
-        left: 14,
-        zIndex: 45,
+        left: compact ? 10 : 14,
+        zIndex: 55,
         textAlign: 'left',
+        transition: 'left 0.28s cubic-bezier(0.22, 1, 0.36, 1)',
       }}
     >
       {/* Top-Left Doctor Star Trigger Button */}
@@ -107,8 +110,10 @@ export function DoctorStarMenu({
         style={{
           display: 'inline-flex',
           alignItems: 'center',
-          gap: 7,
-          padding: '7px 12px',
+          justifyContent: 'center',
+          gap: compact ? 0 : 7,
+          padding: compact ? '8px' : '7px 12px',
+          minWidth: compact ? 36 : undefined,
           borderRadius: 999,
           background: open ? 'rgba(255, 214, 10, 0.2)' : 'rgba(255, 214, 10, 0.1)',
           border: `1px solid ${open ? '#ffd60a' : 'rgba(255, 214, 10, 0.45)'}`,
@@ -134,7 +139,7 @@ export function DoctorStarMenu({
         >
           <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
         </svg>
-        <span>STAR MENU</span>
+        {!compact && <span>STAR MENU</span>}
       </button>
 
       {/* Doctor Star Menu Popover — Profile, History, Sync Cloud & QR */}
@@ -166,7 +171,10 @@ export function DoctorStarMenu({
             style={itemBtnStyle}
           >
             <span>Profile</span>
-            <span style={{ fontSize: 12, color: '#ffd60a' }}>★</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#ffd60a" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+              <circle cx="12" cy="7" r="4" />
+            </svg>
           </button>
 
           <button
@@ -179,7 +187,10 @@ export function DoctorStarMenu({
             style={itemBtnStyle}
           >
             <span>History</span>
-            <span style={{ fontSize: 12, color: '#999' }}>▶</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#999" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <polyline points="12 6 12 12 16 14" />
+            </svg>
           </button>
 
           <button
@@ -197,7 +208,9 @@ export function DoctorStarMenu({
             }}
           >
             <span>{isSyncing ? 'Syncing...' : 'Sync Cloud'}</span>
-            <span style={{ fontSize: 12, color: '#34c759' }}>☁</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34c759" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
+            </svg>
           </button>
 
           <button
@@ -210,7 +223,12 @@ export function DoctorStarMenu({
             style={itemBtnStyle}
           >
             <span>QR</span>
-            <span style={{ fontSize: 12, color: '#10b981' }}>⊞</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#10b981" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="7" height="7" />
+              <rect x="14" y="3" width="7" height="7" />
+              <rect x="3" y="14" width="7" height="7" />
+              <rect x="14" y="14" width="7" height="7" />
+            </svg>
           </button>
         </div>
       )}

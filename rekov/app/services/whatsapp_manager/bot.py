@@ -21,8 +21,14 @@ from typing import Any, Dict, Optional
 from app.core.database import BotSession, SessionLocal
 from app.services.ai_voice.voice_service import (
     generate_voice_response,
+    get_session_data,
     get_session_history,
     start_guided_greeting,
+)
+from rekovbot.brand_assets import (
+    ensure_welcome_greeting_text,
+    get_ai_avatar_path,
+    is_welcome_or_start_message,
 )
 
 
@@ -212,13 +218,17 @@ def reset_whatsapp_bot_session(phone_or_chat_id: str, lang: str = "en", requeste
         quick_replies=res.get("quick_replies") if isinstance(res.get("quick_replies"), list) else None,
         intake_stage=str(res.get("intake_stage") or "MAIN_MENU"),
     )
-    greeting = f"Chat Reg ID: *{reg_id}*\n\n{base_reply}" if base_reply else f"Chat Reg ID: *{reg_id}*\nWelcome to MediVERSE Hospital!"
+    greeting = f"Chat Reg ID: *{reg_id}*\n\n{base_reply}" if base_reply else f"Chat Reg ID: *{reg_id}*\nHello! Welcome to MediVERSE Hospital!"
+    greeting = ensure_welcome_greeting_text(greeting, lang=lang)
+    avatar_path = get_ai_avatar_path()
     return {
         **res,
         "session_id": sid,
         "reg_id": reg_id,
         "reply": greeting,
         "channel": "whatsapp",
+        "send_welcome_photo": bool(avatar_path),
+        "welcome_photo_path": str(avatar_path) if avatar_path else None,
     }
 
 
@@ -274,6 +284,37 @@ def handle_whatsapp_bot_message(
         return reset_whatsapp_bot_session(phone_or_chat_id, lang="hi" if lang.startswith("hi") else "en")
 
     sid, reg_id = _resolve_active_wa_session(chat_key, force_new=False)
+    before_intake = get_session_data(sid).get("intake") or {}
+    before_stage = str(before_intake.get("stage") or "START")
+    is_greet_or_start = is_welcome_or_start_message(msg)
+    resolved_lang = "hi" if lang.startswith("hi") else "en"
+
+    if is_greet_or_start and (
+        msg.lower().strip() in ("/start", "start", "restart", "new registration", "/register", "register", "/menu", "menu", "reset")
+        or before_stage in ("START", "MAIN_MENU", "COMPLETED")
+        or (before_stage == "ASK_NAME" and not before_intake.get("patient_name"))
+    ):
+        result = start_guided_greeting(session_id=sid, lang=resolved_lang, reset=True)
+        _sync_wa_session_from_result(chat_key, sid, reg_id, result)
+        formatted_reply = format_reply_for_whatsapp(
+            result.get("reply", ""),
+            quick_replies=result.get("quick_replies") if isinstance(result.get("quick_replies"), list) else None,
+            intake_stage=str(result.get("intake_stage") or "MAIN_MENU"),
+        )
+        formatted_reply = ensure_welcome_greeting_text(formatted_reply, lang=resolved_lang)
+        avatar_path = get_ai_avatar_path()
+        return {
+            **result,
+            "session_id": sid,
+            "reg_id": reg_id,
+            "reply": formatted_reply,
+            "raw_reply": result.get("reply", ""),
+            "channel": "whatsapp",
+            "send_welcome_photo": bool(avatar_path),
+            "welcome_photo_path": str(avatar_path) if avatar_path else None,
+            "history_len": len(get_session_history(sid)),
+        }
+
     screen_ctx = {
         "page": "whatsapp_bot",
         "channel": "whatsapp",
@@ -293,6 +334,11 @@ def handle_whatsapp_bot_message(
         intake_stage=str(result.get("intake_stage") or ""),
     )
 
+    send_welcome_photo = bool(is_greet_or_start and str(result.get("intake_stage") or "") in ("MAIN_MENU", "START", "ASK_NAME"))
+    avatar_path = get_ai_avatar_path() if send_welcome_photo else None
+    if send_welcome_photo:
+        formatted_reply = ensure_welcome_greeting_text(formatted_reply, lang=resolved_lang)
+
     return {
         **result,
         "session_id": sid,
@@ -300,6 +346,8 @@ def handle_whatsapp_bot_message(
         "reply": formatted_reply,
         "raw_reply": result.get("reply", ""),
         "channel": "whatsapp",
+        "send_welcome_photo": bool(send_welcome_photo and avatar_path is not None),
+        "welcome_photo_path": str(avatar_path) if (send_welcome_photo and avatar_path is not None) else None,
         "history_len": len(get_session_history(sid)),
     }
 

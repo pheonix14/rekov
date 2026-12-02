@@ -25,6 +25,7 @@ os.environ["TELEGRAM_BOT_TOKEN"] = "123456:TESTTOKEN"
 os.environ["WAHA_ENABLED"] = "true"
 os.environ["WAHA_BASE_URL"] = "http://mock-waha:3001"
 os.environ["WAHA_API_KEY"] = "test-waha-key"
+os.environ.setdefault("REKOV_NONBLOCKING_COLD_LLM", "1")
 
 BACKEND_DIR = Path(__file__).resolve().parent
 ROOT_DIR = BACKEND_DIR.parent
@@ -386,17 +387,39 @@ class TestOmnichannelFlows(unittest.TestCase):
                 self.assertEqual(ev_flush.get("final"), "Dalwinder Singh")
 
     def test_doctor_desk_strictly_filters_assigned_patients(self):
-        from datetime import datetime
+        from datetime import datetime, timedelta
         from app.core.database import SessionLocal, TicketModel
         from app.services.queue_service import queue_service
 
         db = SessionLocal()
+        t_amit_prev = "tck-amitprev0"
         t_amit_id = "tck-amitonly1"
         t_iyer_id = "tck-iyeronly1"
         prev_now = [(r.ticket_id, r.status, r.rss_rank) for r in db.query(TicketModel).filter(TicketModel.status == "NOW_CALLING", TicketModel.doctor_id == "doc_1").all()]
         try:
-            db.query(TicketModel).filter(TicketModel.ticket_id.in_([t_amit_id, t_iyer_id])).delete(synchronize_session=False)
+            db.query(TicketModel).filter(TicketModel.ticket_id.in_([t_amit_prev, t_amit_id, t_iyer_id])).delete(synchronize_session=False)
             now = datetime.utcnow()
+            db.add(TicketModel(
+                ticket_id=t_amit_prev,
+                token_number="GEN-900",
+                department_id="dep_gen",
+                department_name="General Medicine",
+                doctor_id="doc_1",
+                doctor_name="Dr. Amit Sharma",
+                room_number="Room 101",
+                patient_name="Amit Current",
+                patient_phone="9876500000",
+                status="NOW_CALLING",
+                priority_level="STANDARD",
+                triage_score=1,
+                call_attempts=1,
+                last_called_at=now,
+                next_call_at=now + timedelta(seconds=90),
+                rss_rank=1,
+                rss_score=100.0,
+                total_fee=35.0,
+                created_at=now - timedelta(seconds=10),
+            ))
             db.add(TicketModel(
                 ticket_id=t_amit_id,
                 token_number="GEN-901",
@@ -464,13 +487,214 @@ class TestOmnichannelFlows(unittest.TestCase):
             db.expire_all()
             self.assertEqual(db.query(TicketModel).filter(TicketModel.ticket_id == t_iyer_id).first().status, iyer_before_call)
         finally:
-            db.query(TicketModel).filter(TicketModel.ticket_id.in_([t_amit_id, t_iyer_id])).delete(synchronize_session=False)
+            from pathlib import Path
+            rekov_dir = Path(__file__).resolve().parent
+            for leftover in (t_amit_prev, t_amit_id, t_iyer_id):
+                (rekov_dir / "data" / "receptionist" / "tickets" / f"{leftover}.json").unlink(missing_ok=True)
+            db.query(TicketModel).filter(TicketModel.ticket_id.in_([t_amit_prev, t_amit_id, t_iyer_id])).delete(synchronize_session=False)
             for tid_p, st_p, rk_p in prev_now:
                 r = db.query(TicketModel).filter(TicketModel.ticket_id == tid_p).first()
                 if r:
                     r.status = st_p
                     r.rss_rank = rk_p
                     db.add(r)
+            db.commit()
+            db.close()
+
+    def test_doctor_copilot_attaches_and_analyzes_all_documents(self):
+        import io
+        import json
+        import shutil
+        from datetime import datetime, timedelta
+        from pathlib import Path
+        from app.core.database import MobileSession, SessionLocal, TicketModel
+
+        tid = "tck-copilotalldocs1"
+        sid = "sess-copilotalldocs1"
+        rekov_dir = Path(__file__).resolve().parent
+        doc_dir = rekov_dir / "data" / "patient_docs" / sid
+        doc_dir.mkdir(parents=True, exist_ok=True)
+        arch_path = rekov_dir / "data" / "receptionist" / "tickets" / f"{tid}.json"
+
+        rx_txt = doc_dir / "rx_cardiology_note.txt"
+        rx_txt.write_text(
+            "City Heart Clinic\nDr. Arvind Rao\nBP: 168/102 mmHg\nPulse: 114 bpm\nSpO2: 91%\n"
+            "Symptoms: chest tightness, exertional dyspnea\n"
+            "Tab Metoprolol 50mg OD\nTab Atorvastatin 20mg HS\n",
+            encoding="utf-8",
+        )
+        lab_txt = doc_dir / "lab_panel_report.txt"
+        lab_txt.write_text(
+            "Metro Diagnostics Lab\nHbA1c: 8.4%\nTroponin I: negative\nCap Aspirin 75mg OD\n",
+            encoding="utf-8",
+        )
+        extra_txt = doc_dir / "discharge_summary.txt"
+        extra_txt.write_text(
+            "Follow-up Cardiology Review\nTemp: 38.7 C\nTab Paracetamol 650mg SOS\n",
+            encoding="utf-8",
+        )
+        fourth_txt = doc_dir / "referral_letter_4.txt"
+        fourth_txt.write_text(
+            "Referring Physician: Dr. Meera Nair\nSymptoms: palpitations\nTab Clopidogrel 75mg OD\n",
+            encoding="utf-8",
+        )
+
+        db = SessionLocal()
+        try:
+            db.query(TicketModel).filter(TicketModel.ticket_id == tid).delete(synchronize_session=False)
+            db.query(MobileSession).filter(MobileSession.session_id == sid).delete(synchronize_session=False)
+            now = datetime.utcnow()
+            db.add(MobileSession(
+                session_id=sid,
+                patient_name="Copilot Doc Patient",
+                patient_phone="9876543999",
+                department_id="dep_gen",
+                chief_complaint="Chest heaviness and fever for 2 days",
+                status="SUBMITTED",
+                created_at=now,
+                expires_at=now + timedelta(hours=6),
+                documents=json.dumps([
+                    {"name": rx_txt.name, "url": f"/api/v1/sessions/{sid}/files/{rx_txt.name}", "type": "prescription"},
+                    {"name": lab_txt.name, "url": f"/api/v1/sessions/{sid}/files/{lab_txt.name}", "type": "lab"},
+                    {"name": extra_txt.name, "url": f"/api/v1/sessions/{sid}/files/{extra_txt.name}", "type": "summary"},
+                    {"name": fourth_txt.name, "url": f"/api/v1/sessions/{sid}/files/{fourth_txt.name}", "type": "referral"},
+                ]),
+            ))
+            db.add(TicketModel(
+                ticket_id=tid,
+                token_number="GEN-995",
+                department_id="dep_gen",
+                department_name="General Medicine",
+                doctor_id="doc_1",
+                doctor_name="Dr. Amit Sharma",
+                room_number="Room 101",
+                patient_name="Copilot Doc Patient",
+                patient_phone="9876543999",
+                patient_age=54,
+                patient_gender="M",
+                session_id=sid,
+                status="NOW_CALLING",
+                priority_level="EMERGENCY",
+                triage_score=9,
+                rss_rank=1,
+                rss_score=9500.0,
+                total_fee=35.0,
+                created_at=now,
+                attached_docs=json.dumps([
+                    {"name": rx_txt.name, "url": f"/api/v1/sessions/{sid}/files/{rx_txt.name}", "type": "prescription"},
+                ]),
+            ))
+            db.commit()
+
+            # 1. Brief endpoint must attach & scan ALL 4 files (beyond previous [:3] limit!)
+            res = self.client.post("/api/v1/ai/doctor-copilot", json={
+                "ticket_id": tid,
+                "doctor_id": "doc_1",
+                "doctor_name": "Dr. Amit Sharma",
+                "mode": "brief",
+            })
+            self.assertEqual(res.status_code, 200, res.text)
+            data = res.json()
+            self.assertTrue(data["ok"])
+            names = [d["name"] for d in data["attached_docs"]]
+            self.assertEqual(len(names), 4)
+            for fname in (rx_txt.name, lab_txt.name, extra_txt.name, fourth_txt.name):
+                self.assertIn(fname, names)
+                self.assertIn(fname, data["reply"])
+            self.assertIn("Metoprolol", data["reply"])
+            self.assertIn("Clopidogrel", data["reply"])
+            self.assertTrue(any("SpO2 91%" in a for a in data["ticket"]["alerts"]))
+
+            # 2. Interactive medication question across all attached docs
+            res_q = self.client.post("/api/v1/ai/doctor-copilot", json={
+                "ticket_id": tid,
+                "doctor_id": "doc_1",
+                "message": "List all medications and doses",
+                "mode": "chat",
+                "history": [{"role": "assistant", "content": data["reply"]}],
+            })
+            self.assertEqual(res_q.status_code, 200, res_q.text)
+            q_data = res_q.json()
+            self.assertTrue(len(q_data["reply"]) > 20)
+
+            # 3. Real-time upload from inside Doctor Copilot popup attaches 5th document and analyzes it
+            res_up = self.client.post(
+                "/api/v1/ai/doctor-copilot/upload",
+                data={"ticket_id": tid, "doctor_id": "doc_1", "doc_type": "ecg_note"},
+                files={"file": ("ecg_rhythm_5.txt", b"ECG Report: Sinus tachycardia 118 bpm\n", "text/plain")},
+            )
+            self.assertEqual(res_up.status_code, 200, res_up.text)
+            up_data = res_up.json()
+            self.assertEqual(len(up_data["attached_docs"]), 5)
+            self.assertTrue(any("ecg_rhythm_5" in d["name"] for d in up_data["attached_docs"]))
+            self.assertIn("Sinus tachycardia", up_data["reply"])
+        finally:
+            db.query(TicketModel).filter(TicketModel.ticket_id == tid).delete(synchronize_session=False)
+            db.query(MobileSession).filter(MobileSession.session_id == sid).delete(synchronize_session=False)
+            db.commit()
+            db.close()
+            arch_path.unlink(missing_ok=True)
+            shutil.rmtree(doc_dir, ignore_errors=True)
+
+    def test_doctor_copilot_uses_shared_receptionist_qwen_engine_and_queue_db(self):
+        """Verify Doctor Copilot uses the shared Receptionist Qwen engine & handles idle queue/DB without crashing."""
+        from datetime import datetime
+        from app.core.database import SessionLocal, TicketModel
+
+        tid_wait = "tck-copilotwaitq1"
+        db = SessionLocal()
+        try:
+            db.query(TicketModel).filter(TicketModel.ticket_id == tid_wait).delete(synchronize_session=False)
+            db.add(TicketModel(
+                ticket_id=tid_wait,
+                token_number="GEN-996",
+                department_id="dep_gen",
+                department_name="General Medicine",
+                doctor_id="doc_1",
+                doctor_name="Dr. Amit Sharma",
+                room_number="Room 101",
+                patient_name="Queue Qwen Patient",
+                status="WAITING",
+                priority_level="STANDARD",
+                triage_score=2,
+                rss_rank=1,
+                total_fee=35.0,
+                created_at=datetime.utcnow(),
+                attached_docs='[{"name":"cbc_report.pdf","url":"/api/v1/sessions/s1/files/cbc_report.pdf","type":"pdf"}]',
+            ))
+            db.commit()
+
+            with patch(
+                "app.services.ai_voice.llm_brain.generate_llm_reply",
+                return_value=("GEN-996 Queue Qwen Patient has cbc_report.pdf attached.", "offline:Qwen/Qwen2.5-0.5B-Instruct"),
+            ) as mock_qwen:
+                # 1. Opening popup with NO called patient (doctor_id only) must not crash on missing TicketModel columns
+                res_brief = self.client.post("/api/v1/ai/doctor-copilot", json={
+                    "doctor_id": "doc_1",
+                    "doctor_name": "Dr. Amit Sharma",
+                    "mode": "brief",
+                })
+                self.assertEqual(res_brief.status_code, 200, res_brief.text)
+                b_data = res_brief.json()
+                self.assertTrue(b_data["ok"])
+                self.assertTrue(b_data["backend"].startswith("qwen+"))
+                self.assertIn("GEN-996", b_data["reply"])
+
+                # 2. Asking waiting/DB question invokes the same Qwen engine (force_qwen=True) & returns ticket cards
+                res_chat = self.client.post("/api/v1/ai/doctor-copilot", json={
+                    "doctor_id": "doc_1",
+                    "doctor_name": "Dr. Amit Sharma",
+                    "message": "Which waiting patient has attached files?",
+                    "mode": "chat",
+                })
+                self.assertEqual(res_chat.status_code, 200, res_chat.text)
+                c_data = res_chat.json()
+                self.assertEqual(c_data["backend"], "qwen+offline:Qwen/Qwen2.5-0.5B-Instruct")
+                self.assertIn("GEN-996", c_data["reply"])
+                self.assertTrue(mock_qwen.called)
+                self.assertTrue(mock_qwen.call_args.kwargs.get("force_qwen"))
+        finally:
+            db.query(TicketModel).filter(TicketModel.ticket_id == tid_wait).delete(synchronize_session=False)
             db.commit()
             db.close()
 

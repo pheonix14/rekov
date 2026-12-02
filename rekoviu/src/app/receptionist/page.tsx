@@ -28,7 +28,7 @@ export default function ReceptionistPage() {
   const editSaveTimerRef = useRef<any>(null);
   const scheduleSaveTimersRef = useRef<Record<string, any>>({});
   const [queueScope, setQueueScope] = useState<'live' | 'all'>('live');
-  const [dataSourceTag, setDataSourceTag] = useState<string>('LIVE SQLITE');
+  const [dataSourceTag, setDataSourceTag] = useState<string>('LIVE CSV');
   
   const [doctors, setDoctors] = useState<any[]>([]);
   const [departments, setDepartments] = useState<any[]>([]);
@@ -178,7 +178,7 @@ export default function ReceptionistPage() {
           try {
             const allRes = await api.get('/receptionist/tickets/all');
             data.recent_tickets = allRes.tickets || [];
-            setDataSourceTag(`ALL RECORDS (${String(allRes.source || 'SQLITE').toUpperCase()})`);
+            setDataSourceTag(`ALL RECORDS (${String(allRes.source || 'CSV').toUpperCase()})`);
           } catch {
             const liveRes = await api.get('/receptionist/tickets/live').catch(() => []);
             data.recent_tickets = liveRes;
@@ -188,7 +188,7 @@ export default function ReceptionistPage() {
           try {
             const liveRes = await api.get('/receptionist/tickets/live');
             data.recent_tickets = liveRes;
-            setDataSourceTag('LIVE SQLITE');
+            setDataSourceTag('LIVE CSV');
           } catch {
             const allRes = await api.get('/receptionist/tickets/all').catch(() => ({ tickets: syncStatus.recent_tickets || [] }));
             data.recent_tickets = allRes.tickets || [];
@@ -207,10 +207,10 @@ export default function ReceptionistPage() {
     setSyncFeedback(null);
     try {
       const res = await triggerSync();
-      setSyncFeedback(`Successfully synchronized! ${res.synced_in_run || 0} tickets pushed to Cloud DB. ${res.total_offline_backups || 0} offline JSON snapshots verified.`);
+      setSyncFeedback(`Successfully synchronized! ${res.synced_in_run || 0} tickets pushed to Cloud DB (${res.pulled_from_supabase || 0} pulled). ${res.total_offline_backups || 0} consolidated CSV backup tables verified.`);
       await loadSyncStatus();
     } catch (e) {
-      setSyncFeedback('Sync completed locally. Offline backup saved.');
+      setSyncFeedback('Sync completed locally. Consolidated CSV backup saved.');
       await loadSyncStatus();
     } finally {
       setIsSyncing(false);
@@ -554,9 +554,9 @@ export default function ReceptionistPage() {
               flexShrink: 0,
             }} />
             <div>
-              <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Local Offline Backups</div>
+              <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Local CSV Backups</div>
               <div style={{ fontSize: 14, fontWeight: 700, color: '#3897ff' }}>
-                [BACKUP] {syncStatus.offline_backups_count || 0} JSON Snapshots Active
+                [BACKUP] {syncStatus.offline_backups_count || 0} CSV Backup Tables Active
               </div>
             </div>
           </div>
@@ -686,7 +686,7 @@ export default function ReceptionistPage() {
                   </span>
                 </div>
                 <p style={{ color: 'var(--text-secondary)', margin: '4px 0 0 0', fontSize: 13 }}>
-                  Real-time synchronization across Local SQLite, Offline JSON Snapshots, and Cloud Database.
+                  Real-time synchronization across Pure-CSV Storage, Consolidated CSV Backups, and Supabase Cloud DB.
                 </p>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -964,7 +964,7 @@ export default function ReceptionistPage() {
                     boxShadow: '0 4px 14px rgba(217, 22, 54, 0.4)'
                   }}
                 >
-                  {isExportingReport ? 'Generating Report...' : '+ Export Shift Report (CSV/JSON)'}
+                  {isExportingReport ? 'Generating CSV Report...' : '+ Export Shift Report (CSV)'}
                 </button>
               </div>
             </div>
@@ -1330,33 +1330,51 @@ export default function ReceptionistPage() {
         {/* TAB 5: OFFLINE BACKUP SYSTEM */}
         {activeTab === 'backup' && (
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', padding: 30, borderRadius: 16 }}>
-            <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 32, marginBottom: 12 }}>LOCAL OFFLINE BACKUP STORAGE</h2>
+            <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 32, marginBottom: 12 }}>PURE-CSV OFFLINE BACKUP &amp; SUPABASE SYNC</h2>
             <p style={{ color: 'var(--text-secondary)', marginBottom: 24, fontSize: 15, lineHeight: 1.6 }}>
-              In compliance with hospital resilience requirements, all patient encounters, triage results, and bills are instantly saved to local disk as JSON snapshots under <code style={{ color: '#007aff' }}>data/backup_offline/</code> before being synced to Cloud Database.
+              All hospital tickets, receipts, upgraded visit notes, sessions, doctors, departments, and combos are stored exclusively in consolidated <code style={{ color: '#007aff' }}>.csv</code> tables and automatically backed up under <code style={{ color: '#007aff' }}>data/backup_offline/</code> with bidirectional Supabase Push &amp; Pull.
             </p>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20, marginBottom: 30 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20, marginBottom: 24 }}>
               <div style={{ background: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: 10, padding: 20 }}>
-                <div style={{ fontSize: 13, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Local Directory</div>
+                <div style={{ fontSize: 13, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Local CSV Backup Folder</div>
                 <div style={{ fontSize: 14, fontWeight: 600, wordBreak: 'break-all', marginTop: 8 }}>
                   {syncStatus.backup_directory || 'data/backup_offline'}
                 </div>
               </div>
 
               <div style={{ background: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: 10, padding: 20 }}>
-                <div style={{ fontSize: 13, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Verified Snapshots</div>
+                <div style={{ fontSize: 13, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Consolidated CSV Tables</div>
                 <div style={{ fontSize: 28, fontWeight: 800, color: '#007aff', marginTop: 4 }}>
-                  {syncStatus.offline_backups_count || 0} Files
+                  {syncStatus.offline_backups_count || 0} CSV Files
                 </div>
               </div>
 
               <div style={{ background: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: 10, padding: 20 }}>
-                <div style={{ fontSize: 13, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Cloud Synchronization</div>
+                <div style={{ fontSize: 13, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Supabase Bidirectional Sync</div>
                 <div style={{ fontSize: 16, fontWeight: 700, color: syncStatus.supabase_connected ? '#34c759' : '#ff3b30', marginTop: 10 }}>
-                  {syncStatus.supabase_connected ? '[OK] Cloud Sync Operational' : '[OFFLINE] Standalone Local Mode'}
+                  {syncStatus.supabase_connected ? '[OK] Cloud Push & Pull Operational' : '[OFFLINE] Pure-CSV Local Mode'}
                 </div>
               </div>
             </div>
+
+            {Array.isArray(syncStatus.backup_tables) && syncStatus.backup_tables.length > 0 && (
+              <div style={{ marginBottom: 24, background: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: 10, padding: 16 }}>
+                <div style={{ fontSize: 12, textTransform: 'uppercase', color: '#7cc4ff', fontWeight: 700, marginBottom: 10 }}>
+                  Active Consolidated Backup CSVs
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>
+                  {syncStatus.backup_tables.map((tbl: any) => (
+                    <div key={tbl.name} style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-card)', border: '1px solid var(--border-color)' }}>
+                      <div style={{ fontSize: 13, fontWeight: 700 }}>{tbl.name}</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                        {tbl.rows || 0} rows • {(Number(tbl.size_bytes || 0) / 1024).toFixed(1)} KB
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <button
               onClick={handleManualSync}
@@ -1367,7 +1385,7 @@ export default function ReceptionistPage() {
                 letterSpacing: '.05em', textTransform: 'uppercase'
               }}
             >
-              {isSyncing ? 'Running Snapshot & Sync...' : 'Trigger Full Backup & Cloud Push'}
+              {isSyncing ? 'Running CSV Backup & Sync...' : 'Trigger Full CSV Backup & Supabase Sync'}
             </button>
           </div>
         )}

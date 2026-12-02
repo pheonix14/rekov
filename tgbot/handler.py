@@ -137,6 +137,19 @@ def _sync_state_from_session(chat_id: str, sid: str, *, pdf_sent: Optional[bool]
         pass
 
 
+def _telegram_main_menu_reply(reg_id: str, prefix: str = "", lang: str = "en", stage: str = "MAIN_MENU") -> str:
+    id_banner = f"**Chat Reg ID:** `{reg_id}`\n" if reg_id else ""
+    hi = str(lang or "").lower().startswith("hi")
+    if stage == "ASK_LANGUAGE":
+        return (
+            f"{id_banner}{prefix}Welcome to **MediVERSE** — Developed by **pheonix14**\n\n"
+            "Please choose your language / कृपया अपनी भाषा चुनें:"
+        )
+    if hi:
+        return f"{id_banner}{prefix}**MediVERSE** में आपका स्वागत है — **pheonix14** द्वारा विकसित"
+    return f"{id_banner}{prefix}Welcome to **MediVERSE** — Developed by **pheonix14**"
+
+
 def _handle_command(
     *,
     chat_id: str,
@@ -161,9 +174,9 @@ def _handle_command(
     if cmd in ("/start", "/register", "/menu", "/reset", "/cancel"):
         res = start_guided_greeting(session_id=sid, lang=lang, reset=True)
         reg_id = str(profile.get("reg_id") or "")
-        id_banner = f"**Chat Reg ID:** `{reg_id}`\n" if reg_id else ""
         prefix = "Session reset cleanly.\n\n" if cmd in ("/cancel", "/reset") else ""
-        reply_text = f"{id_banner}{prefix}{res.get('reply', '')}"
+        st = str(res.get("intake_stage") or "ASK_LANGUAGE")
+        reply_text = _telegram_main_menu_reply(reg_id, prefix=prefix, lang=lang, stage=st)
         _sync_state_from_session(chat_id, sid)
         return {
             "reply": reply_text,
@@ -174,6 +187,7 @@ def _handle_command(
             "action_data": res.get("action_data"),
             "quick_replies": res.get("quick_replies"),
             "backend": res.get("backend", "scripted:main-menu"),
+            "is_welcome": cmd in ("/start", "/register", "/menu"),
         }
 
     if cmd == "/help":
@@ -286,10 +300,17 @@ def _run_text_through_assistant(
     tg: TelegramBotClient,
     send_reply: bool,
 ) -> Dict[str, Any]:
-    from app.services.ai_voice.voice_service import get_session_data, generate_voice_response
+    from app.services.ai_voice.voice_service import get_session_data, generate_voice_response, start_guided_greeting
+    from rekovbot.brand_assets import (
+        ensure_welcome_greeting_text,
+        get_ai_avatar_path,
+        is_welcome_or_start_message,
+    )
 
-    before_stage = str((get_session_data(sid).get("intake") or {}).get("stage") or "START")
+    before_intake = get_session_data(sid).get("intake") or {}
+    before_stage = str(before_intake.get("stage") or "START")
     lang = str(profile.get("lang") or "en")
+    is_greet_or_start = is_welcome_or_start_message(text)
 
     if text.startswith("/"):
         res = _handle_command(
@@ -300,6 +321,16 @@ def _run_text_through_assistant(
             profile=profile,
             origin=origin,
         )
+    elif is_greet_or_start and (
+        text.strip().lower() in ("start", "restart", "menu", "main menu", "new registration", "start over")
+        or before_stage in ("START", "MAIN_MENU", "COMPLETED", "ASK_LANGUAGE")
+        or (before_stage == "ASK_NAME" and not before_intake.get("patient_name"))
+    ):
+        res = start_guided_greeting(session_id=sid, lang=lang, reset=True)
+        reg_id = str(profile.get("reg_id") or "")
+        st = str(res.get("intake_stage") or "ASK_LANGUAGE")
+        res = {**res, "reply": _telegram_main_menu_reply(reg_id, lang=lang, stage=st), "is_welcome": True}
+        _sync_state_from_session(chat_id, sid)
     else:
         screen_ctx = {
             "page": "telegram_bot",
@@ -315,6 +346,24 @@ def _run_text_through_assistant(
     action = res.get("action")
     action_data = res.get("action_data")
     reply_text = str(res.get("reply") or "").strip()
+    try:
+        from app.services.ai_voice.voice_service import get_session_data
+        cur_lang = str((get_session_data(sid).get("intake") or {}).get("lang") or lang or "en")
+        if cur_lang in ("en", "hi") and cur_lang != lang:
+            lang = cur_lang
+            upsert_user_profile(chat_id, lang=lang)
+    except Exception:
+        pass
+    if intake_stage in ("MAIN_MENU", "ASK_LANGUAGE") and ("1." in reply_text or "choose your language" in reply_text.lower()):
+        reply_text = _telegram_main_menu_reply(str(profile.get("reg_id") or ""), lang=lang, stage=str(intake_stage))
+
+    should_send_welcome_photo = bool(
+        res.get("is_welcome")
+        or (is_greet_or_start and str(intake_stage or "") in ("MAIN_MENU", "START", "ASK_NAME"))
+    )
+    if should_send_welcome_photo:
+        reply_text = ensure_welcome_greeting_text(reply_text, lang=lang)
+    avatar_path = get_ai_avatar_path() if should_send_welcome_photo else None
 
     if intake_stage == "UPLOAD_DOCS_QR" and "right here in Telegram" not in reply_text:
         reply_text += "\n\nTip: You can reply right here in Telegram with a **photo or PDF** of your report, then tap **Done Uploading**."
@@ -344,6 +393,7 @@ def _run_text_through_assistant(
         lang=lang,
     )
 
+    welcome_photo_res: Optional[Dict[str, Any]] = None
     if send_reply and tg.is_configured and reply_text:
         # Clear sticky Contact reply keyboard when leaving ASK_PHONE toward non-inline text turns
         if before_stage == "ASK_PHONE" and intake_stage != "ASK_PHONE" and markup is None:
@@ -351,7 +401,14 @@ def _run_text_through_assistant(
         elif before_stage == "ASK_PHONE" and intake_stage != "ASK_PHONE" and isinstance(markup, dict) and "inline_keyboard" in markup:
             note = "Phone number saved." if intake_stage in ("ASK_GENDER", "REVIEW_DETAILS") else "Returning..."
             tg.send_message(chat_id, note, reply_markup={"remove_keyboard": True})
-        tg.send_message(chat_id, reply_text, reply_markup=markup)
+
+        sent_photo_ok = False
+        if should_send_welcome_photo and avatar_path is not None and avatar_path.is_file():
+            photo_markup = None if (isinstance(markup, dict) and markup.get("remove_keyboard")) else markup
+            welcome_photo_res = tg.send_photo(chat_id, avatar_path, caption=reply_text, reply_markup=photo_markup)
+            sent_photo_ok = bool(isinstance(welcome_photo_res, dict) and welcome_photo_res.get("ok"))
+        if not sent_photo_ok:
+            tg.send_message(chat_id, reply_text, reply_markup=markup)
 
     return {
         "handled": True,
@@ -366,6 +423,9 @@ def _run_text_through_assistant(
         "backend": res.get("backend"),
         "telegram_dispatch": dispatch_res,
         "reply_markup": markup,
+        "welcome_photo_sent": bool(should_send_welcome_photo and avatar_path is not None),
+        "welcome_photo_path": str(avatar_path) if (should_send_welcome_photo and avatar_path is not None) else None,
+        "welcome_photo_dispatch": welcome_photo_res,
     }
 
 
@@ -653,7 +713,7 @@ def handle_telegram_update(
         if cmd_head in ("/start", "/register", "/reset", "/cancel"):
             wants_fresh = True
             start_param = parts[1].strip() if len(parts) > 1 else None
-    elif text.lower() in ("new registration", "restart", "start over"):
+    elif text.lower() in ("start", "new registration", "restart", "start over"):
         wants_fresh = True
 
     sid, _, profile = get_or_create_active_telegram_session(

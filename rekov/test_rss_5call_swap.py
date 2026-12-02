@@ -169,6 +169,96 @@ class TestRss5CallSwap(unittest.TestCase):
         self.assertEqual(order, ["GEN-102", "GEN-101", "GEN-103", "GEN-104"])
         self.assertEqual(names_after, ["Asha Devi", "Raju Verma", "Karan Singh", "Meera Nair"])
 
+    @patch("app.services.whatsapp_service.send_stepped_back_dm_async")
+    @patch("app.services.whatsapp_service.send_now_calling_dm_async")
+    def test_multi_doctor_call_next_never_evicts_other_doctors(self, mock_call_dm, mock_step_dm):
+        t0 = datetime.utcnow() - timedelta(minutes=20)
+        db = SessionLocal()
+        try:
+            db.query(TicketModel).delete()
+            # High-score NOW_CALLING patient for doc_19 (ENT)
+            db.add(
+                TicketModel(
+                    ticket_id="tck-doc19-1",
+                    token_number="ENT-101",
+                    department_id="dep_ent",
+                    department_name="ENT Care",
+                    doctor_id="doc_19",
+                    doctor_name="Dr. Bhavna Deshmukh",
+                    room_number="Room 205",
+                    patient_name="Asha Sharma",
+                    patient_phone="9876500019",
+                    status="NOW_CALLING",
+                    priority_level="EMERGENCY",
+                    triage_score=5,
+                    combos_selected="[]",
+                    total_fee=50.0,
+                    created_at=t0,
+                    call_attempts=1,
+                    last_called_at=datetime.utcnow(),
+                    next_call_at=datetime.utcnow() + timedelta(seconds=90),
+                    rss_score=153.13,
+                    rss_rank=1,
+                    no_show_count=0,
+                )
+            )
+            # Waiting + prior IN_CONSULTATION patient for doc_1 (General Medicine)
+            db.add(
+                TicketModel(
+                    ticket_id="tck-doc1-prev",
+                    token_number="GEN-099",
+                    department_id="dep_gen",
+                    department_name="General Medicine",
+                    doctor_id="doc_1",
+                    doctor_name="Dr. Amit Sharma",
+                    room_number="Room 101",
+                    patient_name="Old Consult",
+                    patient_phone="9876500099",
+                    status="IN_CONSULTATION",
+                    priority_level="STANDARD",
+                    triage_score=1,
+                    combos_selected="[]",
+                    total_fee=35.0,
+                    created_at=t0,
+                )
+            )
+            db.add(
+                TicketModel(
+                    ticket_id="tck-doc1-1",
+                    token_number="GEN-101",
+                    department_id="dep_gen",
+                    department_name="General Medicine",
+                    doctor_id="doc_1",
+                    doctor_name="Dr. Amit Sharma",
+                    room_number="Room 101",
+                    patient_name="Raju Verma",
+                    patient_phone="9876543210",
+                    status="WAITING",
+                    priority_level="STANDARD",
+                    triage_score=1,
+                    combos_selected="[]",
+                    total_fee=35.0,
+                    created_at=datetime.utcnow(),
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+
+        # Calling next for doc_1 must NOT be evicted by doc_19's higher-scoring ENT-101
+        call_res = self.client.post("/api/v1/queue/call-next", json={"doctor_id": "doc_1", "room_number": "Room 101"})
+        self.assertEqual(call_res.status_code, 200)
+        self.assertEqual(call_res.json()["token_number"], "GEN-101")
+        self.assertEqual(call_res.json()["status"], "NOW_CALLING")
+
+        b1 = self.client.get("/api/v1/queue/board?doctor_id=doc_1").json()
+        self.assertIsNotNone(b1["now_calling"])
+        self.assertEqual(b1["now_calling"]["token_number"], "GEN-101")
+
+        b19 = self.client.get("/api/v1/queue/board?doctor_id=doc_19").json()
+        self.assertIsNotNone(b19["now_calling"])
+        self.assertEqual(b19["now_calling"]["token_number"], "ENT-101")
+
 
 if __name__ == "__main__":
     unittest.main()

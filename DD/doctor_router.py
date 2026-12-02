@@ -181,23 +181,9 @@ def _sync_ticket_archive_and_pdfs(ticket_id: str) -> tuple[QueueTicket, Optional
     except Exception as exc:
         print(f"[DOCTOR DESK] PDF regeneration failed for {ticket_id}: {exc}")
 
-    # Preserve demographic/session metadata already written to receptionist archive JSON
+    # Keep consolidated CSV archive synchronized with live upgraded fields
     try:
-        RECEPTIONIST_TICKETS_DIR.mkdir(parents=True, exist_ok=True)
-        arch_path = RECEPTIONIST_TICKETS_DIR / f"{ticket.ticket_id}.json"
-        existing: Dict[str, Any] = {}
-        if arch_path.is_file():
-            try:
-                loaded = json.loads(arch_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    existing = loaded
-            except Exception:
-                existing = {}
-        payload = ticket.model_dump() if hasattr(ticket, "model_dump") else dict(ticket.__dict__)
-        merged = {**existing, **payload}
-        tmp_arch = arch_path.with_name(f".{arch_path.name}.tmp")
-        tmp_arch.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp_arch.replace(arch_path)
+        queue_service._sync_archive_snapshot(ticket)
     except Exception:
         pass
 
@@ -503,14 +489,12 @@ def upgrade_doctor_receipt(req: UpgradeReceiptRequest):
         try:
             from app.services.whatsapp_manager import send_registration_package_whatsapp
 
-            arch_session_id = ""
-            arch_path = RECEPTIONIST_TICKETS_DIR / f"{updated_ticket.ticket_id}.json"
-            if arch_path.is_file():
-                try:
-                    arch_obj = json.loads(arch_path.read_text(encoding="utf-8"))
-                    arch_session_id = str(arch_obj.get("session_id") or "")
-                except Exception:
-                    arch_session_id = ""
+            from app.services.csv_backup_service import load_ticket_archive_row
+
+            arch_session_id = str(getattr(updated_ticket, "session_id", "") or "").strip()
+            if not arch_session_id:
+                arch_obj = load_ticket_archive_row(updated_ticket.ticket_id)
+                arch_session_id = str(arch_obj.get("session_id") or "")
 
             promo = str(updated_ticket.promotion_note or "")
             reg_no = promo.split("REG#", 1)[1].strip()[:4] if "REG#" in promo else ""

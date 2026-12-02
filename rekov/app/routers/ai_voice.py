@@ -8,6 +8,7 @@ import time
 import base64
 import asyncio
 import threading
+import numpy as np
 from app.services.ai_voice.voice_service import (
     generate_voice_response,
     get_session_history,
@@ -25,6 +26,7 @@ from app.services.ai_voice.stt_service import (
     SpeechStreamSession,
     decode_audio_to_pcm16k,
     transcribe_pcm_hybrid,
+    transcribe_recorded_note,
     get_vosk_model,
     is_vosk_ready,
     is_elevenlabs_stt_ready,
@@ -261,16 +263,22 @@ async def transcribe_audio_file(
     file: UploadFile = File(...),
     lang: str = Form("en-IN"),
     intake_stage: str = Form("START"),
+    mode: str = Form("standard"),
 ):
-    """HTTP audio transcription fallback (supports WebM, WAV, OGG, MP4, raw 16k PCM)."""
+    """HTTP audio transcription endpoint (supports WebM, WAV, OGG, MP4, raw 16k PCM)."""
     raw_bytes = await file.read()
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Empty audio upload")
 
     try:
         pcm_bytes = await asyncio.to_thread(decode_audio_to_pcm16k, raw_bytes, file.filename or "audio.webm")
+        if str(mode or "").strip().lower() == "note":
+            text, engine, duration_sec = await transcribe_recorded_note(
+                pcm_bytes, lang=lang, intake_stage=intake_stage
+            )
+            return {"text": text, "engine": engine, "duration_sec": duration_sec}
         text, engine = await transcribe_pcm_hybrid(pcm_bytes, lang=lang, use_google=True, intake_stage=intake_stage)
-        return {"text": text, "engine": engine}
+        return {"text": text, "engine": engine, "duration_sec": round(len(pcm_bytes) / 32000.0, 1)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Transcription error: {e}")
 
@@ -368,6 +376,150 @@ import threading as _host_threading
 _host_mic_lock = _host_threading.Lock()
 _host_mic_gen = 0
 _host_mic_active = None  # tuple(stream, stop_event)
+_host_note_active = None  # dict(stream, stop_event, buf, lock, started_at, rms, gen)
+
+
+class NoteStopRequest(BaseModel):
+    lang: str = "en-IN"
+    intake_stage: str = "START"
+
+
+async def _shutdown_host_stream(stream_obj, stop_ev) -> None:
+    """Signal PortAudio callback stop, drain briefly, and close stream outside lock."""
+    if stop_ev is not None:
+        try:
+            stop_ev.set()
+        except Exception:
+            pass
+    if stream_obj is None:
+        return
+    await asyncio.sleep(0.03)
+    try:
+        stream_obj.stop()
+    except Exception:
+        pass
+    try:
+        stream_obj.close()
+    except Exception:
+        pass
+
+
+@router.post("/notes/start")
+async def start_host_note_recording():
+    """Start full-buffer 16kHz mono PCM recording on host microphone (pauses real-time WS host mic)."""
+    global _host_mic_gen, _host_mic_active, _host_note_active
+    import sounddevice as sd
+
+    with _host_mic_lock:
+        prev_ws = _host_mic_active
+        prev_note = _host_note_active
+        _host_mic_active = None
+        _host_note_active = None
+        _host_mic_gen += 1
+        my_gen = _host_mic_gen
+
+    if prev_ws is not None:
+        await _shutdown_host_stream(prev_ws[0], prev_ws[1])
+    if prev_note is not None:
+        await _shutdown_host_stream(prev_note.get("stream"), prev_note.get("stop_event"))
+
+    stop_ev = _host_threading.Event()
+    buf_lock = _host_threading.Lock()
+    state = {
+        "stream": None,
+        "stop_event": stop_ev,
+        "buf": bytearray(),
+        "lock": buf_lock,
+        "started_at": time.monotonic(),
+        "rms": 0.0,
+        "gen": my_gen,
+    }
+    max_bytes = 16000 * 2 * 180  # Cap host note buffer safely at 3 minutes
+
+    def _note_cb(indata, frames, time_info, status):
+        if stop_ev.is_set() or my_gen != _host_mic_gen:
+            return
+        data = bytes(indata)
+        lvl = 0.0
+        try:
+            samples = np.frombuffer(data, dtype=np.int16)
+            if samples.size:
+                rms_val = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+                lvl = round(min(100.0, (rms_val / 800.0) * 100.0), 1)
+        except Exception:
+            lvl = 0.0
+        with buf_lock:
+            state["rms"] = lvl
+            if len(state["buf"]) < max_bytes:
+                state["buf"].extend(data)
+
+    try:
+        sd_stream = sd.RawInputStream(
+            samplerate=16000,
+            channels=1,
+            dtype="int16",
+            blocksize=1280,
+            callback=_note_cb,
+        )
+        sd_stream.start()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Host mic note recording failed: {e}")
+
+    with _host_mic_lock:
+        if my_gen != _host_mic_gen:
+            # Another caller superseded us before stream started
+            asyncio.create_task(_shutdown_host_stream(sd_stream, stop_ev))
+            raise HTTPException(status_code=409, detail="Host microphone session superseded")
+        state["stream"] = sd_stream
+        _host_note_active = state
+
+    return {"ok": True, "recording": True, "mode": "host_mic"}
+
+
+@router.get("/notes/status")
+def get_host_note_status():
+    """Return live host-mic note duration and RMS level while recording."""
+    with _host_mic_lock:
+        note = _host_note_active
+    if note is None:
+        return {"recording": False, "duration_sec": 0.0, "rms": 0.0}
+    with note["lock"]:
+        duration_sec = round(len(note["buf"]) / 32000.0, 1)
+        rms = note.get("rms", 0.0)
+    return {"recording": True, "duration_sec": duration_sec, "rms": rms}
+
+
+@router.post("/notes/stop")
+async def stop_and_decode_host_note(req: NoteStopRequest):
+    """Stop host microphone note recording cleanly and run batch decoding over the full clip."""
+    global _host_note_active
+    with _host_mic_lock:
+        note = _host_note_active
+        _host_note_active = None
+
+    if note is None:
+        return {"text": "", "engine": "none", "duration_sec": 0.0}
+
+    await _shutdown_host_stream(note.get("stream"), note.get("stop_event"))
+    with note["lock"]:
+        pcm_bytes = bytes(note["buf"])
+
+    text, engine, duration_sec = await transcribe_recorded_note(
+        pcm_bytes, lang=req.lang, intake_stage=req.intake_stage
+    )
+    return {"text": text, "engine": engine, "duration_sec": duration_sec}
+
+
+@router.post("/notes/cancel")
+async def cancel_host_note():
+    """Cancel and discard active host microphone note recording."""
+    global _host_note_active
+    with _host_mic_lock:
+        note = _host_note_active
+        _host_note_active = None
+    if note is not None:
+        await _shutdown_host_stream(note.get("stream"), note.get("stop_event"))
+    return {"ok": True, "cancelled": True}
 
 
 @router.websocket("/ws/host-mic")
@@ -396,22 +548,16 @@ async def websocket_host_mic_stt(websocket: WebSocket):
 
         with _host_mic_lock:
             prev = _host_mic_active
+            prev_note = _host_note_active
             _host_mic_active = None
+            _host_note_active = None
             _host_mic_gen += 1
             my_gen = _host_mic_gen
 
         if prev is not None:
-            old_stream, old_stop = prev
-            old_stop.set()
-            await asyncio.sleep(0.03)
-            try:
-                old_stream.stop()
-            except Exception:
-                pass
-            try:
-                old_stream.close()
-            except Exception:
-                pass
+            await _shutdown_host_stream(prev[0], prev[1])
+        if prev_note is not None:
+            await _shutdown_host_stream(prev_note.get("stream"), prev_note.get("stop_event"))
 
         def _audio_cb(indata, frames, time_info, status):
             if stop_ev.is_set() or my_gen != _host_mic_gen or loop.is_closed():

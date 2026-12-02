@@ -39,6 +39,7 @@ os.makedirs(BACKEND_DIR, exist_ok=True)
 _FAULT_LOG_PATH = os.path.join(BACKEND_DIR, "server_fault.log")
 _fault_fh = None
 _server_lifecycle_logged = False
+_TUNNEL_PROC = None
 try:
     _fault_fh = open(_FAULT_LOG_PATH, "a", encoding="utf-8", buffering=1)
     faulthandler.enable(file=_fault_fh, all_threads=True)
@@ -56,6 +57,17 @@ def _write_fault_marker(marker: str) -> None:
 
 
 def _on_process_exit() -> None:
+    global _TUNNEL_PROC
+    if _TUNNEL_PROC is not None:
+        try:
+            _TUNNEL_PROC.terminate()
+            _TUNNEL_PROC.wait(timeout=3)
+        except Exception:
+            try:
+                _TUNNEL_PROC.kill()
+            except Exception:
+                pass
+        _TUNNEL_PROC = None
     try:
         from app.services.ai_voice.stt_service import _mark_vosk_shutdown
         _mark_vosk_shutdown()
@@ -382,11 +394,123 @@ else:
     print(f"      Run 'npm run dev -- --port 3001' in rekoviu/ for the frontend.")
 
 
+def _ensure_whatsapp_cloudflared_tunnel() -> None:
+    """Auto-start Cloudflare quick tunnel for :3000 with the normal app when using push-webhook WhatsApp gateways."""
+    global _TUNNEL_PROC
+    if os.getenv("REKOV_AUTO_TUNNEL", "1").strip() == "0":
+        return
+    try:
+        from app.services.whatsapp_service import get_active_whatsapp_provider, load_wp_config
+        provider = get_active_whatsapp_provider(load_wp_config())
+        if provider not in {"wasenderapi", "meta_cloud", "twilio"}:
+            return
+    except Exception:
+        return
+
+    import time as _time
+    import urllib.request as _urlreq
+
+    out_dir = os.path.join(ROOT_DIR, "data", "whatsapp_manager")
+    os.makedirs(out_dir, exist_ok=True)
+    tunnel_file = os.path.join(out_dir, "tunnel_url.txt")
+    log_path = os.path.join(out_dir, "cloudflared.log")
+
+    def _read_quicktunnel() -> str:
+        try:
+            with _urlreq.urlopen("http://127.0.0.1:20241/quicktunnel", timeout=0.6) as r:
+                qt = json.loads(r.read().decode("utf-8"))
+                host = str(qt.get("hostname") or "").strip()
+                return f"https://{host}".rstrip("/") if host else ""
+        except Exception:
+            return ""
+
+    existing = _read_quicktunnel()
+    if existing:
+        try:
+            with open(tunnel_file, "w", encoding="utf-8") as tf:
+                tf.write(existing)
+        except Exception:
+            pass
+        print(f"[TUNNEL] Reusing HTTPS tunnel: {existing}/api/v1/bot/whatsapp/webhook")
+        return
+
+    cf_exe = shutil.which("cloudflared")
+    if not cf_exe:
+        for cand in (
+            r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
+            r"C:\Program Files\cloudflared\cloudflared.exe",
+        ):
+            if os.path.isfile(cand):
+                cf_exe = cand
+                break
+    if not cf_exe:
+        print("[WRN] cloudflared.exe not found; WhatsApp webhook tunnel not started.")
+        return
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    for attempt in range(2):
+        try:
+            try:
+                if os.path.isfile(log_path):
+                    open(log_path, "w", encoding="utf-8").close()
+            except Exception:
+                pass
+            _TUNNEL_PROC = subprocess.Popen(
+                [
+                    cf_exe,
+                    "tunnel",
+                    "--url",
+                    "http://127.0.0.1:3000",
+                    "--metrics",
+                    "127.0.0.1:20241",
+                    "--logfile",
+                    log_path,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+            rate_limited = False
+            for _ in range(25):
+                _time.sleep(1.0)
+                url = _read_quicktunnel()
+                if url:
+                    with open(tunnel_file, "w", encoding="utf-8") as tf:
+                        tf.write(url)
+                    print(f"[TUNNEL] Cloudflare HTTPS active: {url}")
+                    print(f"[TUNNEL] WaSenderAPI Webhook : {url}/api/v1/bot/whatsapp/webhook")
+                    return
+                if os.path.isfile(log_path):
+                    try:
+                        raw_cf = open(log_path, "r", encoding="utf-8", errors="ignore").read()
+                        if "429" in raw_cf or "Tunnelstore request failed" in raw_cf:
+                            rate_limited = True
+                            break
+                    except Exception:
+                        pass
+                if _TUNNEL_PROC.poll() is not None:
+                    break
+            if rate_limited and attempt == 0:
+                print("[TUNNEL] Cloudflare Quick Tunnel rate-limited (429); retrying in 65s...")
+                try:
+                    _TUNNEL_PROC.terminate()
+                except Exception:
+                    pass
+                _TUNNEL_PROC = None
+                _time.sleep(65.0)
+                continue
+            break
+        except Exception as exc:
+            print(f"[WRN] Could not start cloudflared tunnel: {exc}")
+            break
+
+
 # ---------------------------------------------------------------------------
 #  Entry point
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
     import uvicorn
+    threading.Thread(target=_ensure_whatsapp_cloudflared_tunnel, name="CloudflaredTunnel", daemon=True).start()
     print()
     print("[REKOV] Unified server starting on http://localhost:3000")
     print("        API:      http://localhost:3000/api/v1")

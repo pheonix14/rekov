@@ -483,7 +483,7 @@ def _call_cloud_openai_compatible(messages: List[dict], hf_token: str = "") -> O
     return None
 
 
-def _call_local_qwen(messages: List[dict], max_new_tokens: int = 64, max_time: float = 12.0) -> Optional[str]:
+def _call_local_qwen(messages: List[dict], max_new_tokens: int = 64, max_time: float = 25.0) -> Optional[str]:
     tok, mod = _ensure_local_qwen()
     if tok is None or mod is None:
         return None

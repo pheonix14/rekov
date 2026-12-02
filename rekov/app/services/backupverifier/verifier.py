@@ -1,71 +1,65 @@
 """
-BackupVerifier — Bi-directional Supabase <-> Local CSV/SQLite verifier.
+BackupVerifier — Bidirectional Supabase <-> Local Pure-CSV Verifier.
 
 Logic:
-  1. On startup: detect if Supabase tables are empty. If so, seed from CSVs.
-  2. Every 30s: compare local CSV file mod-time hash vs Supabase record count/timestamps.
-     - If offline changes found in CSV  -> push to Supabase (CSV is source of truth when offline).
-     - If Supabase has newer/extra rows -> pull back and update local CSV backup files.
-  3. Tickets in local.db that are unsynced -> push to Supabase tickets table.
+  1. On startup: detect if Supabase catalog tables are empty -> seed from canonical CSVs.
+  2. Every cycle: compare CSV MD5 hashes against `backupverifier_state.csv`:
+     - Offline edits detected in local CSV -> push to Supabase.
+     - Remote rows present in Supabase missing locally -> pull back into local CSVs.
+  3. Push unsynced CSV tickets + pull remote tickets via `csv_backup_service`.
+  4. Write consolidated `*_backup.csv` snapshots into `data/backup_offline/` (no `.json` backups!).
 """
 
-import os
-import csv
-import json
-import hashlib
 import logging
+import os
+import shutil
 import socket
-import time
 from datetime import datetime, timezone
-from typing import Optional
+from pathlib import Path
+from typing import Dict, List, Optional
 
 from dotenv import load_dotenv
 
-# ── Logger ──────────────────────────────────────────────────────────────────
+from app.core.config import settings
+from app.services.csv_backup_service import (
+    get_backup_dir,
+    get_data_dir,
+    get_rekov_dir,
+    get_workspace_root,
+    is_temp_sandbox,
+    md5_file,
+    pull_remote_tickets_into_csv,
+    read_csv_rows,
+    refresh_all_csv_backups,
+    write_csv_rows,
+)
+
 logger = logging.getLogger("backupverifier")
 if not logger.handlers:
     _handler = logging.StreamHandler()
-    _handler.setFormatter(logging.Formatter(
-        "%(asctime)s [BackupVerifier] %(levelname)s %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S"
-    ))
+    _handler.setFormatter(
+        logging.Formatter("%(asctime)s [BackupVerifier] %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    )
     logger.addHandler(_handler)
 logger.setLevel(logging.INFO)
 
-# ── Paths ────────────────────────────────────────────────────────────────────
-_THIS_FILE = os.path.abspath(__file__)
-# rekov/app/services/backupverifier/verifier.py  ->  root is 5 levels up
-ROOT_DIR = os.path.dirname(  # rekov root
-    os.path.dirname(          # rekov/
-        os.path.dirname(      # rekov/app/
-            os.path.dirname(  # rekov/app/services/
-                os.path.dirname(_THIS_FILE)  # rekov/app/services/backupverifier/
-            )
-        )
-    )
-)
-DATA_DIR = os.path.join(ROOT_DIR, "data", "database")
-BACKUP_DIR = os.path.join(ROOT_DIR, "data", "backup_offline")
-STATE_FILE = os.path.join(ROOT_DIR, "data", "backupverifier_state.json")
+ROOT_DIR = str(get_workspace_root())
+REKOV_DB_DIR = str(get_rekov_dir() / "data" / "database")
+ROOT_DB_DIR = str(get_workspace_root() / "data" / "database")
+RDB_DIR = str(get_workspace_root() / "data" / "receptionist" / "rdbmanager")
+BACKUP_DIR = str(get_backup_dir())
+STATE_CSV_FILE = str(get_workspace_root() / "data" / "backupverifier_state.csv")
 
-os.makedirs(BACKUP_DIR, exist_ok=True)
-os.makedirs(DATA_DIR, exist_ok=True)
-
-# ── CSV table -> Supabase table mapping ─────────────────────────────────────
-CSV_TABLE_MAP = {
-    "doctors.csv":       "doctors",
-    "departments.csv":   "departments",
-    # combos not synced to Supabase (table not created there)
-    "patients.csv":      "patients",
-    "schedules.csv":     "schedules",
+CSV_TABLE_MAP: Dict[str, str] = {
+    "doctors.csv": "doctors",
+    "departments.csv": "departments",
+    "patients.csv": "patients",
+    "schedules.csv": "schedules",
 }
 
-# ── Load env ─────────────────────────────────────────────────────────────────
 load_dotenv()
 load_dotenv(os.path.join(ROOT_DIR, ".env"))
-load_dotenv(os.path.join(ROOT_DIR, "rekov", ".env"))
-
-from app.core.config import settings
+load_dotenv(os.path.join(str(get_rekov_dir()), ".env"))
 
 SUPABASE_URL = settings.SUPABASE_URL
 SUPABASE_KEY = (
@@ -75,10 +69,28 @@ SUPABASE_KEY = (
 )
 
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
+def _resolve_catalog_csv_path(csv_file: str) -> str:
+    rekov_cand = os.path.join(REKOV_DB_DIR, csv_file)
+    if os.path.isfile(rekov_cand):
+        return rekov_cand
+    return os.path.join(ROOT_DB_DIR, csv_file)
+
+
+def _mirror_catalog_csv(csv_file: str, src_path: str) -> None:
+    if csv_file not in ("doctors.csv", "departments.csv") or not os.path.isfile(src_path):
+        return
+    for dest_dir in (REKOV_DB_DIR, ROOT_DB_DIR, RDB_DIR):
+        dest = os.path.join(dest_dir, csv_file)
+        if os.path.abspath(dest) == os.path.abspath(src_path):
+            continue
+        try:
+            os.makedirs(dest_dir, exist_ok=True)
+            shutil.copy2(src_path, dest)
+        except Exception:
+            pass
+
 
 def _is_online() -> bool:
-    """Quick TCP check to see if we can reach Supabase's host without leaking sockets."""
     try:
         if not SUPABASE_URL or "YOUR_PROJECT" in SUPABASE_URL.upper():
             return False
@@ -92,9 +104,9 @@ def _is_online() -> bool:
 
 
 def _get_supabase_client():
-    """Return shared cached Supabase client or None if not configured / offline."""
     try:
         from app.services.storage_service import get_supabase_client
+
         cli = get_supabase_client()
         if cli is not None:
             return cli
@@ -104,88 +116,46 @@ def _get_supabase_client():
         return None
     try:
         from supabase import create_client
+
         return create_client(SUPABASE_URL, SUPABASE_KEY)
     except Exception as e:
         logger.warning(f"Supabase client init failed: {e}")
         return None
 
 
-def _csv_file_hash(path: str) -> str:
-    """MD5 of the full CSV file content — changes whenever any row is edited."""
-    try:
-        with open(path, "rb") as f:
-            return hashlib.md5(f.read()).hexdigest()
-    except Exception:
-        return ""
+def _state_csv_path() -> Path:
+    if is_temp_sandbox():
+        return get_data_dir() / "backupverifier_state.csv"
+    return Path(STATE_CSV_FILE)
 
 
-def _load_state() -> dict:
-    """Load persisted verifier state (last known CSV hashes, last sync time)."""
-    try:
-        with open(STATE_FILE, "r") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+def _load_state() -> Dict[str, str]:
+    state: Dict[str, str] = {}
+    _, rows = read_csv_rows(_state_csv_path())
+    for row in rows:
+        k = (row.get("key") or "").strip()
+        if k:
+            state[k] = row.get("value", "")
+    return state
 
 
-def _save_state(state: dict):
-    try:
-        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-        tmp_path = f"{STATE_FILE}.tmp.{os.getpid()}"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
-            f.flush()
-        os.replace(tmp_path, STATE_FILE)
-    except Exception as e:
-        logger.warning(f"Could not save state: {e}")
+def _save_state(state: Dict[str, str]) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    rows = [{"key": k, "value": str(v), "updated_at": now_iso} for k, v in sorted(state.items())]
+    write_csv_rows(_state_csv_path(), ["key", "value", "updated_at"], rows)
 
-
-def _read_csv(csv_path: str) -> list[dict]:
-    rows = []
-    try:
-        with open(csv_path, newline="", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                # Remove empty-value keys
-                rows.append({k: v for k, v in row.items() if k})
-    except Exception as e:
-        logger.warning(f"Could not read {csv_path}: {e}")
-    return rows
-
-
-def _write_csv(csv_path: str, rows: list[dict], fieldnames: Optional[list] = None):
-    if not rows:
-        return
-    try:
-        headers = fieldnames or list(rows[0].keys())
-        tmp_path = f"{csv_path}.tmp.{os.getpid()}"
-        with open(tmp_path, "w", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=headers, extrasaction="ignore")
-            writer.writeheader()
-            writer.writerows(rows)
-            f.flush()
-        os.replace(tmp_path, csv_path)
-        logger.info(f"Updated local CSV: {os.path.basename(csv_path)} ({len(rows)} rows)")
-    except Exception as e:
-        logger.error(f"Failed to write {csv_path}: {e}")
-
-
-# ── Core Verifier ─────────────────────────────────────────────────────────────
 
 class BackupVerifier:
     def __init__(self):
         self.state = _load_state()
 
-    # ── 1. Seed empty Supabase tables from CSV ─────────────────────────────
     def _seed_if_empty(self, client, csv_file: str, table: str):
-        csv_path = os.path.join(DATA_DIR, csv_file)
-        if not os.path.exists(csv_path):
+        csv_path = _resolve_catalog_csv_path(csv_file)
+        if not os.path.isfile(csv_path):
             return
-
-        rows = _read_csv(csv_path)
+        headers, rows = read_csv_rows(csv_path)
         if not rows:
             return
-
         try:
             result = client.table(table).select("id", count="exact").limit(1).execute()
             count = result.count if result.count is not None else len(result.data or [])
@@ -196,189 +166,112 @@ class BackupVerifier:
         if count == 0:
             logger.info(f"[{table}] Supabase is empty — seeding {len(rows)} rows from {csv_file}")
             try:
-                # Upsert in batches of 100
                 for i in range(0, len(rows), 100):
-                    batch = rows[i:i + 100]
-                    client.table(table).upsert(batch, on_conflict="id").execute()
-                logger.info(f"[{table}] Seeded {len(rows)} rows to Supabase.")
+                    client.table(table).upsert(rows[i : i + 100], on_conflict="id").execute()
             except Exception as e:
                 logger.error(f"[{table}] Seed failed: {e}")
-        else:
-            logger.info(f"[{table}] Supabase has {count} rows — skip initial seed.")
 
-    # ── 2. Push CSV changes to Supabase (CSV newer = offline edits) ─────────
-    def _push_csv_to_supabase(self, client, csv_file: str, table: str):
-        csv_path = os.path.join(DATA_DIR, csv_file)
-        current_hash = _csv_file_hash(csv_path)
-        last_hash = self.state.get(f"hash_{csv_file}", "")
+    def _push_csv_to_supabase(self, client, csv_file: str, table: str) -> str:
+        csv_path = _resolve_catalog_csv_path(csv_file)
+        current_hash = md5_file(csv_path)
+        if not current_hash or current_hash == self.state.get(f"hash_{csv_file}", ""):
+            return "in_sync"
 
-        if current_hash == last_hash:
-            return  # No changes
-
-        rows = _read_csv(csv_path)
+        _, rows = read_csv_rows(csv_path)
         if not rows:
-            return
+            return "empty"
 
-        logger.info(f"[{table}] CSV changed (offline edits detected) — pushing {len(rows)} rows to Supabase")
+        logger.info(f"[{table}] CSV edited offline — pushing {len(rows)} rows to Supabase")
         try:
             for i in range(0, len(rows), 100):
-                batch = rows[i:i + 100]
-                client.table(table).upsert(batch, on_conflict="id").execute()
+                client.table(table).upsert(rows[i : i + 100], on_conflict="id").execute()
             self.state[f"hash_{csv_file}"] = current_hash
-            logger.info(f"[{table}] CSV -> Supabase push complete.")
+            return f"pushed_{len(rows)}"
         except Exception as e:
-            logger.error(f"[{table}] CSV->Supabase push failed: {e}")
+            logger.error(f"[{table}] CSV -> Supabase push failed: {e}")
+            return "push_error"
 
-    # ── 3. Pull Supabase changes back into CSV ───────────────────────────────
-    def _pull_supabase_to_csv(self, client, csv_file: str, table: str):
-        """Pull Supabase rows and merge into local CSV if Supabase has more/newer data."""
-        csv_path = os.path.join(DATA_DIR, csv_file)
-        local_rows = _read_csv(csv_path)
+    def _pull_supabase_to_csv(self, client, csv_file: str, table: str) -> str:
+        csv_path = _resolve_catalog_csv_path(csv_file)
+        headers, local_rows = read_csv_rows(csv_path)
         local_ids = {row.get("id") for row in local_rows if row.get("id")}
 
         try:
-            result = client.table(table).select("*").execute()
-            remote_rows = result.data or []
+            remote_rows = (client.table(table).select("*").execute()).data or []
         except Exception as e:
             logger.warning(f"[{table}] Could not pull from Supabase: {e}")
-            return
+            return "pull_error"
 
-        if not remote_rows:
-            return
-
-        remote_ids = {str(r.get("id")) for r in remote_rows}
         new_remote = [r for r in remote_rows if str(r.get("id")) not in local_ids]
+        if not new_remote:
+            return "in_sync"
 
-        if new_remote:
-            logger.info(f"[{table}] Supabase has {len(new_remote)} new rows not in local CSV — pulling")
-            # Merge: local + new remote rows
-            merged = local_rows + [{k: str(v) if v is not None else "" for k, v in r.items()} for r in new_remote]
-            fieldnames = list(local_rows[0].keys()) if local_rows else list(new_remote[0].keys())
-            _write_csv(csv_path, merged, fieldnames)
+        fieldnames = headers or list(new_remote[0].keys())
+        merged = local_rows + [
+            {k: str(r.get(k)) if r.get(k) is not None else "" for k in fieldnames}
+            for r in new_remote
+        ]
+        write_csv_rows(csv_path, fieldnames, merged)
+        _mirror_catalog_csv(csv_file, csv_path)
+        self.state[f"hash_{csv_file}"] = md5_file(csv_path)
+        logger.info(f"[{table}] Pulled {len(new_remote)} new row(s) from Supabase into {csv_file}")
+        return f"pulled_{len(new_remote)}"
 
-            # Also update hash so we don't re-push these on next cycle
-            self.state[f"hash_{csv_file}"] = _csv_file_hash(csv_path)
-            logger.info(f"[{table}] Supabase -> CSV pull complete.")
-        else:
-            logger.info(f"[{table}] Local CSV is in sync with Supabase.")
+    def _sync_csv_tickets(self, client) -> str:
+        from app.core.database import SessionLocal, TicketModel
+        from app.services.sync_service import _build_ticket_sync_payload, _upsert_ticket_record
 
-    # ── 4. Sync unsynced SQLite tickets -> Supabase ──────────────────────────
-    def _sync_sqlite_tickets(self, client):
-        """Push tickets from local SQLite that haven't been synced to Supabase yet."""
-        db = None
+        pushed = 0
+        db = SessionLocal()
         try:
-            from app.core.database import SessionLocal, TicketModel
-            pri_map = {"EMERGENCY": 3, "URGENT": 2, "STANDARD": 1}
-            db = SessionLocal()
             unsynced = db.query(TicketModel).filter(TicketModel.synced == False).all()
-
-            if not unsynced:
-                return
-
-            logger.info(f"[tickets] Found {len(unsynced)} unsynced SQLite tickets — pushing to Supabase")
-            for record in unsynced:
-                pri_int = pri_map.get(str(record.priority_level).upper(), 1)
-                payload = {
-                    "ticket_id": record.ticket_id,
-                    "token_number": record.token_number,
-                    "department_id": record.department_id,
-                    "doctor_id": record.doctor_id,
-                    "patient_name": record.patient_name,
-                    "patient_phone": record.patient_phone,
-                    "status": record.status,
-                    "priority_level": pri_int,
-                    "triage_score": record.triage_score or 1,
-                    "total_fee": float(record.total_fee or 0.0),
-                    "created_at": record.created_at.isoformat(),
-                }
-                try:
-                    client.table("tickets").upsert(payload, on_conflict="ticket_id").execute()
-                    record.synced = True
-                    db.add(record)
-                except Exception as e:
-                    err = str(e)
-                    if "foreign key" in err or "23503" in err:
-                        safe = dict(payload)
-                        safe["department_id"] = None
-                        safe["doctor_id"] = None
-                        try:
-                            client.table("tickets").upsert(safe, on_conflict="ticket_id").execute()
-                            record.synced = True
-                            db.add(record)
-                        except Exception as e2:
-                            logger.error(f"[tickets] Retry failed for {record.ticket_id}: {e2}")
-                    else:
-                        logger.error(f"[tickets] Upsert failed for {record.ticket_id}: {e}")
-
-            db.commit()
-            logger.info("[tickets] Unsynced SQLite tickets pushed to Supabase.")
+            if unsynced:
+                logger.info(f"[tickets] Pushing {len(unsynced)} unsynced CSV ticket(s) to Supabase")
+                for record in unsynced:
+                    payload = _build_ticket_sync_payload(record, SUPABASE_URL)
+                    if _upsert_ticket_record(client, db, record, payload):
+                        pushed += 1
+                db.commit()
         except Exception as e:
-            logger.error(f"[tickets] SQLite sync error: {e}")
+            logger.error(f"[tickets] CSV sync error: {e}")
         finally:
-            if db is not None:
-                try:
-                    db.close()
-                except Exception:
-                    pass
+            db.close()
 
-    # ── 5. Write offline JSON backup for all CSV tables ──────────────────────
-    def _write_offline_backup(self, csv_file: str, table: str):
-        """Keep a JSON snapshot of each CSV in data/backup_offline/ as a safety net."""
-        csv_path = os.path.join(DATA_DIR, csv_file)
-        rows = _read_csv(csv_path)
-        if not rows:
-            return
-        backup_path = os.path.join(BACKUP_DIR, f"{table}_backup.json")
-        tmp_path = f"{backup_path}.tmp.{os.getpid()}"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump({"table": table, "backed_up_at": datetime.now(timezone.utc).isoformat(), "rows": rows}, f, indent=2)
-                f.flush()
-            os.replace(tmp_path, backup_path)
-        except Exception as e:
-            logger.warning(f"Could not write offline backup for {table}: {e}")
+        pulled = pull_remote_tickets_into_csv(client)
+        return f"synced (pushed={pushed}, pulled={pulled})"
 
-    # ── Main entry ────────────────────────────────────────────────────────────
     def verify_and_sync(self):
-        online = _is_online()
-        logger.info(f"--- BackupVerifier cycle --- [{'ONLINE' if online else 'OFFLINE'}] ---")
+        if is_temp_sandbox():
+            refresh_all_csv_backups()
+            return
 
-        # Always update offline JSON backups (regardless of connectivity)
-        for csv_file, table in CSV_TABLE_MAP.items():
-            self._write_offline_backup(csv_file, table)
+        online = _is_online()
+        logger.info(f"--- BackupVerifier Pure-CSV cycle --- [{'ONLINE' if online else 'OFFLINE'}] ---")
 
         if not online:
-            logger.info("System is OFFLINE — local CSV edits saved to backup_offline/. Will sync to Supabase when online.")
-            # Record file hashes so we detect changes made during offline period
             for csv_file in CSV_TABLE_MAP:
-                csv_path = os.path.join(DATA_DIR, csv_file)
-                self.state[f"offline_hash_{csv_file}"] = _csv_file_hash(csv_path)
+                csv_path = _resolve_catalog_csv_path(csv_file)
+                self.state[f"offline_hash_{csv_file}"] = md5_file(csv_path)
+            refresh_all_csv_backups()
             _save_state(self.state)
             return
 
         client = _get_supabase_client()
         if not client:
-            logger.warning("No Supabase client available — skipping remote sync.")
+            refresh_all_csv_backups()
             return
 
+        sync_statuses: Dict[str, str] = {}
         for csv_file, table in CSV_TABLE_MAP.items():
             try:
-                # Step A: Seed if Supabase table is empty
                 self._seed_if_empty(client, csv_file, table)
-
-                # Step B: Push any offline CSV edits to Supabase
-                self._push_csv_to_supabase(client, csv_file, table)
-
-                # Step C: Pull any Supabase-only rows back to local CSV
-                self._pull_supabase_to_csv(client, csv_file, table)
+                p_st = self._push_csv_to_supabase(client, csv_file, table)
+                pl_st = self._pull_supabase_to_csv(client, csv_file, table)
+                sync_statuses[table] = pl_st if pl_st != "in_sync" else p_st
             except Exception as e:
                 logger.error(f"[{table}] Unexpected error: {e}")
 
-        # Step D: Sync SQLite ticket queue to Supabase
-        try:
-            self._sync_sqlite_tickets(client)
-        except Exception as e:
-            logger.error(f"[tickets] Sync error: {e}")
-
+        sync_statuses["tickets"] = self._sync_csv_tickets(client)
+        refresh_all_csv_backups(sync_results=sync_statuses)
         _save_state(self.state)
-        logger.info("--- BackupVerifier cycle complete ---")
+        logger.info("--- BackupVerifier Pure-CSV cycle complete ---")

@@ -1,4 +1,4 @@
-import { Department, Doctor, HealthComboPackage, TicketCreateRequest, QueueTicket, QueueBoardResponse } from '../types';
+import { Department, Doctor, HealthComboPackage, TicketCreateRequest, QueueTicket, QueueBoardResponse, AttachedDocument } from '../types';
 
 export function getApiBase(): string {
   if (typeof window !== 'undefined') {
@@ -377,13 +377,15 @@ export async function skipAndPromoteTicket(ticketId: string): Promise<any> {
 
 export async function callNextPatient(doctorId: string, roomNumber: string): Promise<QueueTicket | null> {
   try {
-    const res = await fetch(`${API_BASE}/queue/call-next`, {
+    const res = await fetch(`${getApiBase()}/queue/call-next`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ doctor_id: doctorId, room_number: roomNumber })
     });
     if (!res.ok) return null;
-    return await res.json();
+    const text = await res.text();
+    if (!text || text === 'null') return null;
+    return JSON.parse(text) as QueueTicket;
   } catch (err) {
     console.error('Call next error:', err);
     return null;
@@ -392,7 +394,7 @@ export async function callNextPatient(doctorId: string, roomNumber: string): Pro
 
 export async function updateTicketStatus(ticketId: string, newStatus: string): Promise<QueueTicket | null> {
   try {
-    const res = await fetch(`${API_BASE}/queue/status`, {
+    const res = await fetch(`${getApiBase()}/queue/status`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ticket_id: ticketId, new_status: newStatus })
@@ -591,6 +593,82 @@ export const api = {
     return await res.json();
   }
 };
+
+export interface DoctorCopilotAttachment {
+  name: string;
+  url: string;
+  download_url?: string;
+  type: string;
+  scan_meta?: AttachedDocument['scan_meta'] | null;
+  highlights?: string[];
+  summary_line?: string;
+}
+
+export interface DoctorCopilotTicketSummary {
+  ticket_id?: string;
+  token_number?: string;
+  patient_name?: string;
+  age?: number | null;
+  gender?: string | null;
+  demo_str?: string;
+  department_name?: string;
+  doctor_id?: string;
+  doctor_name?: string;
+  room_number?: string;
+  status?: string;
+  priority_level?: string;
+  triage_score?: number;
+  combos?: string[];
+  chief_complaint?: string;
+  promotion_note?: string;
+  up_diag?: string;
+  up_rx?: string;
+  up_notes?: string;
+  alerts?: string[];
+  queue_waiting_summary?: Array<{
+    ticket_id: string;
+    token_number: string;
+    patient_name: string;
+    priority_level: string;
+    triage_score: number;
+    docs_count: number;
+  }>;
+}
+
+export interface DoctorCopilotResponse {
+  ok: boolean;
+  reply: string;
+  backend: string;
+  ticket?: DoctorCopilotTicketSummary | null;
+  attached_docs: DoctorCopilotAttachment[];
+  quick_prompts: string[];
+  tickets?: any[];
+  doctors?: any[];
+}
+
+export async function doctorCopilotChat(payload: {
+  ticket_id?: string;
+  doctor_id?: string;
+  doctor_name?: string;
+  message?: string;
+  mode?: 'brief' | 'chat';
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+}): Promise<DoctorCopilotResponse> {
+  return api.post('/ai/doctor-copilot', payload);
+}
+
+export async function doctorCopilotUpload(
+  ticketId: string,
+  file: File,
+  opts?: { doctor_id?: string; doc_type?: string }
+): Promise<DoctorCopilotResponse> {
+  const formData = new FormData();
+  formData.append('ticket_id', ticketId);
+  formData.append('file', file);
+  if (opts?.doctor_id) formData.append('doctor_id', opts.doctor_id);
+  if (opts?.doc_type) formData.append('doc_type', opts.doc_type);
+  return api.upload('/ai/doctor-copilot/upload', formData);
+}
 
 // ── Session Event Tracking ──────────────────────────────────────────────────
 export interface SessionEventPayload {

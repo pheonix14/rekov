@@ -64,7 +64,7 @@ class QueueService:
         os.replace(tmp_path, target_path)
 
     def _sync_counters_from_db(self):
-        """Advance token counters past existing tickets across local.db, archives, and receipts.csv."""
+        """Advance token counters past existing tickets across tickets.csv, CSV archives, and receipts.csv."""
         db = SessionLocal()
         try:
             rows = db.query(TicketModel.token_number).all()
@@ -75,27 +75,24 @@ class QueueService:
         finally:
             db.close()
 
-        abs_data = os.path.abspath(DATA_DIR)
-        data_parent = os.path.dirname(abs_data) if os.path.basename(abs_data).lower() == "database" else abs_data
-        for adir in (
-            os.path.join(data_parent, "receptionist", "tickets"),
-            os.path.join(data_parent, "backup_offline"),
-        ):
-            if not os.path.isdir(adir):
-                continue
-            try:
-                for fn in os.listdir(adir):
-                    if not fn.endswith(".json") or fn.endswith("_backup.json"):
-                        continue
-                    try:
-                        with open(os.path.join(adir, fn), "r", encoding="utf-8") as rf:
-                            d = json.load(rf)
-                        if isinstance(d, dict):
-                            self._bump_counter_token(d.get("token_number"))
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+        try:
+            from app.services.csv_backup_service import (
+                get_backup_dir,
+                get_data_dir,
+                get_tickets_archive_csv,
+                read_csv_rows,
+            )
+
+            for csv_fp in (
+                get_tickets_archive_csv(),
+                get_backup_dir() / "tickets_backup.csv",
+                get_data_dir() / "receipts.csv",
+            ):
+                _, rows = read_csv_rows(csv_fp)
+                for row in rows:
+                    self._bump_counter_token(row.get("token_number"))
+        except Exception:
+            pass
 
         receipt_file = os.path.join(DATA_DIR, "receipts.csv")
         if os.path.isfile(receipt_file):
@@ -262,12 +259,17 @@ class QueueService:
 
         if p_age is None or not p_gender or not p_session or not docs_list:
             try:
-                rec_fp = os.path.abspath(os.path.join(os.path.dirname(DATA_DIR), "receptionist", "tickets", f"{m.ticket_id}.json"))
-                if os.path.isfile(rec_fp):
-                    with open(rec_fp, "r", encoding="utf-8") as rf:
-                        arch = json.load(rf)
-                    if p_age is None and arch.get("patient_age") is not None:
-                        p_age = arch.get("patient_age")
+                from app.services.csv_backup_service import load_ticket_archive_row
+
+                arch = load_ticket_archive_row(m.ticket_id)
+                if not arch:
+                    rec_fp = os.path.abspath(os.path.join(os.path.dirname(DATA_DIR), "receptionist", "tickets", f"{m.ticket_id}.json"))
+                    if os.path.isfile(rec_fp):
+                        with open(rec_fp, "r", encoding="utf-8") as rf:
+                            arch = json.load(rf)
+                if isinstance(arch, dict):
+                    if p_age is None and arch.get("patient_age") not in (None, ""):
+                        p_age = int(float(arch["patient_age"]))
                     if not p_gender and arch.get("patient_gender"):
                         p_gender = arch.get("patient_gender")
                     if not p_session and arch.get("session_id"):
@@ -358,24 +360,13 @@ class QueueService:
         return ticket
 
     def _sync_archive_snapshot(self, ticket: QueueTicket) -> None:
-        """Keep receptionist/tickets/<ticket_id>.json archive synchronized with live DB state."""
+        """Keep consolidated CSV ticket archive & offline CSV backup synchronized cleanly."""
         try:
-            abs_data = os.path.abspath(DATA_DIR)
-            data_parent = os.path.dirname(abs_data) if os.path.basename(abs_data).lower() == "database" else abs_data
-            rec_dir = os.path.join(data_parent, "receptionist", "tickets")
-            arch_fp = os.path.join(rec_dir, f"{ticket.ticket_id}.json")
-            existing: Dict[str, Any] = {}
-            if os.path.isfile(arch_fp):
-                try:
-                    with open(arch_fp, "r", encoding="utf-8") as rf:
-                        loaded = json.load(rf)
-                    if isinstance(loaded, dict):
-                        existing = loaded
-                except Exception:
-                    existing = {}
+            from app.services.csv_backup_service import refresh_all_csv_backups, upsert_ticket_archive_row
+
             payload = ticket.model_dump() if hasattr(ticket, "model_dump") else (ticket.dict() if hasattr(ticket, "dict") else dict(ticket.__dict__))
-            merged = {**existing, **payload}
-            self._atomic_write_json(arch_fp, merged)
+            upsert_ticket_archive_row(payload)
+            refresh_all_csv_backups()
         except Exception:
             pass
 
@@ -483,39 +474,17 @@ class QueueService:
 
             t = self._model_to_schema(db_ticket)
 
-            # Archive ticket atomically to receptionist/tickets/ AND immediate offline backup JSON
+            # Sync ticket atomically into consolidated CSV archive & offline CSV backups
             try:
-                abs_data = os.path.abspath(DATA_DIR)
-                data_parent = os.path.dirname(abs_data) if os.path.basename(abs_data).lower() == "database" else abs_data
-                rec_dir = os.path.join(data_parent, "receptionist", "tickets")
+                from app.services.csv_backup_service import refresh_all_csv_backups, upsert_ticket_archive_row
+
                 archive_payload = t.model_dump() if hasattr(t, "model_dump") else (t.dict() if hasattr(t, "dict") else dict(t.__dict__))
                 archive_payload["patient_age"] = req.patient.age
                 archive_payload["patient_gender"] = req.patient.gender
                 archive_payload["session_id"] = req.session_id
                 archive_payload["attached_docs"] = t.attached_docs or (req.attached_docs or [])
-                self._atomic_write_json(os.path.join(rec_dir, f"{ticket_id}.json"), archive_payload)
-
-                backup_dir = os.path.join(data_parent, "backup_offline")
-                self._atomic_write_json(
-                    os.path.join(backup_dir, f"{ticket_id}.json"),
-                    {
-                        "ticket_id": ticket_id,
-                        "token_number": token_num,
-                        "department_id": dep.id,
-                        "department_name": dep.name,
-                        "doctor_id": doctor.id if doctor else None,
-                        "doctor_name": doc_name,
-                        "room_number": room_num,
-                        "patient_name": req.patient.full_name,
-                        "patient_phone": req.patient.phone,
-                        "status": db_ticket.status or "WAITING",
-                        "priority_level": priority_lvl,
-                        "triage_score": triage_sc,
-                        "total_fee": float(total_fee or 0.0),
-                        "receipt_pdf_url": expected_pdf_url or "",
-                        "created_at": now.isoformat(),
-                    },
-                )
+                upsert_ticket_archive_row(archive_payload)
+                refresh_all_csv_backups()
             except Exception:
                 pass
 
@@ -593,9 +562,13 @@ class QueueService:
             db.close()
 
     def _append_receipt(self, **row):
-        """Append a single receipt row to receipts.csv, creating the file with headers if needed."""
+        """Append a single receipt row to receipts.csv cleanly."""
         with self._lock:
-            receipt_file = os.path.join(DATA_DIR, "receipts.csv")
+            from app.services.csv_backup_service import get_data_dir
+
+            receipt_dir = str(get_data_dir())
+            os.makedirs(receipt_dir, exist_ok=True)
+            receipt_file = os.path.join(receipt_dir, "receipts.csv")
             file_exists = os.path.exists(receipt_file)
             fieldnames = [
                 "ticket_id", "token_number", "patient_name", "patient_phone",
@@ -619,7 +592,7 @@ class QueueService:
         doc = self.doctors.get(target_id)
         if not doc or not (m.doctor_name or "").strip():
             return False
-        norm = lambda s: (s or "").lower().replace("dr.", "").strip()
+        norm = lambda s: (s or "").lower().replace("dr.", "").split("(")[0].strip()
         return norm(m.doctor_name) == norm(doc.name)
 
     def get_queue_board(self, doctor_id: Optional[str] = None) -> QueueBoardResponse:
@@ -636,6 +609,8 @@ class QueueService:
             waiting.sort(key=lambda t: (t.rss_rank if (t.rss_rank and t.rss_rank > 0) else 999999, -float(t.rss_score or 0.0), t.id))
             
             now_calling = [t for t in tickets if t.status == "NOW_CALLING"]
+            if now_calling:
+                now_calling.sort(key=lambda t: (t.last_called_at or t.created_at or datetime.min), reverse=True)
             now_call = self._model_to_schema(now_calling[0]) if now_calling else None
 
             recently_called = [self._model_to_schema(t) for t in tickets if t.status == "IN_CONSULTATION"]
@@ -792,6 +767,20 @@ class QueueService:
                     .first()
                 )
             if t:
+                now = datetime.utcnow()
+                if new_status == "NOW_CALLING":
+                    # Transition any other NOW_CALLING ticket for this same doctor into IN_CONSULTATION
+                    for other in db.query(TicketModel).filter(TicketModel.status == "NOW_CALLING", TicketModel.ticket_id != t.ticket_id).all():
+                        if (t.doctor_id and other.doctor_id == t.doctor_id) or (not t.doctor_id and other.doctor_name == t.doctor_name):
+                            other.status = "IN_CONSULTATION"
+                            other.next_call_at = None
+                            other.rss_rank = 0
+                            other.synced = False
+                            db.add(other)
+                    t.call_attempts = max(1, int(t.call_attempts or 1))
+                    t.last_called_at = now
+                    t.next_call_at = now + timedelta(seconds=rss_model.config.call_interval_seconds)
+                    t.rss_rank = 1
                 t.status = new_status
                 if new_status != "NOW_CALLING":
                     t.next_call_at = None

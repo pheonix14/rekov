@@ -18,36 +18,143 @@ from typing import Any, Dict, List, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 REKOV_DIR = ROOT_DIR / "rekov"
-UPGRADED_DIR = REKOV_DIR / "data" / "upgraded_receipts"
-UPGRADED_DIR.mkdir(parents=True, exist_ok=True)
+LEGACY_UPGRADED_DIR = REKOV_DIR / "data" / "upgraded_receipts"
+
+_UPGRADE_CSV_HEADERS = [
+    "ticket_id",
+    "visit_verified",
+    "verified_at",
+    "verified_by",
+    "verified_doctor_id",
+    "receipt_version",
+    "diagnosis",
+    "prescription",
+    "doctor_notes",
+    "extra_items_json",
+    "base_fee",
+    "total_fee",
+    "upgraded_at",
+]
 
 
 def _safe_tid(ticket_id: str) -> str:
     return re.sub(r"[^a-zA-Z0-9._\-]", "", str(ticket_id or "").strip())
 
 
-def upgraded_receipt_path(ticket_id: str) -> Path:
-    return UPGRADED_DIR / f"{_safe_tid(ticket_id)}.json"
+def upgraded_receipts_csv_path() -> Path:
+    from app.services.csv_backup_service import get_data_dir
+
+    return get_data_dir() / "upgraded_receipts.csv"
+
+
+def _row_to_upgrade_dict(row: Dict[str, Any]) -> Dict[str, Any]:
+    if not row:
+        return {}
+    out: Dict[str, Any] = {"ticket_id": str(row.get("ticket_id") or "").strip()}
+    if row.get("visit_verified") not in (None, ""):
+        out["visit_verified"] = str(row["visit_verified"]).strip().lower() in ("1", "true", "yes")
+    for k in ("verified_at", "verified_by", "verified_doctor_id", "diagnosis", "prescription", "doctor_notes", "upgraded_at"):
+        if row.get(k) not in (None, ""):
+            out[k] = str(row[k])
+    if row.get("receipt_version") not in (None, ""):
+        try:
+            out["receipt_version"] = int(float(row["receipt_version"]))
+        except Exception:
+            pass
+    for fk in ("base_fee", "total_fee"):
+        if row.get(fk) not in (None, ""):
+            try:
+                out[fk] = float(row[fk])
+            except Exception:
+                pass
+    raw_extra = row.get("extra_items_json")
+    if isinstance(raw_extra, str) and raw_extra.strip():
+        try:
+            parsed = json.loads(raw_extra)
+            if isinstance(parsed, list):
+                out["extra_items"] = parsed
+        except Exception:
+            pass
+    return out
+
+
+def _migrate_legacy_upgraded_jsons() -> None:
+    from app.services.csv_backup_service import is_temp_sandbox, upsert_csv_row
+
+    if is_temp_sandbox() or not LEGACY_UPGRADED_DIR.is_dir():
+        return
+    for fp in sorted(LEGACY_UPGRADED_DIR.glob("*.json")):
+        try:
+            loaded = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                tid = str(loaded.get("ticket_id") or fp.stem).strip()
+                if tid:
+                    upsert_csv_row(
+                        upgraded_receipts_csv_path(),
+                        _UPGRADE_CSV_HEADERS,
+                        "ticket_id",
+                        _dict_to_csv_row(tid, loaded),
+                    )
+        except Exception:
+            continue
+
+
+def _dict_to_csv_row(ticket_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    extra = data.get("extra_items")
+    extra_json = json.dumps(extra, ensure_ascii=False) if isinstance(extra, list) else str(data.get("extra_items_json") or "[]")
+    return {
+        "ticket_id": ticket_id,
+        "visit_verified": "1" if data.get("visit_verified") else "0",
+        "verified_at": str(data.get("verified_at") or ""),
+        "verified_by": str(data.get("verified_by") or ""),
+        "verified_doctor_id": str(data.get("verified_doctor_id") or ""),
+        "receipt_version": str(data.get("receipt_version") or 1),
+        "diagnosis": str(data.get("diagnosis") or ""),
+        "prescription": str(data.get("prescription") or ""),
+        "doctor_notes": str(data.get("doctor_notes") or ""),
+        "extra_items_json": extra_json,
+        "base_fee": "" if data.get("base_fee") is None else str(data.get("base_fee")),
+        "total_fee": "" if data.get("total_fee") is None else str(data.get("total_fee")),
+        "upgraded_at": str(data.get("upgraded_at") or ""),
+    }
 
 
 def load_upgraded_receipt(ticket_id: str) -> Dict[str, Any]:
     if not ticket_id:
         return {}
-    fp = upgraded_receipt_path(ticket_id)
-    if not fp.is_file():
-        return {}
-    try:
-        data = json.loads(fp.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    from app.services.csv_backup_service import is_temp_sandbox, read_csv_rows
+
+    csv_path = upgraded_receipts_csv_path()
+    if not csv_path.is_file():
+        _migrate_legacy_upgraded_jsons()
+    _, rows = read_csv_rows(csv_path)
+    for row in rows:
+        if row.get("ticket_id") == ticket_id:
+            return _row_to_upgrade_dict(row)
+
+    if not is_temp_sandbox():
+        legacy_fp = LEGACY_UPGRADED_DIR / f"{_safe_tid(ticket_id)}.json"
+        if legacy_fp.is_file():
+            try:
+                loaded = json.loads(legacy_fp.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    return loaded
+            except Exception:
+                pass
+    return {}
 
 
 def save_upgraded_receipt(ticket_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
-    fp = upgraded_receipt_path(ticket_id)
+    from app.services.csv_backup_service import upsert_csv_row
+
     curr = load_upgraded_receipt(ticket_id)
     merged = {**curr, **data, "ticket_id": ticket_id}
-    fp.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
+    upsert_csv_row(
+        upgraded_receipts_csv_path(),
+        _UPGRADE_CSV_HEADERS,
+        "ticket_id",
+        _dict_to_csv_row(ticket_id, merged),
+    )
     return merged
 
 

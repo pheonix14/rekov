@@ -87,7 +87,7 @@ export function DoctorProfileModal({
     },
     {
       label: 'Cloud & Backup',
-      value: `${supabaseConnected ? 'Connected' : 'Offline Mode'} • ${offlineBackupsCount} snapshots`,
+      value: `${supabaseConnected ? 'Connected' : 'Offline Mode'} • ${offlineBackupsCount} CSV backups`,
       accent: supabaseConnected ? '#34c759' : '#ff9f0a',
     },
   ];

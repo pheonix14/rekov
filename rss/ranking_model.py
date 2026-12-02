@@ -77,13 +77,29 @@ class RSSRankingModel:
         from app.core import database as db_mod
         abs_dir = os.path.abspath(db_mod.DATA_DIR)
         data_parent = os.path.dirname(abs_dir) if os.path.basename(abs_dir).lower() == "database" else abs_dir
-        return os.path.join(data_parent, "rss_state.json")
+        return os.path.join(data_parent, "rss_state.csv")
 
     def _load_state(self) -> None:
+        import csv
         try:
             fp = self._state_file_path()
             if os.path.isfile(fp):
-                with open(fp, "r", encoding="utf-8") as rf:
+                with open(fp, "r", encoding="utf-8", errors="replace", newline="") as rf:
+                    for row in csv.DictReader(rf):
+                        if row.get("last_promotion_event"):
+                            self.last_promotion_event = row["last_promotion_event"]
+                        if row.get("last_call_event_json"):
+                            try:
+                                loaded_ev = json.loads(row["last_call_event_json"])
+                                if isinstance(loaded_ev, dict):
+                                    self.last_call_event = loaded_ev
+                            except Exception:
+                                pass
+                        break
+                return
+            legacy_fp = os.path.splitext(fp)[0] + ".json"
+            if os.path.isfile(legacy_fp):
+                with open(legacy_fp, "r", encoding="utf-8") as rf:
                     state = json.load(rf)
                 if isinstance(state, dict):
                     self.last_promotion_event = state.get("last_promotion_event")
@@ -92,20 +108,23 @@ class RSSRankingModel:
             pass
 
     def _save_state(self) -> None:
+        import csv
         try:
             fp = self._state_file_path()
             os.makedirs(os.path.dirname(fp), exist_ok=True)
             tmp_fp = f"{fp}.tmp.{os.getpid()}.{threading.get_ident()}"
-            with open(tmp_fp, "w", encoding="utf-8") as wf:
-                json.dump(
-                    {
-                        "last_promotion_event": self.last_promotion_event,
-                        "last_call_event": self.last_call_event,
-                    },
+            with open(tmp_fp, "w", encoding="utf-8", newline="") as wf:
+                writer = csv.DictWriter(
                     wf,
-                    indent=2,
-                    ensure_ascii=False,
+                    fieldnames=["state_key", "last_promotion_event", "last_call_event_json", "updated_at"],
                 )
+                writer.writeheader()
+                writer.writerow({
+                    "state_key": "default",
+                    "last_promotion_event": self.last_promotion_event or "",
+                    "last_call_event_json": json.dumps(self.last_call_event, ensure_ascii=False) if self.last_call_event else "",
+                    "updated_at": datetime.utcnow().isoformat(),
+                })
                 wf.flush()
             os.replace(tmp_fp, fp)
         except Exception:
@@ -228,24 +247,230 @@ class RSSRankingModel:
         self.last_call_event = ev
         return ev
 
+    @staticmethod
+    def _doctor_slot_key(ticket: TicketModel) -> str:
+        """Group active queue slots per doctor so doctors never evict each other's NOW_CALLING slot."""
+        doc_id = (ticket.doctor_id or "").strip()
+        if doc_id:
+            return f"id:{doc_id}"
+        doc_name = (ticket.doctor_name or "").lower().replace("dr.", "").split("(")[0].strip()
+        return f"name:{doc_name}" if doc_name else "__unassigned__"
+
+    def _evaluate_doctor_group(
+        self,
+        group_tickets: List[TicketModel],
+        now: datetime,
+        *,
+        force_miss_ticket_id: Optional[str],
+        events: List[Dict[str, Any]],
+        called_tickets_to_notify: List[Tuple[TicketModel, Optional[str]]],
+    ) -> Dict[str, Any]:
+        """Evaluate RSS state strictly for a single doctor's queue."""
+        changed = False
+        has_in_consultation = any(t.status == "IN_CONSULTATION" for t in group_tickets)
+        calling_list = [t for t in group_tickets if t.status == "NOW_CALLING"]
+        waiting_list = [t for t in group_tickets if t.status == "WAITING"]
+
+        # Safety within the SAME doctor: keep 1 NOW_CALLING ticket and return any duplicate to WAITING
+        current: Optional[TicketModel] = None
+        if calling_list:
+            calling_list.sort(key=lambda t: (-self.score_ticket(t, now), t.last_called_at or now, t.id))
+            current = calling_list[0]
+            for extra in calling_list[1:]:
+                extra.status = "WAITING"
+                extra.next_call_at = None
+                extra.synced = False
+                waiting_list.append(extra)
+                changed = True
+
+        skipped_ticket: Optional[TicketModel] = None
+        stepped_back_ticket: Optional[TicketModel] = None
+        targeted_force_miss = False
+
+        if current is not None:
+            current.rss_rank = 1
+            current_score = self.score_ticket(current, now)
+            if abs((current.rss_score or 0.0) - current_score) > 0.01:
+                current.rss_score = current_score
+                changed = True
+
+            if not current.call_attempts or current.call_attempts < 1 or current.next_call_at is None:
+                current.call_attempts = max(1, int(current.call_attempts or 1))
+                current.last_called_at = current.last_called_at or now
+                current.next_call_at = current.last_called_at + timedelta(
+                    seconds=self.config.call_interval_seconds
+                )
+                current.synced = False
+                changed = True
+
+            forced_miss = bool(
+                force_miss_ticket_id
+                and force_miss_ticket_id in {current.ticket_id, current.token_number}
+            )
+            targeted_force_miss = forced_miss
+            timer_elapsed = bool(current.next_call_at and now >= current.next_call_at)
+
+            if forced_miss or timer_elapsed:
+                attempts = int(current.call_attempts or 1)
+                if not forced_miss and attempts < self.config.max_calls:
+                    attempts += 1
+                    current.call_attempts = attempts
+                    current.last_called_at = now
+                    current.next_call_at = now + timedelta(
+                        seconds=self.config.call_interval_seconds
+                    )
+                    current.synced = False
+                    changed = True
+                    ev = {
+                        "type": "recall",
+                        "ticket_id": current.ticket_id,
+                        "token_number": current.token_number,
+                        "patient_name": current.patient_name,
+                        "call_attempt": attempts,
+                        "max_calls": self.config.max_calls,
+                        "timestamp": now.isoformat(),
+                    }
+                    self.last_call_event = ev
+                    events.append(ev)
+                    called_tickets_to_notify.append((current, None))
+                    print(
+                        f"[RSS] RECALL {attempts}/{self.config.max_calls} | "
+                        f"{current.token_number} ({current.patient_name})"
+                    )
+                else:
+                    current.no_show_count = int(current.no_show_count or 0) + 1
+                    current.next_call_at = None
+                    current.synced = False
+
+                    eligible_now = self.rank_waiting(waiting_list, start_rank=1, now_utc=now)
+                    if current.no_show_count == 1 and eligible_now:
+                        top_token = eligible_now[0][0].token_number
+                        top_name = eligible_now[0][0].patient_name or top_token
+                        current.status = "WAITING"
+                        current.call_attempts = 0
+                        current.rss_rank = 2
+                        current.promotion_note = (
+                            f"Missed {self.config.max_calls} calls -> stepped to #2 behind {top_name} ({top_token})"
+                        )
+                        stepped_back_ticket = current
+                        waiting_list.append(current)
+                        print(
+                            f"[RSS] 5-CALL SWAP -> {top_name} ({top_token}) #1, "
+                            f"{current.patient_name} ({current.token_number}) #2"
+                        )
+                    else:
+                        current.status = "SKIPPED"
+                        current.rss_rank = 0
+                        current.promotion_note = (
+                            f"No-show after {self.config.max_calls} calls "
+                            f"({self.config.call_interval_seconds}s interval)"
+                        )
+                        skipped_ticket = current
+                        print(
+                            f"[RSS] NO-SHOW -> SKIPPED | {skipped_ticket.token_number} "
+                            f"({skipped_ticket.patient_name})"
+                        )
+                    current = None
+                    changed = True
+
+        # Promote top waiting patient for THIS doctor when their NOW_CALLING slot is open and not busy
+        if current is None and waiting_list and not has_in_consultation:
+            ranked = self.rank_waiting(waiting_list, start_rank=1, now_utc=now)
+            eligible = [
+                (t, sc, rk)
+                for (t, sc, rk) in ranked
+                if stepped_back_ticket is None or t.ticket_id != stepped_back_ticket.ticket_id
+            ]
+            if eligible:
+                top_t, top_sc, _ = eligible[0]
+                waiting_list = [w for w in waiting_list if w.ticket_id != top_t.ticket_id]
+                promo_note = None
+                if stepped_back_ticket is not None:
+                    promo_note = (
+                        f"Promoted #2 -> #1: {top_t.patient_name} ({top_t.token_number}); "
+                        f"{stepped_back_ticket.patient_name} ({stepped_back_ticket.token_number}) "
+                        f"stepped to #2 after {self.config.max_calls} missed calls"
+                    )
+                    self.last_promotion_event = promo_note
+                    events.append(
+                        {
+                            "type": "swapped",
+                            "missed_token": stepped_back_ticket.token_number,
+                            "promoted_token": top_t.token_number,
+                            "promoted_name": top_t.patient_name,
+                            "note": promo_note,
+                            "timestamp": now.isoformat(),
+                        }
+                    )
+                    called_tickets_to_notify.append((stepped_back_ticket, top_t.token_number))
+                elif skipped_ticket is not None:
+                    promo_note = (
+                        f"Promoted #2 -> #1: {top_t.patient_name} ({top_t.token_number}) "
+                        f"after {skipped_ticket.patient_name} ({skipped_ticket.token_number}) marked No-Show"
+                    )
+                    self.last_promotion_event = promo_note
+                    events.append(
+                        {
+                            "type": "promoted",
+                            "skipped_token": skipped_ticket.token_number,
+                            "promoted_token": top_t.token_number,
+                            "promoted_name": top_t.patient_name,
+                            "note": promo_note,
+                            "timestamp": now.isoformat(),
+                        }
+                    )
+                top_t.rss_score = top_sc
+                ev = self._start_call_slot(top_t, now, promotion_note=promo_note)
+                events.append(ev)
+                current = top_t
+                called_tickets_to_notify.append((top_t, None))
+                changed = True
+                print(
+                    f"[RSS] NOW CALLING 1/{self.config.max_calls} | "
+                    f"{top_t.token_number} ({top_t.patient_name})"
+                    + (f" [{promo_note}]" if promo_note else "")
+                )
+
+        start_rank = 2 if current is not None else 1
+        ranked_remaining = self.rank_waiting(waiting_list, start_rank=start_rank, now_utc=now)
+        for ticket, sc, rank_pos in ranked_remaining:
+            if abs((ticket.rss_score or 0.0) - sc) > 0.05 or ticket.rss_rank != rank_pos:
+                ticket.rss_score = sc
+                ticket.rss_rank = rank_pos
+                changed = True
+
+        sync_targets = [
+            t_item
+            for t_item in (current, stepped_back_ticket, skipped_ticket)
+            if t_item is not None
+        ]
+        return {
+            "changed": changed,
+            "targeted": targeted_force_miss,
+            "waiting_count": len(ranked_remaining),
+            "now_calling_token": current.token_number if current else None,
+            "stepped_back_token": stepped_back_ticket.token_number if stepped_back_ticket else None,
+            "skipped_token": skipped_ticket.token_number if skipped_ticket else None,
+            "sync_targets": sync_targets,
+        }
+
     def evaluate_cycle(
         self,
         now_utc: Optional[datetime] = None,
         force_miss_ticket_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Evaluate active queue state:
-        - Re-score & rank all waiting patients
-        - Progress active NOW_CALLING calls every 90s up to 5 attempts
+        Evaluate active queue state per doctor:
+        - Re-score & rank all waiting patients per doctor
+        - Progress active NOW_CALLING calls every 90s up to 5 attempts independently per doctor
         - If #1 misses 5 calls while #2..#N wait (1 2 3 4), promote #2 -> #1 and swap #1 -> #2 (2 1 3 4)
         - Mark SKIPPED only on repeat miss or when no waiting patient can take #1's place
-        - Auto-promote Rank #1 waiting patient to NOW_CALLING when slot is free
+        - Auto-promote Rank #1 waiting patient to NOW_CALLING when that doctor's slot is free
         """
         with self._lock:
             now = now_utc or datetime.utcnow()
             db = SessionLocal()
             events: List[Dict[str, Any]] = []
-            changed = False
             called_tickets_to_notify: List[Tuple[TicketModel, Optional[str]]] = []
 
             try:
@@ -256,198 +481,41 @@ class RSSRankingModel:
                     .all()
                 )
 
-                in_consultation = [t for t in all_active if t.status == "IN_CONSULTATION"]
-                busy_doctors = {(t.doctor_id or t.doctor_name) for t in in_consultation if (t.doctor_id or t.doctor_name)}
+                groups: Dict[str, List[TicketModel]] = {}
+                for t in all_active:
+                    groups.setdefault(self._doctor_slot_key(t), []).append(t)
 
-                calling_list = [t for t in all_active if t.status == "NOW_CALLING"]
-                waiting_list = [t for t in all_active if t.status == "WAITING"]
+                changed = False
+                total_waiting = 0
+                all_sync_targets: List[TicketModel] = []
+                primary_result: Optional[Dict[str, Any]] = None
 
-                # Safety: if multiple NOW_CALLING exist, keep earliest/highest priority and return extras to WAITING
-                current: Optional[TicketModel] = None
-                if calling_list:
-                    calling_list.sort(key=lambda t: (-self.score_ticket(t, now), t.last_called_at or now, t.id))
-                    current = calling_list[0]
-                    for extra in calling_list[1:]:
-                        extra.status = "WAITING"
-                        extra.next_call_at = None
-                        extra.synced = False
-                        waiting_list.append(extra)
-                        changed = True
-
-                skipped_ticket: Optional[TicketModel] = None
-                stepped_back_ticket: Optional[TicketModel] = None
-
-                # Evaluate current NOW_CALLING patient
-                if current is not None:
-                    current.rss_rank = 1
-                    current_score = self.score_ticket(current, now)
-                    if abs((current.rss_score or 0.0) - current_score) > 0.01:
-                        current.rss_score = current_score
-                        changed = True
-
-                    # Backfill call metadata if ticket became NOW_CALLING outside RSS
-                    if not current.call_attempts or current.call_attempts < 1 or current.next_call_at is None:
-                        current.call_attempts = max(1, int(current.call_attempts or 1))
-                        current.last_called_at = current.last_called_at or now
-                        current.next_call_at = current.last_called_at + timedelta(
-                            seconds=self.config.call_interval_seconds
-                        )
-                        current.synced = False
-                        changed = True
-
-                    forced_miss = bool(
-                        force_miss_ticket_id
-                        and force_miss_ticket_id in {current.ticket_id, current.token_number}
+                for _, g_tickets in groups.items():
+                    g_res = self._evaluate_doctor_group(
+                        g_tickets,
+                        now,
+                        force_miss_ticket_id=force_miss_ticket_id,
+                        events=events,
+                        called_tickets_to_notify=called_tickets_to_notify,
                     )
-                    timer_elapsed = bool(current.next_call_at and now >= current.next_call_at)
-
-                    if forced_miss or timer_elapsed:
-                        attempts = int(current.call_attempts or 1)
-                        if not forced_miss and attempts < self.config.max_calls:
-                            attempts += 1
-                            current.call_attempts = attempts
-                            current.last_called_at = now
-                            current.next_call_at = now + timedelta(
-                                seconds=self.config.call_interval_seconds
-                            )
-                            current.synced = False
-                            changed = True
-                            ev = {
-                                "type": "recall",
-                                "ticket_id": current.ticket_id,
-                                "token_number": current.token_number,
-                                "patient_name": current.patient_name,
-                                "call_attempt": attempts,
-                                "max_calls": self.config.max_calls,
-                                "timestamp": now.isoformat(),
-                            }
-                            self.last_call_event = ev
-                            events.append(ev)
-                            called_tickets_to_notify.append((current, None))
-                            print(
-                                f"[RSS] RECALL {attempts}/{self.config.max_calls} | "
-                                f"{current.token_number} ({current.patient_name})"
-                            )
-                        else:
-                            # Missed 5 calls (or manual No-Show -> Promote #2)
-                            current.no_show_count = int(current.no_show_count or 0) + 1
-                            current.next_call_at = None
-                            current.synced = False
-
-                            eligible_now = [
-                                (t, sc, rk)
-                                for (t, sc, rk) in self.rank_waiting(waiting_list, start_rank=1, now_utc=now)
-                                if (t.doctor_id or t.doctor_name) not in busy_doctors
-                            ]
-                            if current.no_show_count == 1 and eligible_now:
-                                # Swap #1 <-> #2 (1 2 3 4 -> 2 1 3 4): keep #1 in WAITING right behind #2
-                                top_token = eligible_now[0][0].token_number
-                                top_name = eligible_now[0][0].patient_name or top_token
-                                current.status = "WAITING"
-                                current.call_attempts = 0
-                                current.rss_rank = 2
-                                current.promotion_note = (
-                                    f"Missed {self.config.max_calls} calls -> stepped to #2 behind {top_name} ({top_token})"
-                                )
-                                stepped_back_ticket = current
-                                waiting_list.append(current)
-                                print(
-                                    f"[RSS] 5-CALL SWAP -> {top_name} ({top_token}) #1, "
-                                    f"{current.patient_name} ({current.token_number}) #2"
-                                )
-                            else:
-                                # Repeat miss or no waiting replacement -> mark SKIPPED
-                                current.status = "SKIPPED"
-                                current.rss_rank = 0
-                                current.promotion_note = (
-                                    f"No-show after {self.config.max_calls} calls "
-                                    f"({self.config.call_interval_seconds}s interval)"
-                                )
-                                skipped_ticket = current
-                                print(
-                                    f"[RSS] NO-SHOW -> SKIPPED | {skipped_ticket.token_number} "
-                                    f"({skipped_ticket.patient_name})"
-                                )
-                            current = None
-                            changed = True
-
-                # If NOW_CALLING slot is open, promote top eligible WAITING patient
-                if current is None and waiting_list:
-                    ranked = self.rank_waiting(waiting_list, start_rank=1, now_utc=now)
-                    eligible = [
-                        (t, sc, rk)
-                        for (t, sc, rk) in ranked
-                        if (t.doctor_id or t.doctor_name) not in busy_doctors
-                        and (stepped_back_ticket is None or t.ticket_id != stepped_back_ticket.ticket_id)
-                    ]
-                    if eligible:
-                        top_t, top_sc, _ = eligible[0]
-                        waiting_list = [w for w in waiting_list if w.ticket_id != top_t.ticket_id]
-                        promo_note = None
-                        if stepped_back_ticket is not None:
-                            promo_note = (
-                                f"Promoted #2 -> #1: {top_t.patient_name} ({top_t.token_number}); "
-                                f"{stepped_back_ticket.patient_name} ({stepped_back_ticket.token_number}) "
-                                f"stepped to #2 after {self.config.max_calls} missed calls"
-                            )
-                            self.last_promotion_event = promo_note
-                            events.append(
-                                {
-                                    "type": "swapped",
-                                    "missed_token": stepped_back_ticket.token_number,
-                                    "promoted_token": top_t.token_number,
-                                    "promoted_name": top_t.patient_name,
-                                    "note": promo_note,
-                                    "timestamp": now.isoformat(),
-                                }
-                            )
-                            called_tickets_to_notify.append((stepped_back_ticket, top_t.token_number))
-                        elif skipped_ticket is not None:
-                            promo_note = (
-                                f"Promoted #2 -> #1: {top_t.patient_name} ({top_t.token_number}) "
-                                f"after {skipped_ticket.patient_name} ({skipped_ticket.token_number}) marked No-Show"
-                            )
-                            self.last_promotion_event = promo_note
-                            events.append(
-                                {
-                                    "type": "promoted",
-                                    "skipped_token": skipped_ticket.token_number,
-                                    "promoted_token": top_t.token_number,
-                                    "promoted_name": top_t.patient_name,
-                                    "note": promo_note,
-                                    "timestamp": now.isoformat(),
-                                }
-                            )
-                        top_t.rss_score = top_sc
-                        ev = self._start_call_slot(top_t, now, promotion_note=promo_note)
-                        events.append(ev)
-                        current = top_t
-                        called_tickets_to_notify.append((top_t, None))
+                    total_waiting += g_res["waiting_count"]
+                    if g_res["changed"]:
                         changed = True
-                        print(
-                            f"[RSS] NOW CALLING 1/{self.config.max_calls} | "
-                            f"{top_t.token_number} ({top_t.patient_name})"
-                            + (f" [{promo_note}]" if promo_note else "")
-                        )
-
-                # Re-rank all remaining WAITING tickets sequentially (#2, #3, #4... if #1 is calling)
-                start_rank = 2 if current is not None else 1
-                ranked_remaining = self.rank_waiting(waiting_list, start_rank=start_rank, now_utc=now)
-                for ticket, sc, rank_pos in ranked_remaining:
-                    if abs((ticket.rss_score or 0.0) - sc) > 0.05 or ticket.rss_rank != rank_pos:
-                        ticket.rss_score = sc
-                        ticket.rss_rank = rank_pos
-                        changed = True
+                        all_sync_targets.extend(g_res["sync_targets"])
+                    if g_res["targeted"]:
+                        primary_result = g_res
+                    elif primary_result is None and (
+                        g_res["changed"]
+                        or g_res["now_calling_token"]
+                        or g_res["stepped_back_token"]
+                        or g_res["skipped_token"]
+                    ):
+                        primary_result = g_res
 
                 if changed:
                     db.commit()
-                    sync_targets = [
-                        t_item
-                        for t_item in (current, stepped_back_ticket, skipped_ticket)
-                        if t_item is not None
-                    ]
-                    if sync_targets:
-                        self._sync_ticket_archives(sync_targets)
+                    if all_sync_targets:
+                        self._sync_ticket_archives(all_sync_targets)
                     self._save_state()
                     for t_notif, swapped_to in called_tickets_to_notify:
                         self._trigger_whatsapp_async(t_notif, stepped_back_promoted_token=swapped_to)
@@ -455,10 +523,10 @@ class RSSRankingModel:
                 return {
                     "changed": changed,
                     "events": events,
-                    "waiting_count": len(ranked_remaining),
-                    "now_calling_token": current.token_number if current else None,
-                    "stepped_back_token": stepped_back_ticket.token_number if stepped_back_ticket else None,
-                    "skipped_token": skipped_ticket.token_number if skipped_ticket else None,
+                    "waiting_count": total_waiting,
+                    "now_calling_token": primary_result["now_calling_token"] if primary_result else None,
+                    "stepped_back_token": primary_result["stepped_back_token"] if primary_result else None,
+                    "skipped_token": primary_result["skipped_token"] if primary_result else None,
                 }
             except Exception as exc:
                 db.rollback()

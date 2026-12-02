@@ -113,29 +113,58 @@ class SessionSubmitRequest(BaseModel):
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _meta_file_path(session_id: str) -> Path:
+def _legacy_meta_file_path(session_id: str) -> Path:
     safe_sid = re.sub(r"[^a-zA-Z0-9._\-]", "", session_id or "") or "default"
-    meta_dir = Path(__file__).resolve().parents[2] / "data" / "mobile_sessions_meta"
-    meta_dir.mkdir(parents=True, exist_ok=True)
-    return meta_dir / f"{safe_sid}.json"
+    return Path(__file__).resolve().parents[2] / "data" / "mobile_sessions_meta" / f"{safe_sid}.json"
 
 
 def _load_session_meta(session_id: str) -> Dict[str, Any]:
-    fp = _meta_file_path(session_id)
-    if not fp.is_file():
-        return {}
+    db = SessionLocal()
     try:
-        data = json.loads(fp.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+        s = db.query(MobileSession).filter(MobileSession.session_id == session_id).first()
+        if s and getattr(s, "meta_json", None):
+            try:
+                parsed = json.loads(s.meta_json or "{}")
+                if isinstance(parsed, dict) and parsed:
+                    return parsed
+            except Exception:
+                pass
+    finally:
+        db.close()
+
+    fp = _legacy_meta_file_path(session_id)
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            pass
+    return {}
 
 
 def _save_session_meta(session_id: str, meta: Dict[str, Any]) -> None:
-    fp = _meta_file_path(session_id)
     curr = _load_session_meta(session_id)
     curr.update(meta)
-    fp.write_text(json.dumps(curr, indent=2, ensure_ascii=False), encoding="utf-8")
+    encoded = json.dumps(curr, ensure_ascii=False)
+    db = SessionLocal()
+    try:
+        s = db.query(MobileSession).filter(MobileSession.session_id == session_id).first()
+        if not s:
+            now = datetime.utcnow()
+            s = MobileSession(
+                session_id=session_id,
+                status="PENDING",
+                created_at=now,
+                expires_at=now + timedelta(hours=2),
+                meta_json=encoded,
+            )
+            db.add(s)
+        else:
+            s.meta_json = encoded
+            db.add(s)
+        db.commit()
+    finally:
+        db.close()
 
 
 def _classify_patient_issue(

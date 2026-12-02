@@ -146,8 +146,11 @@ def _offline_query(query_fn) -> dict:
 
 
 def _row_to_dict(row) -> dict:
-    """Convert SQLAlchemy model instance to plain dict."""
+    """Convert Pure-CSV model instance to plain dict."""
     try:
+        cols = getattr(type(row), "_csv_columns", None)
+        if isinstance(cols, dict):
+            return {cname: getattr(row, cname, None) for cname in cols}
         return {c.name: getattr(row, c.name) for c in row.__table__.columns}
     except Exception:
         return {}
@@ -296,17 +299,15 @@ def scan_all(creds: dict, verbose: bool = True) -> dict:
             print(err(f"{table:<22} {r['error']}"))
             report[table] = {"ok": False, "error": r["error"]}
 
-    # Local SQLite
+    # Local Pure-CSV store
     try:
-        from base.database import engine
-        from sqlalchemy import inspect
-        insp   = inspect(engine)
-        tables = insp.get_table_names()
-        print(ok(f"{'local SQLite':<22} {len(tables)} tables"))
-        report["local_sqlite"] = {"ok": True, "tables": tables}
+        from app.core.database import DATA_DIR
+        csvs = sorted(f for f in os.listdir(DATA_DIR) if f.endswith(".csv")) if os.path.isdir(DATA_DIR) else []
+        print(ok(f"{'local Pure-CSV':<22} {len(csvs)} CSV tables"))
+        report["local_csv"] = {"ok": True, "tables": csvs}
     except Exception as ex:
-        print(warn(f"local SQLite not accessible: {ex}"))
-        report["local_sqlite"] = {"ok": False, "error": str(ex)}
+        print(warn(f"local CSV store not accessible: {ex}"))
+        report["local_csv"] = {"ok": False, "error": str(ex)}
 
     return report
 
@@ -401,16 +402,16 @@ def _print_status(creds: dict):
         else:
             print(err(f"Supabase REST failed: {r['error']}"))
 
-    # Local SQLite (canonical Web UI DB)
+    # Local Pure-CSV (canonical Web UI DB)
     try:
         from app.core.database import DB_PATH
         if os.path.exists(DB_PATH):
             size = os.path.getsize(DB_PATH) / 1024
-            print(ok(f"Local SQLite at {DB_PATH}  ({size:.0f} KB)"))
+            print(ok(f"Local CSV DB at {DB_PATH}  ({size:.0f} KB)"))
         else:
-            print(warn("Local SQLite not found — backend never ran locally?"))
+            print(warn("Local CSV DB not found — backend never ran locally?"))
     except Exception as ex:
-        print(warn(f"Local SQLite check error: {ex}"))
+        print(warn(f"Local CSV DB check error: {ex}"))
 
     print()
 

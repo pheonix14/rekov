@@ -11,6 +11,7 @@ QR/photo uploads, PDF/document uploads, callback query acks, and file downloads.
 from __future__ import annotations
 
 import json
+import mimetypes
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -97,6 +98,23 @@ class TelegramBotClient:
 
     def set_my_commands(self, commands: List[Dict[str, str]]) -> Dict[str, Any]:
         return self._request("setMyCommands", json_payload={"commands": commands}, timeout=8.0)
+
+    def set_my_profile_photo(self, photo_path: str | Path) -> Dict[str, Any]:
+        """Set the bot's own Telegram profile photo via Bot API `setMyProfilePhoto` static upload."""
+        path = Path(photo_path)
+        if not path.is_file():
+            return {"ok": False, "reason": "file_not_found", "path": str(path)}
+        mime, _ = mimetypes.guess_type(path.name)
+        if not mime or not mime.startswith("image/"):
+            mime = "image/jpeg" if path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+        photo_descriptor = json.dumps({"type": "static", "photo": "attach://avatar"})
+        with path.open("rb") as fh:
+            return self._request(
+                "setMyProfilePhoto",
+                data={"photo": photo_descriptor},
+                files={"avatar": (path.name, fh, mime)},
+                timeout=20.0,
+            )
 
     def get_updates(
         self,
@@ -190,11 +208,15 @@ class TelegramBotClient:
         if reply_markup is not None:
             data["reply_markup"] = json.dumps(reply_markup)
 
+        mime, _ = mimetypes.guess_type(path.name)
+        if not mime or not mime.startswith("image/"):
+            mime = "image/jpeg" if path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+
         with path.open("rb") as fh:
             res = self._request(
                 "sendPhoto",
                 data=data,
-                files={"photo": (path.name, fh, "image/png")},
+                files={"photo": (path.name, fh, mime)},
                 timeout=20.0,
             )
         if not res.get("ok") and res.get("error_code") == 400 and "parse_mode" in data:
@@ -204,7 +226,7 @@ class TelegramBotClient:
                 res = self._request(
                     "sendPhoto",
                     data=data,
-                    files={"photo": (path.name, fh, "image/png")},
+                    files={"photo": (path.name, fh, mime)},
                     timeout=20.0,
                 )
         return res

@@ -23,6 +23,7 @@ from app.services.whatsapp_service import (
     request_waha_pairing_code,
     send_ticket_user_pdf_whatsapp,
     send_whatsapp_dm,
+    send_whatsapp_file,
     send_wp_json_test,
     start_waha_session,
 )
@@ -155,9 +156,10 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
                 send_whatsapp_dm(chat_id, reply + f"\n(Gateway notice: {pdf_res.get('error') or pdf_res.get('reason')})", session=session)
             return reply
 
+    res: dict = {}
     try:
         from app.services.whatsapp_manager import handle_whatsapp_bot_message, reset_whatsapp_bot_session
-        if lower_text in ("/start", "restart", "new registration", "/register", "reset", "/menu"):
+        if lower_text in ("/start", "start", "restart", "new registration", "/register", "reset", "/menu"):
             res = reset_whatsapp_bot_session(chat_id)
         else:
             res = handle_whatsapp_bot_message(chat_id, raw_text)
@@ -191,9 +193,19 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
                 return reply
     except Exception as exc:
         print(f"[WhatsApp] Bot bridge error: {exc}")
-        reply = "Welcome to MediVERSE Hospital! Please share your full name or reply 'status <TOKEN>'."
+        reply = "Hello! Welcome to MediVERSE Hospital! Please share your full name or reply 'status <TOKEN>'."
 
-    result = send_whatsapp_dm(chat_id, reply, session=session)
+    result: dict = {}
+    if res.get("send_welcome_photo") and res.get("welcome_photo_path"):
+        result = send_whatsapp_file(
+            chat_id,
+            str(res["welcome_photo_path"]),
+            caption=reply,
+            filename="mediverse_ai.jpg",
+            session=session,
+        )
+    if not result.get("ok"):
+        result = send_whatsapp_dm(chat_id, reply, session=session)
     if not result.get("ok"):
         print(f"[WhatsApp] Reply to {chat_id} ({result.get('error') or result.get('reason')}): {reply}")
     return reply
@@ -380,7 +392,7 @@ def simulate_whatsapp_turn(req: SimulateWhatsAppMessageRequest):
 
     msg = (req.message or "").strip()
     lower = msg.lower()
-    if req.reset or lower in ("/start", "restart", "new registration", "/register", "reset", "/menu"):
+    if req.reset or lower in ("/start", "start", "restart", "new registration", "/register", "reset", "/menu"):
         res = reset_whatsapp_bot_session(req.phone_number)
     else:
         res = handle_whatsapp_bot_message(req.phone_number, msg, sender_name=req.sender_name)
@@ -396,6 +408,8 @@ def simulate_whatsapp_turn(req: SimulateWhatsAppMessageRequest):
         "quick_replies": res.get("quick_replies") or [],
         "action": res.get("action"),
         "action_data": res.get("action_data"),
+        "send_welcome_photo": bool(res.get("send_welcome_photo")),
+        "welcome_photo_path": res.get("welcome_photo_path"),
         "outbound_note": "dry-run (external WhatsApp gateway send skipped)",
     }
 

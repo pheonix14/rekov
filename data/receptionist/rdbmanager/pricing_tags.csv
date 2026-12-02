@@ -41,6 +41,14 @@ doc_39,DOCTOR_CONSULTATION,Dr. Marcus Vance,Emergency Triage,0.0,0 min wait,ACTI
 doc_40,DOCTOR_CONSULTATION,Dr. Elena Rostova,Emergency Triage,0.0,0 min wait,ACTIVE
 doc_41,DOCTOR_CONSULTATION,Dr. Sarah Jenkins,Emergency Triage,0.0,0 min wait,ACTIVE
 doc_42,DOCTOR_CONSULTATION,Dr. Kiran Mazumdar,General Medicine,35.0,5 min wait,ACTIVE
+doc_43,DOCTOR_CONSULTATION,Dr. Aditi Sengupta,General Medicine,35.0,7 min wait,ACTIVE
+doc_44,DOCTOR_CONSULTATION,Dr. Rohan Mehra,Cardiology,75.0,14 min wait,ACTIVE
+doc_45,DOCTOR_CONSULTATION,Dr. Archana Trivedi,Pediatrics,45.0,8 min wait,ACTIVE
+doc_46,DOCTOR_CONSULTATION,Dr. Siddharth Kaushik,Orthopedics,65.0,16 min wait,ACTIVE
+doc_47,DOCTOR_CONSULTATION,Dr. Niharika Bose,Neurology,75.0,18 min wait,ACTIVE
+doc_48,DOCTOR_CONSULTATION,Dr. Manish Tyagi,Gastroenterology,65.0,15 min wait,ACTIVE
+doc_49,DOCTOR_CONSULTATION,Dr. Sangeeta Ahuja,Pulmonology,60.0,10 min wait,ACTIVE
+doc_50,DOCTOR_CONSULTATION,Dr. Tapan Paul,Emergency Triage,0.0,0 min wait,ACTIVE
 cmb_1,SERVICE_PACKAGE,Basic Health Check,Wellness,25.0,Priority +0,ACTIVE
 cmb_2,SERVICE_PACKAGE,Cardiac Screening,Cardiology,60.0,Priority +1,ACTIVE
 cmb_3,SERVICE_PACKAGE,Fever Panel,Diagnostics,40.0,Priority +2,ACTIVE

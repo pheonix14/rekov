@@ -33,6 +33,7 @@ try:
 except Exception:
     pass
 
+AUDIT_CSV_FILE = os.path.join(LOGS_DIR, "audit_history.csv")
 AUDIT_JSONL_FILE = os.path.join(LOGS_DIR, "audit_history.jsonl")
 MENU_CONFIG_FILE = os.path.join(RECEPTIONIST_DIR, "menu_config.json")
 
@@ -64,38 +65,34 @@ def _log_receptionist_action(
     except Exception:
         pass
     try:
-        entry = {
-            "id": f"aud_{uuid.uuid4().hex[:8]}",
-            "timestamp": ts,
-            "actor": actor or "RECEPTIONIST",
-            "action": action,
-            "entity": entity or "",
-            "before": before or "",
-            "after": after or "",
-            "details": details or "",
-        }
-        with open(AUDIT_JSONL_FILE, "a", encoding="utf-8") as jf:
-            jf.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        file_exists = os.path.isfile(AUDIT_CSV_FILE)
+        with open(AUDIT_CSV_FILE, "a", encoding="utf-8", newline="") as cf:
+            writer = csv.DictWriter(
+                cf,
+                fieldnames=["id", "timestamp", "actor", "action", "entity", "before", "after", "details"],
+            )
+            if not file_exists:
+                writer.writeheader()
+            writer.writerow({
+                "id": f"aud_{uuid.uuid4().hex[:8]}",
+                "timestamp": ts,
+                "actor": actor or "RECEPTIONIST",
+                "action": action,
+                "entity": entity or "",
+                "before": before or "",
+                "after": after or "",
+                "details": details or "",
+            })
     except Exception:
         pass
 
+
 def _archive_ticket_to_receptionist(ticket_data: dict):
     try:
-        t_id = ticket_data.get("ticket_id")
-        if t_id:
-            fp = os.path.join(TICKETS_DIR, f"{t_id}.json")
-            existing: dict = {}
-            if os.path.isfile(fp):
-                try:
-                    with open(fp, "r", encoding="utf-8") as rf:
-                        loaded = json.load(rf)
-                        if isinstance(loaded, dict):
-                            existing = loaded
-                except Exception:
-                    existing = {}
-            merged = {**existing, **ticket_data}
-            with open(fp, "w", encoding="utf-8") as f:
-                json.dump(merged, f, indent=2)
+        from app.services.csv_backup_service import upsert_ticket_archive_row
+
+        if isinstance(ticket_data, dict) and ticket_data.get("ticket_id"):
+            upsert_ticket_archive_row(ticket_data)
     except Exception:
         pass
 
@@ -259,9 +256,11 @@ def get_live_tickets():
         db.close()
 
 def _load_all_tickets_resilient() -> tuple[List[dict], str]:
-    """Collect tickets from SQLite first, then fallback across offline JSON & receipts.csv."""
+    """Collect tickets from primary CSV store, consolidated CSV archives/backups, and receipts.csv."""
+    from app.services.csv_backup_service import get_backup_dir, get_tickets_archive_csv, read_csv_rows
+
     by_key: Dict[str, dict] = {}
-    source_used = "sqlite"
+    source_used = "csv"
 
     db = SessionLocal()
     try:
@@ -273,36 +272,25 @@ def _load_all_tickets_resilient() -> tuple[List[dict], str]:
             if key:
                 by_key[key] = item
     except Exception:
-        source_used = "json_archive_fallback"
+        source_used = "csv_archive_fallback"
     finally:
         try:
             db.close()
         except Exception:
             pass
 
-    backup_offline_dir = os.path.join(ROOT_DIR, "data", "backup_offline")
-    for folder, tag in ((TICKETS_DIR, "receptionist_json"), (backup_offline_dir, "offline_backup_json")):
-        if not os.path.isdir(folder):
-            continue
-        for fname in os.listdir(folder):
-            if not fname.endswith(".json"):
-                continue
-            fp = os.path.join(folder, fname)
-            try:
-                data = json.loads(open(fp, encoding="utf-8").read())
-                if isinstance(data, dict) and (data.get("ticket_id") or data.get("token_number")):
-                    key = data.get("ticket_id") or data.get("token_number")
-                    if key not in by_key:
-                        by_key[key] = data
-                        if source_used == "sqlite" and not by_key:
-                            source_used = tag
-                elif isinstance(data, list):
-                    for row in data:
-                        if isinstance(row, dict) and (row.get("ticket_id") or row.get("token_number")):
-                            key = row.get("ticket_id") or row.get("token_number")
-                            by_key.setdefault(key, row)
-            except Exception:
-                continue
+    for csv_fp, tag in (
+        (str(get_tickets_archive_csv()), "tickets_archive_csv"),
+        (str(get_backup_dir() / "tickets_backup.csv"), "tickets_backup_csv"),
+    ):
+        if os.path.isfile(csv_fp):
+            _, csv_rows = read_csv_rows(csv_fp)
+            for row in csv_rows:
+                key = row.get("ticket_id") or row.get("token_number")
+                if key and key not in by_key:
+                    by_key[key] = dict(row)
+                    if source_used != "csv":
+                        source_used = tag
 
     receipts_csv = os.path.join(DATA_DIR, "receipts.csv")
     if os.path.isfile(receipts_csv):
@@ -322,9 +310,9 @@ def _load_all_tickets_resilient() -> tuple[List[dict], str]:
                             "status": row.get("status", "ARCHIVED"),
                             "total_fee": float(row.get("total_fee", 0) or 0),
                             "created_at": row.get("created_at", ""),
-                            "synced": str(row.get("synced", "")).lower() == "true",
+                            "synced": str(row.get("synced", "")).lower() in ("1", "true", "yes"),
                         }
-            if source_used != "sqlite" and not by_key:
+            if source_used != "csv" and not by_key:
                 source_used = "receipts_csv_fallback"
         except Exception:
             pass
@@ -336,7 +324,7 @@ def _load_all_tickets_resilient() -> tuple[List[dict], str]:
 
 @router.get("/tickets/all")
 def get_all_tickets_resilient():
-    """Return merged tickets across SQLite and offline JSON/CSV fallback stores."""
+    """Return merged tickets across Pure-CSV stores and CSV backup/archive files."""
     tickets, source = _load_all_tickets_resilient()
     return {"source": source, "count": len(tickets), "tickets": tickets}
 
@@ -645,7 +633,15 @@ def get_receptionist_audit_logs(
 ):
     """Return chronological structured audit log records (newest first)."""
     entries: List[dict] = []
-    if os.path.isfile(AUDIT_JSONL_FILE):
+    if os.path.isfile(AUDIT_CSV_FILE):
+        try:
+            with open(AUDIT_CSV_FILE, "r", encoding="utf-8", errors="replace", newline="") as f:
+                for row in csv.DictReader(f):
+                    entries.append(dict(row))
+        except Exception:
+            pass
+
+    if not entries and os.path.isfile(AUDIT_JSONL_FILE):
         try:
             with open(AUDIT_JSONL_FILE, "r", encoding="utf-8", errors="replace") as f:
                 for line in f:
@@ -812,43 +808,14 @@ def export_shift_report():
                     t.priority_level, t.triage_score, t.total_fee, t.created_at
                 ])
 
-        # Also save JSON summary
-        json_filename = f"receptionist_shift_report_{now_str}.json"
-        json_path = os.path.join(REPORTS_DIR, json_filename)
-        summary_data = {
-            "report_generated_at": date_readable,
-            "generated_by": "Head Receptionist",
-            "total_tickets": len(tickets),
-            "waiting_count": sum(1 for t in tickets if t.status == "WAITING"),
-            "completed_count": sum(1 for t in tickets if t.status in ("COMPLETED", "SUCCESS")),
-            "calling_count": sum(1 for t in tickets if t.status == "NOW_CALLING"),
-            "total_revenue": sum(float(t.total_fee or 0) for t in tickets),
-            "tickets": [
-                {
-                    "ticket_id": t.ticket_id,
-                    "token_number": t.token_number,
-                    "patient_name": t.patient_name,
-                    "phone": t.patient_phone,
-                    "department": t.department_name,
-                    "doctor": t.doctor_name,
-                    "status": t.status,
-                    "priority": t.priority_level,
-                    "fee": t.total_fee
-                } for t in tickets
-            ]
-        }
-        with open(json_path, mode="w", encoding="utf-8") as f:
-            json.dump(summary_data, f, indent=2)
-
-        _log_receptionist_action("REPORT_EXPORTED", f"Generated shift reports {csv_filename} and {json_filename}")
+        _log_receptionist_action("REPORT_EXPORTED", f"Generated CSV shift report {csv_filename}")
 
         return {
             "status": "success",
-            "message": "Shift report generated and stored in data/receptionist/reports/",
+            "message": "Shift CSV report generated and stored in data/receptionist/reports/",
             "csv_file": f"reports/{csv_filename}",
-            "json_file": f"reports/{json_filename}",
             "total_records": len(tickets),
-            "generated_at": date_readable
+            "generated_at": date_readable,
         }
     finally:
         db.close()

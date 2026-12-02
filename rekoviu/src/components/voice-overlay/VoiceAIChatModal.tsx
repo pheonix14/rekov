@@ -181,7 +181,6 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
     isMuted,
     isHearingUser,
     micLevel,
-    micMode,
     micError,
     activeModel,
     liveTranscript,
@@ -191,7 +190,6 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
     endCall,
     toggleCall,
     toggleMute,
-    switchMicMode,
     sendTextMessage,
     sendFileInChat,
     speechLang,
@@ -208,6 +206,15 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
     dismissPhraseGate,
     listen247,
     aiMode,
+    isRecordingNote,
+    isDecodingNote,
+    noteDurationSec,
+    noteError,
+    lastDecodedNote,
+    clearNoteFeedback,
+    startNoteRecording,
+    stopNoteRecording,
+    cancelNoteRecording,
   } = useVoiceCall();
 
   const [inputVal, setInputVal] = useState('');
@@ -217,6 +224,21 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
   const chatFileInputRef = useRef<HTMLInputElement>(null);
   const pendingUploadPurposeRef = useRef<string>('auto');
 
+  const formatNoteTimer = (secs: number) => {
+    const s = Math.max(0, Math.floor(secs));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${rem < 10 ? '0' : ''}${rem}`;
+  };
+
+  const handleStopNote = async (sendToChat: boolean) => {
+    const res = await stopNoteRecording({ sendToChat });
+    if (res && !sendToChat && res.text) {
+      setInputVal(prev => (prev.trim() ? `${prev.trim()} ${res.text}` : res.text));
+      setTimeout(() => inputRef.current?.focus(), 0);
+    }
+  };
+
   // Auto-scroll chat to bottom
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -224,12 +246,13 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
 
   const isSpeaking = isCallActive && callStatus === 'AI_SPEAKING';
   const isThinking = isCallActive && callStatus === 'AI_THINKING';
-  const isAiBusy = isSpeaking || isThinking;
+  const isAiBusy = isSpeaking || isThinking || isDecodingNote;
 
   const submitInputText = () => {
     if (isAiBusy || !inputVal.trim()) return;
     const txt = inputVal.trim();
     setInputVal('');
+    clearNoteFeedback();
     sendTextMessage(txt);
     inputRef.current?.focus();
   };
@@ -276,7 +299,17 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
   let modalBorder = 'rgba(255, 255, 255, 0.15)';
   let modalGlow = '0 20px 60px rgba(0, 0, 0, 0.9)';
 
-  if (isMuted) {
+  if (isDecodingNote) {
+    statusColor = '#38bdf8';
+    statusText = 'decoding voice note...';
+    modalBorder = 'rgba(56, 189, 248, 0.55)';
+    modalGlow = '0 20px 60px rgba(0, 0, 0, 0.9), 0 0 32px rgba(56, 189, 248, 0.32)';
+  } else if (isRecordingNote) {
+    statusColor = '#ff453a';
+    statusText = `recording note (${formatNoteTimer(noteDurationSec)}) · real-time paused`;
+    modalBorder = 'rgba(255, 69, 58, 0.6)';
+    modalGlow = '0 20px 60px rgba(0, 0, 0, 0.9), 0 0 34px rgba(255, 69, 58, 0.32)';
+  } else if (isMuted) {
     statusColor = '#ff3b30';
     statusText = 'mic muted';
     modalBorder = 'rgba(255, 59, 48, 0.4)';
@@ -309,26 +342,26 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
   }
 
   const actionCircleStyle = (accent: string, active: boolean, disabled = false): React.CSSProperties => ({
-    width: 48,
-    height: 48,
+    width: 72,
+    height: 72,
     borderRadius: '50%',
     background: active
       ? accent.startsWith('rgba')
         ? accent
         : `${accent}2b`
       : 'rgba(13, 14, 18, 0.88)',
-    border: `1.5px solid ${active ? accent : 'rgba(255, 255, 255, 0.22)'}`,
+    border: `2px solid ${active ? accent : 'rgba(255, 255, 255, 0.22)'}`,
     color: disabled ? 'rgba(255,255,255,0.3)' : active ? '#ffffff' : 'rgba(255,255,255,0.84)',
     boxShadow: active
-      ? `0 8px 22px rgba(0,0,0,0.65), 0 0 14px ${accent}55`
-      : '0 8px 20px rgba(0,0,0,0.65)',
+      ? `0 10px 26px rgba(0,0,0,0.65), 0 0 18px ${accent}55`
+      : '0 10px 24px rgba(0,0,0,0.65)',
     backdropFilter: 'blur(14px)',
     WebkitBackdropFilter: 'blur(14px)',
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 2,
+    gap: 4,
     cursor: disabled ? 'not-allowed' : 'pointer',
     transition: 'transform 0.15s ease, background 0.2s ease, border-color 0.2s ease',
     opacity: disabled ? 0.52 : 1,
@@ -344,17 +377,17 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         overflow: 'visible',
       }}
     >
-      {/* ── Big Circular Action Dock bordering the Left Outer Edge ── */}
+      {/* ── Big Circular Action Dock bordering the Left Outer Edge (50% larger; Qwen & Mic removed) ── */}
       <div
         aria-label="Voice assistant quick controls"
         style={{
           position: 'absolute',
-          right: 'calc(100% + 10px)',
-          bottom: 6,
+          right: 'calc(100% + 14px)',
+          bottom: 8,
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          gap: 9,
+          gap: 13,
           zIndex: 5,
         }}
       >
@@ -367,16 +400,16 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           style={actionCircleStyle(isCallActive ? '#ff3b30' : '#30d158', true)}
         >
           {isCallActive ? (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ff6b6b" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ff6b6b" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
           ) : (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#30d158" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#30d158" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
               <polygon points="5 3 19 12 5 21 5 3" />
             </svg>
           )}
-          <span style={{ fontSize: 8.5, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", color: isCallActive ? '#ff8a80' : '#63e6be', lineHeight: 1 }}>
+          <span style={{ fontSize: 13, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", color: isCallActive ? '#ff8a80' : '#63e6be', lineHeight: 1.05 }}>
             {isCallActive ? 'End' : 'Start'}
           </span>
         </button>
@@ -390,45 +423,19 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           style={actionCircleStyle('#ff3b30', isMuted)}
         >
           {isMuted ? (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ff6b6b" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ff6b6b" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
               <line x1="1" y1="1" x2="23" y2="23" />
               <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6" />
               <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
             </svg>
           ) : (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
               <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
             </svg>
           )}
-          <span style={{ fontSize: 8.5, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", lineHeight: 1 }}>
+          <span style={{ fontSize: 13, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", lineHeight: 1.05 }}>
             {isMuted ? 'Muted' : 'Mute'}
-          </span>
-        </button>
-
-        {/* Ask to Qwen */}
-        <button
-          type="button"
-          disabled={isAiBusy}
-          onClick={() => {
-            if (isAiBusy) return;
-            const typed = inputVal.trim();
-            if (typed) setInputVal('');
-            sendTextMessage(
-              typed
-                ? `Ask to Qwen: ${typed}`
-                : 'Ask to Qwen using the hospital database to help me understand available doctors and precautions'
-            );
-          }}
-          title="Ask to Qwen (Hospital DB Clinical Help)"
-          aria-label="Ask to Qwen"
-          style={actionCircleStyle('#64d2ff', true, isAiBusy)}
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 3l2.2 4.8L19 10l-4.8 2.2L12 17l-2.2-4.8L5 10l4.8-2.2z" />
-          </svg>
-          <span style={{ fontSize: 8.5, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", color: '#7dd3fc', lineHeight: 1 }}>
-            Qwen
           </span>
         </button>
 
@@ -443,7 +450,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           aria-label="Toggle floating keyboard"
           style={actionCircleStyle('#30d158', showFloatingBoard)}
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={showFloatingBoard ? '#30d158' : 'currentColor'} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={showFloatingBoard ? '#30d158' : 'currentColor'} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
             <rect x="2" y="6" width="20" height="12" rx="2" />
             <line x1="6" y1="10" x2="6" y2="10" />
             <line x1="10" y1="10" x2="10" y2="10" />
@@ -451,26 +458,8 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             <line x1="18" y1="10" x2="18" y2="10" />
             <line x1="7" y1="14" x2="17" y2="14" />
           </svg>
-          <span style={{ fontSize: 8.5, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", color: showFloatingBoard ? '#30d158' : undefined, lineHeight: 1 }}>
+          <span style={{ fontSize: 13, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", color: showFloatingBoard ? '#30d158' : undefined, lineHeight: 1.05 }}>
             KB
-          </span>
-        </button>
-
-        {/* Switch Mic Mode (Browser / Host) */}
-        <button
-          type="button"
-          onClick={switchMicMode}
-          title="Switch between Browser Microphone and Host Kiosk Microphone"
-          aria-label="Switch Microphone Source"
-          style={actionCircleStyle('#64d2ff', micMode === 'host_mic_ws')}
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={micMode === 'host_mic_ws' ? '#64d2ff' : 'currentColor'} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="4" y="4" width="16" height="12" rx="2" />
-            <line x1="8" y1="20" x2="16" y2="20" />
-            <line x1="12" y1="16" x2="12" y2="20" />
-          </svg>
-          <span style={{ fontSize: 8.5, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", color: micMode === 'host_mic_ws' ? '#64d2ff' : undefined, lineHeight: 1 }}>
-            {micMode === 'host_mic_ws' ? 'Host' : 'Mic'}
           </span>
         </button>
 
@@ -482,27 +471,28 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           aria-label="Clear Chat"
           style={actionCircleStyle('#94a3b8', false)}
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
             <polyline points="3 6 5 6 21 6" />
             <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
             <path d="M10 11v6" />
             <path d="M14 11v6" />
           </svg>
-          <span style={{ fontSize: 8.5, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", lineHeight: 1 }}>
+          <span style={{ fontSize: 13, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", lineHeight: 1.05 }}>
             Clear
           </span>
         </button>
       </div>
 
-      {/* ── Main Glassmorphic Voice Modal Card ── */}
+      {/* ── Main Glassmorphic Voice Modal Card (+50% width/height/chat scale) ── */}
       <div
+        data-testid="voice-ai-chat-card"
         style={{
-          width: 'min(372px, calc(100vw - 84px))',
-          height: 524,
-          maxHeight: 'calc(100vh - 94px)',
-          background: 'rgba(13, 14, 18, 0.76)',
+          width: 'min(558px, calc(100vw - 114px))',
+          height: 'min(786px, calc(100vh - 114px))',
+          maxHeight: 'calc(100vh - 114px)',
+          background: 'rgba(13, 14, 18, 0.78)',
           border: `1.5px solid ${modalBorder}`,
-          borderRadius: 24,
+          borderRadius: 28,
           boxShadow: modalGlow,
           backdropFilter: 'blur(24px)',
           WebkitBackdropFilter: 'blur(24px)',
@@ -517,7 +507,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
       {/* ── Header ── */}
       <div
         style={{
-          padding: '12px 16px',
+          padding: '16px 22px',
           borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
           display: 'flex',
           alignItems: 'center',
@@ -525,22 +515,35 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           background: 'rgba(20, 24, 28, 0.45)',
         }}
       >
-        {/* Subtle Status Indicator (no pill badge) */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }}>
+        {/* AI Identity & Status Indicator */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, overflow: 'hidden' }}>
+          <img
+            src="/ai-avatar.jpg"
+            alt="MediVERSE AI"
+            data-testid="voice-modal-ai-avatar"
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: '50%',
+              objectFit: 'cover',
+              border: `2px solid ${statusColor}`,
+              flexShrink: 0,
+            }}
+          />
           <div
             style={{
-              width: 7,
-              height: 7,
+              width: 10,
+              height: 10,
               borderRadius: '50%',
               background: statusColor,
-              boxShadow: isHearingUser ? `0 0 10px ${statusColor}` : 'none',
+              boxShadow: isHearingUser ? `0 0 12px ${statusColor}` : 'none',
               animation: isHearingUser ? 'pulse 0.9s infinite ease-in-out' : 'none',
               flexShrink: 0,
             }}
           />
           <span
             style={{
-              fontSize: 12,
+              fontSize: 16,
               fontFamily: "'Space Grotesk', sans-serif",
               color: statusColor,
               fontWeight: 600,
@@ -548,7 +551,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
-              maxWidth: 220,
+              maxWidth: 300,
             }}
           >
             {statusText}
@@ -556,7 +559,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         </div>
 
         {/* Header Action Icons */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           {/* Minimize Button */}
           <button
             type="button"
@@ -566,9 +569,9 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             }}
             title="Minimize to floating button (keeps call active)"
             style={{
-              width: 42,
-              height: 42,
-              borderRadius: 21,
+              width: 54,
+              height: 54,
+              borderRadius: '50%',
               background: 'rgba(255, 255, 255, 0.08)',
               border: '1px solid rgba(255, 255, 255, 0.16)',
               color: '#fff',
@@ -581,7 +584,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             onMouseEnter={e => (e.currentTarget.style.background = 'rgba(255, 255, 255, 0.2)')}
             onMouseLeave={e => (e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)')}
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
               <polyline points="18 15 12 9 6 15" />
             </svg>
           </button>
@@ -596,9 +599,9 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             }}
             title="End Call and Close"
             style={{
-              width: 42,
-              height: 42,
-              borderRadius: 21,
+              width: 54,
+              height: 54,
+              borderRadius: '50%',
               background: 'rgba(255, 59, 48, 0.15)',
               border: '1px solid rgba(255, 59, 48, 0.45)',
               color: '#ff3b30',
@@ -611,7 +614,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             onMouseEnter={e => (e.currentTarget.style.background = 'rgba(255, 59, 48, 0.32)')}
             onMouseLeave={e => (e.currentTarget.style.background = 'rgba(255, 59, 48, 0.15)')}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
@@ -619,84 +622,258 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         </div>
       </div>
 
-      {/* ── Compact Clickable Mic / Live Transcript Bar ── */}
+      {/* ── Compact Clickable Mic / Notes Recorder Bar ── */}
       <div
         style={{
-          padding: '10px 14px',
+          padding: '13px 18px',
           borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-          background: isHearingUser
+          background: isRecordingNote
+            ? 'linear-gradient(180deg, rgba(255, 69, 58, 0.1) 0%, transparent 100%)'
+            : isDecodingNote
+            ? 'linear-gradient(180deg, rgba(56, 189, 248, 0.1) 0%, transparent 100%)'
+            : isHearingUser
             ? 'linear-gradient(180deg, rgba(48, 209, 88, 0.08) 0%, transparent 100%)'
             : 'linear-gradient(180deg, rgba(255, 255, 255, 0.02) 0%, transparent 100%)',
           transition: 'background 0.3s ease',
         }}
       >
-        <style>{`@keyframes ritualSpin { to { transform: rotate(360deg); } } @keyframes ritualSweep { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }`}</style>
-        <button
-          type="button"
-          onClick={() => { if (!isAiBusy) toggleCall(); }}
-          disabled={isAiBusy}
-          title={isAiBusy ? 'Please wait until AI finishes' : isCallActive ? (isMuted ? 'Mic is muted' : 'Tap to mute or disconnect') : 'Tap to speak'}
-          style={{
-            background: isThinking
-              ? 'rgba(255, 159, 10, 0.14)'
-              : isSpeaking
-              ? 'rgba(191, 90, 242, 0.14)'
-              : isHearingUser
-              ? 'rgba(48, 209, 88, 0.12)'
-              : 'rgba(0, 0, 0, 0.45)',
-            border: `1px solid ${isThinking ? '#ff9f0a' : isSpeaking ? '#bf5af2' : isHearingUser ? '#30d158' : 'rgba(148, 163, 184, 0.3)'}`,
-            borderRadius: 12,
-            padding: '8px 14px',
-            width: '100%',
-            minHeight: 36,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 8,
-            color: statusColor,
-            fontFamily: "'Space Grotesk', sans-serif",
-            fontSize: 12,
-            fontWeight: isHearingUser || isAiBusy ? 700 : 500,
-            cursor: isAiBusy ? 'wait' : 'pointer',
-            transition: 'all 0.2s',
-          }}
-        >
-          {isThinking ? (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" style={{ animation: 'ritualSpin 0.9s linear infinite', flexShrink: 0 }}>
+        <style>{`@keyframes ritualSpin { to { transform: rotate(360deg); } } @keyframes ritualSweep { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } } @keyframes notePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }`}</style>
+        {isRecordingNote ? (
+          <div
+            data-testid="voice-notes-recorder-panel"
+            style={{
+              background: 'rgba(255, 69, 58, 0.12)',
+              border: '1px solid rgba(255, 69, 58, 0.6)',
+              borderRadius: 14,
+              padding: '10px 14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 9,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                <span
+                  style={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: '50%',
+                    background: '#ff453a',
+                    boxShadow: '0 0 10px #ff453a',
+                    animation: 'notePulse 1s infinite ease-in-out',
+                    flexShrink: 0,
+                  }}
+                />
+                <span
+                  style={{
+                    color: '#ffb4ae',
+                    fontFamily: "'Space Grotesk', sans-serif",
+                    fontSize: 15,
+                    fontWeight: 700,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  REC {formatNoteTimer(noteDurationSec)} · Real-time listening paused
+                </span>
+              </div>
+              <span style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.65)', flexShrink: 0 }}>
+                Speak clearly at your own pace
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                data-testid="voice-notes-decode-btn"
+                onClick={() => { void handleStopNote(false); }}
+                title="Stop recording and decode text into the input box so you can review or edit"
+                style={{
+                  flex: 1,
+                  minWidth: 130,
+                  padding: '8px 12px',
+                  borderRadius: 10,
+                  border: '1px solid rgba(56, 189, 248, 0.65)',
+                  background: 'rgba(56, 189, 248, 0.2)',
+                  color: '#bae6fd',
+                  fontSize: 13.5,
+                  fontWeight: 700,
+                  fontFamily: "'Space Grotesk', sans-serif",
+                  cursor: 'pointer',
+                }}
+              >
+                Stop &amp; Decode
+              </button>
+              <button
+                type="button"
+                data-testid="voice-notes-send-btn"
+                onClick={() => { void handleStopNote(true); }}
+                title="Stop recording, decode full audio, and send directly to MediVERSE AI"
+                style={{
+                  flex: 1,
+                  minWidth: 130,
+                  padding: '8px 12px',
+                  borderRadius: 10,
+                  border: 'none',
+                  background: '#30d158',
+                  color: '#031d0b',
+                  fontSize: 13.5,
+                  fontWeight: 800,
+                  fontFamily: "'Space Grotesk', sans-serif",
+                  cursor: 'pointer',
+                }}
+              >
+                Decode &amp; Send
+              </button>
+              <button
+                type="button"
+                data-testid="voice-notes-cancel-btn"
+                onClick={() => { void cancelNoteRecording(); }}
+                title="Discard recording"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 10,
+                  border: '1px solid rgba(255, 255, 255, 0.22)',
+                  background: 'rgba(255, 255, 255, 0.08)',
+                  color: '#f4f4f5',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  fontFamily: "'Space Grotesk', sans-serif",
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : isDecodingNote ? (
+          <div
+            data-testid="voice-notes-decoding-panel"
+            style={{
+              background: 'rgba(56, 189, 248, 0.14)',
+              border: '1px solid rgba(56, 189, 248, 0.55)',
+              borderRadius: 14,
+              padding: '12px 16px',
+              minHeight: 50,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 10,
+              color: '#7dd3fc',
+              fontFamily: "'Space Grotesk', sans-serif",
+              fontSize: 15.5,
+              fontWeight: 700,
+            }}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" style={{ animation: 'ritualSpin 0.9s linear infinite', flexShrink: 0 }}>
               <path d="M21 12a9 9 0 1 1-6.219-8.56" />
             </svg>
-          ) : isMuted ? (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="1" y1="1" x2="23" y2="23" />
-              <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6" />
-              <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
-              <line x1="12" y1="19" x2="12" y2="22" />
-            </svg>
-          ) : (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-              <line x1="12" y1="19" x2="12" y2="22" />
-            </svg>
-          )}
-          <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {phraseGatePending
-              ? `say "${confirmPhrase}" · or "stop stop stop"`
-              : isThinking
-              ? `Processing${processingText ? ` "${processingText}"` : ''}${processingElapsed > 0 ? ` (${processingElapsed}s)` : ''}...`
-              : isSpeaking
-              ? 'AI speaking — please wait to finish...'
-              : isHearingUser
-              ? liveTranscript
-                ? `"${liveTranscript}"`
-                : intakeStage === 'ASK_NAME'
-                ? 'listening patiently — speak slowly or spell (D A L...)'
-                : 'hearing you . (speak clearly)'
-              : statusText}
-          </span>
-        </button>
+            <span>Decoding recorded voice note...</span>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'stretch', gap: 10 }}>
+            <button
+              type="button"
+              onClick={() => { if (!isAiBusy) toggleCall(); }}
+              disabled={isAiBusy}
+              title={isAiBusy ? 'Please wait until AI finishes' : isCallActive ? (isMuted ? 'Mic is muted' : 'Tap to mute or disconnect') : 'Tap to speak in real time'}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                background: isThinking
+                  ? 'rgba(255, 159, 10, 0.14)'
+                  : isSpeaking
+                  ? 'rgba(191, 90, 242, 0.14)'
+                  : isHearingUser
+                  ? 'rgba(48, 209, 88, 0.12)'
+                  : 'rgba(0, 0, 0, 0.45)',
+                border: `1px solid ${isThinking ? '#ff9f0a' : isSpeaking ? '#bf5af2' : isHearingUser ? '#30d158' : 'rgba(148, 163, 184, 0.3)'}`,
+                borderRadius: 14,
+                padding: '11px 14px',
+                minHeight: 50,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 10,
+                color: statusColor,
+                fontFamily: "'Space Grotesk', sans-serif",
+                fontSize: 15.5,
+                fontWeight: isHearingUser || isAiBusy ? 700 : 500,
+                cursor: isAiBusy ? 'wait' : 'pointer',
+                transition: 'all 0.2s',
+              }}
+            >
+              {isThinking ? (
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" style={{ animation: 'ritualSpin 0.9s linear infinite', flexShrink: 0 }}>
+                  <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                </svg>
+              ) : isMuted ? (
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="1" y1="1" x2="23" y2="23" />
+                  <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6" />
+                  <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
+                  <line x1="12" y1="19" x2="12" y2="22" />
+                </svg>
+              ) : (
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" y1="19" x2="12" y2="22" />
+                </svg>
+              )}
+              <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {phraseGatePending
+                  ? `say "${confirmPhrase}" · or "stop stop stop"`
+                  : isThinking
+                  ? `Processing${processingText ? ` "${processingText}"` : ''}${processingElapsed > 0 ? ` (${processingElapsed}s)` : ''}...`
+                  : isSpeaking
+                  ? 'AI speaking — please wait to finish...'
+                  : isHearingUser
+                  ? liveTranscript
+                    ? `"${liveTranscript}"`
+                    : intakeStage === 'ASK_NAME'
+                    ? 'listening patiently — speak slowly or spell (D A L...)'
+                    : 'hearing you . (speak clearly)'
+                  : statusText}
+              </span>
+            </button>
 
-        {isHearingUser && ['ASK_NAME', 'ASK_PHONE', 'ASK_AGE'].includes(intakeStage) && (
+            <button
+              type="button"
+              data-testid="voice-notes-btn"
+              onClick={() => { void startNoteRecording(); }}
+              disabled={isDecodingNote || isThinking}
+              title="Notes: pause real-time listening, record your full voice note, then decode"
+              style={{
+                minHeight: 50,
+                padding: '0 15px',
+                borderRadius: 14,
+                background: 'rgba(56, 189, 248, 0.14)',
+                border: '1px solid rgba(56, 189, 248, 0.52)',
+                color: '#7dd3fc',
+                fontFamily: "'Space Grotesk', sans-serif",
+                fontSize: 15,
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 7,
+                cursor: isDecodingNote || isThinking ? 'wait' : 'pointer',
+                opacity: isDecodingNote || isThinking ? 0.5 : 1,
+                flexShrink: 0,
+                transition: 'all 0.2s',
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <circle cx="12" cy="12" r="3.5" fill="currentColor" />
+              </svg>
+              <span>Notes</span>
+            </button>
+          </div>
+        )}
+
+        {isHearingUser && !isRecordingNote && ['ASK_NAME', 'ASK_PHONE', 'ASK_AGE'].includes(intakeStage) && (
           <div style={{ marginTop: 6, display: 'flex', justifyContent: 'flex-end' }}>
             <button
               type="button"
@@ -718,54 +895,114 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         )}
 
         {/* Live RMS Audio Level Bar / Animated Processing Progress + Active Engine */}
-        <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <div style={{ flex: 1, height: 4, borderRadius: 99, background: 'rgba(255,255,255,0.08)', overflow: 'hidden', position: 'relative' }}>
-            {isThinking ? (
+        <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ flex: 1, height: 6, borderRadius: 99, background: 'rgba(255,255,255,0.08)', overflow: 'hidden', position: 'relative' }}>
+            {isThinking || isDecodingNote ? (
               <div
                 style={{
                   width: '35%',
                   height: '100%',
-                  background: 'linear-gradient(90deg, #ff9f0a, #ffd60a)',
+                  background: isDecodingNote
+                    ? 'linear-gradient(90deg, #38bdf8, #63e6be)'
+                    : 'linear-gradient(90deg, #ff9f0a, #ffd60a)',
                   animation: 'ritualSweep 1.1s ease-in-out infinite',
                 }}
               />
             ) : (
               <div
                 style={{
-                  width: `${isMuted ? 0 : Math.min(100, micLevel)}%`,
+                  width: `${isMuted && !isRecordingNote ? 0 : Math.min(100, micLevel)}%`,
                   height: '100%',
-                  background: isSpeaking ? '#bf5af2' : isHearingUser ? '#30d158' : '#64d2ff',
+                  background: isRecordingNote ? '#ff453a' : isSpeaking ? '#bf5af2' : isHearingUser ? '#30d158' : '#64d2ff',
                   transition: 'width 0.1s linear',
                 }}
               />
             )}
           </div>
-          <span style={{ fontSize: 10, color: 'rgba(255,255,255,0.45)', minWidth: 32, textAlign: 'right' }}>
-            {isMuted ? '0%' : `${Math.round(micLevel)}%`}
+          <span style={{ fontSize: 13, color: 'rgba(255,255,255,0.5)', minWidth: 38, textAlign: 'right' }}>
+            {isMuted && !isRecordingNote ? '0%' : `${Math.round(micLevel)}%`}
           </span>
           <span
             title="Active Qwen AI Runtime (best available online or offline)"
             style={{
-              fontSize: 9,
+              fontSize: 12,
               color: '#64d2ff',
               background: 'rgba(100,210,255,0.1)',
               border: '1px solid rgba(100,210,255,0.28)',
-              borderRadius: 6,
-              padding: '1px 6px',
-              maxWidth: 130,
+              borderRadius: 8,
+              padding: '2px 8px',
+              maxWidth: 180,
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
             }}
           >
-            {aiMode === 'simple' && (activeModel.includes('standby') || activeModel.includes('scripted'))
+            {isRecordingNote
+              ? 'notes · recording'
+              : isDecodingNote
+              ? 'notes · decoding'
+              : aiMode === 'simple' && (activeModel.includes('standby') || activeModel.includes('scripted'))
               ? 'simple · ask qwen'
               : activeModel.replace('offline:', '').replace('online:', '')}
           </span>
         </div>
-        {micError && (
-          <div style={{ marginTop: 6, fontSize: 11, color: '#ff9f0a', textAlign: 'center' }}>
-            {micError}
+        {(noteError || micError) && (
+          <div style={{ marginTop: 8, fontSize: 13.5, color: '#ff9f0a', textAlign: 'center', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+            <span>{noteError || micError}</span>
+            {noteError && (
+              <button
+                type="button"
+                onClick={clearNoteFeedback}
+                style={{
+                  background: 'rgba(255, 159, 10, 0.16)',
+                  border: '1px solid rgba(255, 159, 10, 0.4)',
+                  color: '#ffd166',
+                  borderRadius: 6,
+                  padding: '1px 7px',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        )}
+        {!noteError && lastDecodedNote && !lastDecodedNote.sent && !isRecordingNote && !isDecodingNote && (
+          <div
+            data-testid="voice-notes-decoded-banner"
+            style={{
+              marginTop: 8,
+              padding: '6px 10px',
+              borderRadius: 9,
+              background: 'rgba(48, 209, 88, 0.12)',
+              border: '1px solid rgba(48, 209, 88, 0.42)',
+              fontSize: 12,
+              color: '#a3f7bf',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <span>
+              Decoded ({lastDecodedNote.durationSec}s · {lastDecodedNote.engine}) into input box — edit or tap Send
+            </span>
+            <button
+              type="button"
+              onClick={clearNoteFeedback}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#86efac',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              OK
+            </button>
           </div>
         )}
       </div>
@@ -837,10 +1074,10 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         style={{
           flex: 1,
           overflowY: 'auto',
-          padding: '14px 16px',
+          padding: '18px 22px',
           display: 'flex',
           flexDirection: 'column',
-          gap: 10,
+          gap: 14,
         }}
       >
         {messages.length === 0 ? (
@@ -849,13 +1086,34 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
               margin: 'auto',
               textAlign: 'center',
               color: 'var(--text-muted)',
-              fontSize: 12,
+              fontSize: 16.5,
               fontFamily: "'Space Grotesk', sans-serif",
-              maxWidth: 250,
+              maxWidth: 360,
               lineHeight: 1.5,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 14,
             }}
           >
-            Ask about symptoms, doctors, fees, or simply say <span style={{ color: '#30d158' }}>&quot;Hello&quot;</span>.
+            <img
+              src="/ai-avatar.jpg"
+              alt="MediVERSE AI"
+              style={{
+                width: 92,
+                height: 92,
+                borderRadius: '50%',
+                objectFit: 'cover',
+                border: '2.5px solid rgba(100, 210, 255, 0.55)',
+                boxShadow: '0 8px 28px rgba(0, 0, 0, 0.48)',
+              }}
+            />
+            <div style={{ color: '#e2e8f0', fontWeight: 700, fontSize: 20 }}>
+              Hello! Welcome to MediVERSE Hospital.
+            </div>
+            <div>
+              Ask about symptoms, doctors, fees, or simply say <span style={{ color: '#30d158' }}>&quot;Hello&quot;</span>.
+            </div>
           </div>
         ) : (
           messages.map((m, idx) => (
@@ -863,23 +1121,40 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
               key={idx}
               style={{
                 alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
-                maxWidth: '85%',
+                maxWidth: m.role === 'user' ? '85%' : '92%',
                 display: 'flex',
-                flexDirection: 'column',
-                gap: 2,
+                flexDirection: m.role === 'assistant' ? 'row' : 'column',
+                alignItems: m.role === 'assistant' ? 'flex-start' : 'stretch',
+                gap: m.role === 'assistant' ? 11 : 4,
               }}
             >
+              {m.role === 'assistant' && (
+                <img
+                  src="/ai-avatar.jpg"
+                  alt="AI"
+                  style={{
+                    width: 39,
+                    height: 39,
+                    borderRadius: '50%',
+                    objectFit: 'cover',
+                    border: '1.5px solid rgba(100, 210, 255, 0.45)',
+                    marginTop: 4,
+                    flexShrink: 0,
+                  }}
+                />
+              )}
               <div
                 style={{
                   background: m.role === 'user' ? 'rgba(48, 209, 88, 0.2)' : 'rgba(255, 255, 255, 0.06)',
                   border: `1px solid ${m.role === 'user' ? 'rgba(48, 209, 88, 0.5)' : 'rgba(255, 255, 255, 0.12)'}`,
-                  borderRadius: 14,
-                  padding: '8px 12px',
+                  borderRadius: 18,
+                  padding: '12px 17px',
                   color: 'var(--text-primary)',
-                  fontSize: 13,
+                  fontSize: 18,
                   fontFamily: "'Space Grotesk', sans-serif",
-                  lineHeight: 1.4,
+                  lineHeight: 1.45,
                   wordBreak: 'break-word',
+                  flex: 1,
                 }}
               >
                 {m.content.split(/(\[.*?\]\(.*?\)|\*\*.*?\*\*)/g).map((part, pIdx) => {
@@ -1128,12 +1403,12 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                             sendTextMessage(qr.value);
                           }}
                           style={{
-                            padding: '6px 11px',
-                            borderRadius: 9,
+                            padding: '9px 16px',
+                            borderRadius: 12,
                             border: `1px solid ${palette.border}`,
                             background: palette.bg,
                             color: palette.color,
-                            fontSize: 11.5,
+                            fontSize: 16,
                             fontWeight: 700,
                             cursor: isAiBusy ? 'wait' : 'pointer',
                             opacity: isAiBusy ? 0.55 : 1,
@@ -1329,7 +1604,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             e.target.value = '';
           }}
         />
-        <form onSubmit={handleSendText} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <form onSubmit={handleSendText} style={{ display: 'flex', gap: 9, alignItems: 'center' }}>
           <button
             type="button"
             disabled={isAiBusy}
@@ -1342,11 +1617,11 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             style={{
               background: 'rgba(100, 210, 255, 0.14)',
               border: '1px solid rgba(100, 210, 255, 0.45)',
-              borderRadius: 12,
-              padding: '7px 9px',
+              borderRadius: 14,
+              padding: '11px 14px',
               color: '#7dd3fc',
               fontWeight: 700,
-              fontSize: 11,
+              fontSize: 15,
               cursor: isAiBusy ? 'not-allowed' : 'pointer',
               opacity: isAiBusy ? 0.5 : 1,
               fontFamily: "'Space Grotesk', sans-serif",
@@ -1369,16 +1644,16 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
               }
             }}
             onKeyUp={e => e.stopPropagation()}
-            placeholder={isThinking ? 'Processing — please wait...' : isSpeaking ? 'AI speaking — let AI finish...' : 'Type symptoms or question...'}
+            placeholder={isDecodingNote ? 'Decoding voice note — please wait...' : isThinking ? 'Processing — please wait...' : isSpeaking ? 'AI speaking — let AI finish...' : isRecordingNote ? 'Recording voice note (or type here)...' : 'Type symptoms or question...'}
             disabled={isAiBusy}
             style={{
               flex: 1,
               background: showFloatingBoard ? 'rgba(48, 209, 88, 0.08)' : 'rgba(255, 255, 255, 0.05)',
               border: `1px solid ${showFloatingBoard ? 'rgba(48, 209, 88, 0.6)' : 'rgba(255, 255, 255, 0.15)'}`,
-              borderRadius: 14,
-              padding: '8px 12px',
+              borderRadius: 16,
+              padding: '12px 16px',
               color: '#fff',
-              fontSize: 12,
+              fontSize: 16,
               fontFamily: "'Space Grotesk', sans-serif",
               outline: 'none',
               cursor: isAiBusy ? 'not-allowed' : 'text',
@@ -1401,11 +1676,11 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             style={{
               background: showFloatingBoard ? 'rgba(48, 209, 88, 0.2)' : 'rgba(255, 255, 255, 0.07)',
               border: `1px solid ${showFloatingBoard ? '#30d158' : 'rgba(255, 255, 255, 0.16)'}`,
-              borderRadius: 12,
-              padding: '7px 9px',
+              borderRadius: 14,
+              padding: '11px 14px',
               color: showFloatingBoard ? '#30d158' : 'rgba(255, 255, 255, 0.75)',
               fontWeight: 700,
-              fontSize: 11,
+              fontSize: 15,
               cursor: isAiBusy ? 'not-allowed' : 'pointer',
               opacity: isAiBusy ? 0.5 : 1,
               fontFamily: "'Space Grotesk', sans-serif",
@@ -1419,16 +1694,16 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             style={{
               background: isAiBusy ? 'rgba(255, 159, 10, 0.35)' : '#30d158',
               border: 'none',
-              borderRadius: 14,
-              padding: '8px 14px',
+              borderRadius: 16,
+              padding: '12px 20px',
               color: isAiBusy ? '#ffd166' : '#000',
               fontWeight: 700,
-              fontSize: 12,
+              fontSize: 16,
               cursor: isAiBusy ? 'wait' : 'pointer',
               fontFamily: "'Space Grotesk', sans-serif",
             }}
           >
-            {isThinking ? 'Wait...' : isSpeaking ? 'Speaking' : 'Send'}
+            {isDecodingNote ? 'Decoding...' : isThinking ? 'Wait...' : isSpeaking ? 'Speaking' : 'Send'}
           </button>
         </form>
       </div>
@@ -1443,18 +1718,62 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
       />
       </div>
 
-      {/* ── Big Circular Language Dock bordering the Bottom Outer Edge ── */}
+      {/* ── Corner Bot Profile Picture Circle (Intersection of Left & Bottom Docks) ── */}
+      <button
+        type="button"
+        data-testid="voice-modal-corner-avatar"
+        aria-label="MediVERSE AI Bot Profile"
+        title={isCallActive ? 'MediVERSE AI Assistant active' : 'Tap to start Voice AI Assistant'}
+        onClick={() => {
+          if (!isCallActive && !isMuted) startCall();
+          inputRef.current?.focus();
+        }}
+        style={{
+          position: 'absolute',
+          right: 'calc(100% + 14px)',
+          top: 'calc(100% + 14px)',
+          width: 72,
+          height: 72,
+          borderRadius: '50%',
+          padding: 0,
+          overflow: 'hidden',
+          border: `2.5px solid ${statusColor}`,
+          background: '#0d0e12',
+          boxShadow: `0 10px 26px rgba(0, 0, 0, 0.75), 0 0 18px ${statusColor}66`,
+          cursor: 'pointer',
+          zIndex: 6,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          transition: 'transform 0.15s ease, border-color 0.25s ease, box-shadow 0.25s ease',
+        }}
+        onMouseEnter={e => (e.currentTarget.style.transform = 'scale(1.05)')}
+        onMouseLeave={e => (e.currentTarget.style.transform = 'scale(1)')}
+      >
+        <img
+          src="/ai-avatar.jpg"
+          alt="MediVERSE AI Bot"
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            display: 'block',
+          }}
+        />
+      </button>
+
+      {/* ── Big Circular Language Dock bordering the Bottom Outer Edge (+50% larger) ── */}
       <div
         aria-label="Speech language circular controls"
         style={{
           position: 'absolute',
-          top: 'calc(100% + 10px)',
+          top: 'calc(100% + 14px)',
           left: 0,
           right: 0,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          gap: 12,
+          gap: 18,
           zIndex: 5,
         }}
       >
@@ -1472,18 +1791,18 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
               title={`Speech Language: ${opt.title}`}
               aria-label={`Speech Language: ${opt.label}`}
               style={{
-                width: 46,
-                height: 46,
+                width: 69,
+                height: 69,
                 borderRadius: '50%',
                 background: active ? 'rgba(48, 209, 88, 0.24)' : 'rgba(13, 14, 18, 0.88)',
-                border: `1.5px solid ${active ? '#30d158' : 'rgba(255, 255, 255, 0.22)'}`,
-                color: active ? '#63e6be' : 'rgba(255, 255, 255, 0.78)',
+                border: `2px solid ${active ? '#30d158' : 'rgba(255, 255, 255, 0.22)'}`,
+                color: active ? '#63e6be' : 'rgba(255, 255, 255, 0.82)',
                 boxShadow: active
-                  ? '0 8px 20px rgba(0,0,0,0.65), 0 0 14px rgba(48, 209, 88, 0.35)'
-                  : '0 8px 20px rgba(0,0,0,0.65)',
+                  ? '0 10px 26px rgba(0,0,0,0.65), 0 0 18px rgba(48, 209, 88, 0.35)'
+                  : '0 10px 24px rgba(0,0,0,0.65)',
                 backdropFilter: 'blur(14px)',
                 WebkitBackdropFilter: 'blur(14px)',
-                fontSize: 10.5,
+                fontSize: 16,
                 fontWeight: 800,
                 fontFamily: "'Space Grotesk', sans-serif",
                 cursor: 'pointer',
@@ -1501,16 +1820,16 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           <div
             title={`Active Language: ${speechLang}`}
             style={{
-              width: 46,
-              height: 46,
+              width: 69,
+              height: 69,
               borderRadius: '50%',
               background: 'rgba(48, 209, 88, 0.24)',
-              border: '1.5px solid #30d158',
+              border: '2px solid #30d158',
               color: '#63e6be',
-              boxShadow: '0 8px 20px rgba(0,0,0,0.65), 0 0 14px rgba(48, 209, 88, 0.35)',
+              boxShadow: '0 10px 26px rgba(0,0,0,0.65), 0 0 18px rgba(48, 209, 88, 0.35)',
               backdropFilter: 'blur(14px)',
               WebkitBackdropFilter: 'blur(14px)',
-              fontSize: 11,
+              fontSize: 16,
               fontWeight: 800,
               fontFamily: "'Space Grotesk', sans-serif",
               display: 'flex',

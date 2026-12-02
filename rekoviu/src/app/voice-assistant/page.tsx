@@ -148,14 +148,22 @@ function VoiceAssistantContent() {
             {messages.length === 0 && (
               <div style={{
                 textAlign: 'center', margin: 'auto 0', color: 'var(--text-secondary)',
-                fontFamily: "'Space Grotesk', sans-serif"
+                fontFamily: "'Space Grotesk', sans-serif", display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10
               }}>
-                <div style={{ fontSize: 44, marginBottom: 12 }}>Mic</div>
-                <h3 style={{ fontSize: 22, color: 'var(--text-primary)', marginBottom: 6 }}>
-                  RITMO
+                <img
+                  src="/ai-avatar.jpg"
+                  alt="MediVERSE AI"
+                  data-testid="voice-page-ai-avatar"
+                  style={{
+                    width: 78, height: 78, borderRadius: '50%', objectFit: 'cover',
+                    border: '2px solid rgba(100, 210, 255, 0.6)', boxShadow: '0 8px 28px rgba(0, 0, 0, 0.45)'
+                  }}
+                />
+                <h3 style={{ fontSize: 22, color: 'var(--text-primary)', margin: 0 }}>
+                  MediVERSE AI
                 </h3>
-                <p style={{ fontSize: 14 }}>
-                  Speak naturally into your microphone or type a message below.
+                <p style={{ fontSize: 14, margin: 0 }}>
+                  Hello! Welcome to MediVERSE Hospital. Speak naturally or type a message below.
                 </p>
               </div>
             )}
@@ -167,27 +175,44 @@ function VoiceAssistantContent() {
                 alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start'
               }}>
                 <div style={{
-                  maxWidth: '80%',
-                  padding: '12px 18px',
-                  borderRadius: msg.role === 'user' ? '18px 18px 4px 18px' : '18px 18px 18px 4px',
-                  background: msg.role === 'user' ? 'rgba(217, 22, 54, 0.2)' : 'var(--bg-card)',
-                  border: msg.role === 'user' ? '1px solid rgba(217, 22, 54, 0.5)' : '1px solid var(--border-color)',
-                  color: 'var(--text-primary)',
-                  fontFamily: "'Space Grotesk', sans-serif",
-                  fontSize: 15,
-                  lineHeight: 1.5,
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.3)'
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 10,
+                  maxWidth: '84%',
+                  flexDirection: msg.role === 'user' ? 'row-reverse' : 'row'
                 }}>
-                  {/* Basic markdown link parser for [text](url) */}
-                  {msg.content.split(/(\[.*?\]\(.*?\))/g).map((part, pIdx) => {
-                    const match = part.match(/\[(.*?)\]\((.*?)\)/);
-                    if (match) {
-                      return <a key={pIdx} href={match[2]} target="_blank" rel="noopener noreferrer" style={{ color: '#64d2ff', textDecoration: 'underline' }}>{match[1]}</a>;
-                    }
-                    return <span key={pIdx}>{part}</span>;
-                  })}
+                  {msg.role === 'assistant' && (
+                    <img
+                      src="/ai-avatar.jpg"
+                      alt="MediVERSE AI"
+                      style={{
+                        width: 30, height: 30, borderRadius: '50%', objectFit: 'cover',
+                        border: '1px solid rgba(100, 210, 255, 0.45)', flexShrink: 0, marginTop: 4
+                      }}
+                    />
+                  )}
+                  <div style={{
+                    padding: '12px 18px',
+                    borderRadius: msg.role === 'user' ? '18px 18px 4px 18px' : '18px 18px 18px 4px',
+                    background: msg.role === 'user' ? 'rgba(217, 22, 54, 0.2)' : 'var(--bg-card)',
+                    border: msg.role === 'user' ? '1px solid rgba(217, 22, 54, 0.5)' : '1px solid var(--border-color)',
+                    color: 'var(--text-primary)',
+                    fontFamily: "'Space Grotesk', sans-serif",
+                    fontSize: 15,
+                    lineHeight: 1.5,
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.3)'
+                  }}>
+                    {/* Basic markdown link parser for [text](url) */}
+                    {msg.content.split(/(\[.*?\]\(.*?\))/g).map((part, pIdx) => {
+                      const match = part.match(/\[(.*?)\]\((.*?)\)/);
+                      if (match) {
+                        return <a key={pIdx} href={match[2]} target="_blank" rel="noopener noreferrer" style={{ color: '#64d2ff', textDecoration: 'underline' }}>{match[1]}</a>;
+                      }
+                      return <span key={pIdx} style={{ whiteSpace: 'pre-wrap' }}>{part}</span>;
+                    })}
+                  </div>
                 </div>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', marginTop: 4, padding: '0 4px' }}>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', marginTop: 4, padding: '0 4px', marginLeft: msg.role === 'assistant' ? 40 : 0 }}>
                   {msg.timestamp}
                 </span>
               </div>
@@ -265,16 +290,25 @@ function VoiceAssistantContent() {
 
             {/* Inner Core Button */}
             <div style={{
-              position: 'relative', zIndex: 2, width: 140, height: 140, borderRadius: '50%',
+              position: 'relative', zIndex: 2, width: 148, height: 148, borderRadius: '50%',
+              overflow: 'hidden',
               background: isMuted ? '#ff3b30' : isAISpeaking ? (isIvrMode ? '#007aff' : '#bf5af2') : isUserSpeaking ? '#64d2ff' : isCallActive ? '#30d158' : '#D91636',
+              border: `3px solid ${isMuted ? '#ff3b30' : isAISpeaking ? '#bf5af2' : isUserSpeaking ? '#64d2ff' : isCallActive ? '#30d158' : '#D91636'}`,
               display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff',
-              boxShadow: '0 8px 32px rgba(0,0,0,0.5)', transition: 'all 0.3s ease'
+              boxShadow: '0 8px 32px rgba(0,0,0,0.55)', transition: 'all 0.3s ease'
             }}>
-              {isAISpeaking ? (
-                <SpeakerIcon size={56} />
-              ) : (
-                <MicIcon size={56} />
-              )}
+              <img
+                src="/ai-avatar.jpg"
+                alt="MediVERSE AI"
+                style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', opacity: isMuted ? 0.45 : 0.96 }}
+              />
+              <div style={{
+                position: 'absolute', bottom: 8, right: '50%', transform: 'translateX(50%)',
+                width: 34, height: 34, borderRadius: '50%', background: 'rgba(10, 12, 18, 0.78)',
+                border: '1px solid rgba(255,255,255,0.28)', display: 'flex', alignItems: 'center', justifyContent: 'center'
+              }}>
+                {isAISpeaking ? <SpeakerIcon size={18} /> : <MicIcon size={18} />}
+              </div>
             </div>
           </div>
 

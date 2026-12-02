@@ -176,14 +176,14 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
   };
 
   const keyBaseStyle: React.CSSProperties = {
-    borderRadius: 12,
+    borderRadius: 14,
     background: 'rgba(24, 27, 36, 0.96)',
     border: '1.5px solid rgba(255, 255, 255, 0.16)',
     boxShadow: '0 4px 0 rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
     color: '#ffffff',
     fontFamily: "'Space Grotesk', sans-serif",
     fontWeight: 700,
-    fontSize: 20,
+    fontSize: 24,
     cursor: 'pointer',
     display: 'flex',
     alignItems: 'center',
@@ -191,7 +191,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
     userSelect: 'none',
     WebkitUserSelect: 'none',
     touchAction: 'manipulation',
-    minHeight: 54,
+    minHeight: 65,
   };
 
   return createPortal(
@@ -204,20 +204,20 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
         position: 'fixed',
         left: 20,
         top: 14,
-        width: 'min(430px, calc(100vw - 475px))',
-        minWidth: 280,
+        width: 'min(516px, calc(100vw - 475px))',
+        minWidth: 336,
         maxHeight: 'calc(100vh - 28px)',
         zIndex: 99998,
         background: 'rgba(11, 13, 19, 0.94)',
         border: '1.5px solid rgba(48, 209, 88, 0.38)',
-        borderRadius: 24,
+        borderRadius: 29,
         boxShadow: '0 24px 64px rgba(0, 0, 0, 0.92), 0 0 32px rgba(48, 209, 88, 0.18)',
         backdropFilter: 'blur(24px)',
         WebkitBackdropFilter: 'blur(24px)',
-        padding: 16,
+        padding: 19,
         display: 'flex',
         flexDirection: 'column',
-        gap: 12,
+        gap: 14,
         overflowY: 'auto',
         animation: 'floatingBoardIn 0.22s cubic-bezier(0.16, 1, 0.3, 1)',
       }}
@@ -247,12 +247,12 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
       `}</style>
 
       {/* ── Top Calculator Bezel Header ── */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span
             style={{
-              width: 8,
-              height: 8,
+              width: 10,
+              height: 10,
               borderRadius: '50%',
               background: '#30d158',
               boxShadow: '0 0 8px #30d158',
@@ -262,7 +262,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
           <span
             style={{
               fontFamily: "'Space Grotesk', sans-serif",
-              fontSize: 11,
+              fontSize: 13,
               fontWeight: 700,
               letterSpacing: '0.12em',
               textTransform: 'uppercase',
@@ -273,7 +273,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
           {/* Mode Switch: ABC / 123 */}
           {(['ALPHA', 'NUM'] as BoardMode[]).map(m => {
             const active = mode === m;
@@ -283,13 +283,13 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
                 type="button"
                 onClick={() => setMode(m)}
                 style={{
-                  padding: '5px 12px',
-                  borderRadius: 10,
+                  padding: '6px 14px',
+                  borderRadius: 12,
                   background: active ? '#30d158' : 'rgba(255, 255, 255, 0.06)',
                   border: `1px solid ${active ? '#30d158' : 'rgba(255, 255, 255, 0.16)'}`,
                   color: active ? '#051b0c' : 'rgba(255, 255, 255, 0.75)',
                   fontFamily: "'Space Grotesk', sans-serif",
-                  fontSize: 11,
+                  fontSize: 13,
                   fontWeight: 800,
                   cursor: 'pointer',
                   letterSpacing: '0.06em',
@@ -305,13 +305,13 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
             onClick={onClose}
             title="Close Floating Board"
             style={{
-              width: 30,
-              height: 30,
-              borderRadius: 10,
+              width: 36,
+              height: 36,
+              borderRadius: 12,
               background: 'rgba(255, 59, 48, 0.15)',
               border: '1px solid rgba(255, 59, 48, 0.45)',
               color: '#ff3b30',
-              fontSize: 16,
+              fontSize: 19,
               fontWeight: 700,
               cursor: 'pointer',
               display: 'flex',
@@ -329,13 +329,13 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
         style={{
           background: 'linear-gradient(180deg, rgba(16, 26, 20, 0.95) 0%, rgba(10, 14, 16, 0.98) 100%)',
           border: '1.5px solid rgba(48, 209, 88, 0.35)',
-          borderRadius: 14,
-          padding: '12px 14px',
-          minHeight: 56,
+          borderRadius: 17,
+          padding: '14px 17px',
+          minHeight: 67,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 10,
+          gap: 12,
           boxShadow: 'inset 0 2px 10px rgba(0, 0, 0, 0.75)',
         }}
       >
@@ -343,7 +343,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
           style={{
             flex: 1,
             fontFamily: "'Space Grotesk', monospace",
-            fontSize: 18,
+            fontSize: 22,
             fontWeight: 700,
             color: value ? '#eafff0' : 'rgba(255, 255, 255, 0.32)',
             wordBreak: 'break-word',
@@ -355,7 +355,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
             style={{
               display: 'inline-block',
               width: 2,
-              height: 18,
+              height: 22,
               background: '#30d158',
               marginLeft: 4,
               verticalAlign: 'middle',
@@ -365,7 +365,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
         <span
           style={{
             fontFamily: "'Space Grotesk', monospace",
-            fontSize: 10,
+            fontSize: 12,
             color: 'rgba(48, 209, 88, 0.75)',
             letterSpacing: '0.08em',
             flexShrink: 0,
@@ -376,7 +376,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
       </div>
 
       {/* ── Quick Memory / Triage Chips (Calculator M-keys) ── */}
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
         {QUICK_CHIPS.map(chip => (
           <button
             key={chip}
@@ -385,13 +385,13 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
             onClick={() => handleChip(chip)}
             style={{
               flex: '1 1 auto',
-              padding: '7px 10px',
-              borderRadius: 10,
+              padding: '8px 12px',
+              borderRadius: 12,
               background: 'rgba(255, 255, 255, 0.06)',
               border: '1px solid rgba(255, 255, 255, 0.14)',
               color: '#a7f3d0',
               fontFamily: "'Space Grotesk', sans-serif",
-              fontSize: 12,
+              fontSize: 14,
               fontWeight: 700,
               cursor: 'pointer',
             }}
@@ -403,14 +403,14 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
 
       {/* ── Calculator-Shaped Key Matrix ── */}
       {mode === 'ALPHA' ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {ALPHA_ROWS.map((row, rIdx) => (
             <div
               key={rIdx}
               style={{
                 display: 'grid',
                 gridTemplateColumns: 'repeat(6, minmax(0, 1fr))',
-                gap: 8,
+                gap: 10,
               }}
             >
               {row.map(k => {
@@ -444,7 +444,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
             style={{
               display: 'grid',
               gridTemplateColumns: '1.1fr 2.2fr 1.2fr 1.2fr',
-              gap: 8,
+              gap: 10,
             }}
           >
             <button
@@ -453,7 +453,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
               onClick={() => setIsUpper(u => !u)}
               style={{
                 ...keyBaseStyle,
-                fontSize: 14,
+                fontSize: 17,
                 background: isUpper ? 'rgba(48, 209, 88, 0.22)' : 'rgba(255, 255, 255, 0.08)',
                 borderColor: isUpper ? '#30d158' : 'rgba(255, 255, 255, 0.18)',
                 color: isUpper ? '#30d158' : '#fff',
@@ -465,7 +465,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
               type="button"
               className="fb-calc-key"
               onClick={() => handleKey('SPACE')}
-              style={{ ...keyBaseStyle, fontSize: 14, letterSpacing: '0.12em' }}
+              style={{ ...keyBaseStyle, fontSize: 17, letterSpacing: '0.12em' }}
             >
               SPACE
             </button>
@@ -475,7 +475,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
               onClick={() => handleKey('BACKSPACE')}
               style={{
                 ...keyBaseStyle,
-                fontSize: 16,
+                fontSize: 19,
                 background: 'rgba(255, 80, 80, 0.14)',
                 borderColor: 'rgba(255, 80, 80, 0.42)',
                 color: '#ff7b7b',
@@ -489,7 +489,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
               onClick={() => handleKey('CLEAR')}
               style={{
                 ...keyBaseStyle,
-                fontSize: 14,
+                fontSize: 17,
                 background: 'rgba(217, 22, 54, 0.18)',
                 borderColor: 'rgba(217, 22, 54, 0.5)',
                 color: '#ff6b81',
@@ -500,14 +500,14 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
           </div>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {NUM_ROWS.map((row, rIdx) => (
             <div
               key={rIdx}
               style={{
                 display: 'grid',
                 gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-                gap: 8,
+                gap: 10,
               }}
             >
               {row.map(k => (
@@ -516,7 +516,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
                   type="button"
                   className="fb-calc-key"
                   onClick={() => handleKey(k)}
-                  style={{ ...keyBaseStyle, minHeight: 62, fontSize: 24 }}
+                  style={{ ...keyBaseStyle, minHeight: 74, fontSize: 29 }}
                 >
                   {k}
                 </button>
@@ -524,12 +524,12 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
             </div>
           ))}
 
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 10 }}>
             <button
               type="button"
               className="fb-calc-key"
               onClick={() => handleKey('SPACE')}
-              style={{ ...keyBaseStyle, fontSize: 14, letterSpacing: '0.12em' }}
+              style={{ ...keyBaseStyle, fontSize: 17, letterSpacing: '0.12em' }}
             >
               SPACE
             </button>
@@ -539,7 +539,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
               onClick={() => handleKey('BACKSPACE')}
               style={{
                 ...keyBaseStyle,
-                fontSize: 16,
+                fontSize: 19,
                 background: 'rgba(255, 80, 80, 0.14)',
                 borderColor: 'rgba(255, 80, 80, 0.42)',
                 color: '#ff7b7b',
@@ -553,7 +553,7 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
               onClick={() => handleKey('CLEAR')}
               style={{
                 ...keyBaseStyle,
-                fontSize: 14,
+                fontSize: 17,
                 background: 'rgba(217, 22, 54, 0.18)',
                 borderColor: 'rgba(217, 22, 54, 0.5)',
                 color: '#ff6b81',
@@ -574,13 +574,13 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
         disabled={!value.trim()}
         style={{
           width: '100%',
-          minHeight: 54,
-          borderRadius: 14,
+          minHeight: 65,
+          borderRadius: 17,
           border: 'none',
           background: value.trim() ? '#30d158' : 'rgba(48, 209, 88, 0.2)',
           color: value.trim() ? '#041b0b' : 'rgba(255, 255, 255, 0.35)',
           fontFamily: "'Space Grotesk', sans-serif",
-          fontSize: 16,
+          fontSize: 19,
           fontWeight: 800,
           letterSpacing: '0.12em',
           textTransform: 'uppercase',

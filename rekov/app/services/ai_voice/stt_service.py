@@ -717,6 +717,59 @@ def _score_name_stt_candidate(
     return score, display
 
 
+async def _run_cloud_asr_candidates(
+    pcm_bytes: bytes,
+    google_specs: List[Tuple[str, str]],
+    el_lang: str,
+    *,
+    el_timeout: float = 4.2,
+    google_timeout: float = 4.0,
+) -> List[Tuple[str, str]]:
+    """Run available cloud ASR backends in parallel for a single 16kHz mono PCM buffer."""
+    coros = []
+    eng_names: List[str] = []
+    if is_elevenlabs_stt_ready():
+        coros.append(asyncio.wait_for(asyncio.to_thread(_elevenlabs_scribe_sync, pcm_bytes, el_lang), timeout=el_timeout))
+        eng_names.append("elevenlabs-scribe-v2")
+    for g_eng, glang in google_specs:
+        coros.append(asyncio.wait_for(asyncio.to_thread(_google_recognize_sync, pcm_bytes, glang), timeout=google_timeout))
+        eng_names.append(g_eng)
+
+    out: List[Tuple[str, str]] = []
+    if coros:
+        try:
+            results = await asyncio.gather(*coros, return_exceptions=True)
+            for idx, eng_name in enumerate(eng_names):
+                res = results[idx]
+                if isinstance(res, str) and res.strip():
+                    out.append((eng_name, res.strip()))
+        except Exception:
+            pass
+    return out
+
+
+def _vosk_recognize_pcm_sync(pcm_bytes: bytes) -> str:
+    """Run offline Vosk recognition over a full 16kHz 16-bit mono PCM buffer."""
+    model = get_vosk_model()
+    if model is None or not pcm_bytes or _vosk_shutting_down or sys.is_finalizing():
+        return ""
+    try:
+        import vosk
+        _patch_vosk_destructors()
+        rec = None
+        with _vosk_call_lock:
+            if not _vosk_shutting_down and not sys.is_finalizing():
+                rec = vosk.KaldiRecognizer(model, 16000)
+                rec.AcceptWaveform(pcm_bytes)
+                txt = (json.loads(rec.FinalResult()).get("text") or "").strip()
+                if hasattr(rec, "close"):
+                    rec.close()
+                return txt
+    except Exception:
+        pass
+    return ""
+
+
 async def transcribe_pcm_hybrid(
     pcm_bytes: bytes,
     vosk_hint: str = "",
@@ -736,21 +789,7 @@ async def transcribe_pcm_hybrid(
 
     resolved_vosk = vosk_hint.strip()
     if not resolved_vosk:
-        model = get_vosk_model()
-        if model is not None:
-            try:
-                import vosk
-                _patch_vosk_destructors()
-                rec = None
-                with _vosk_call_lock:
-                    if not _vosk_shutting_down and not sys.is_finalizing():
-                        rec = vosk.KaldiRecognizer(model, 16000)
-                        rec.AcceptWaveform(pcm_bytes)
-                        resolved_vosk = (json.loads(rec.FinalResult()).get("text") or "").strip()
-                        if hasattr(rec, "close"):
-                            rec.close()
-            except Exception:
-                resolved_vosk = ""
+        resolved_vosk = _vosk_recognize_pcm_sync(pcm_bytes)
 
     req_lang = (lang or "en-IN").strip()
     if req_lang.lower() in ("en-us", "en", ""):
@@ -777,24 +816,9 @@ async def transcribe_pcm_hybrid(
             google_specs = [(f"google-{req_lang}", req_lang)]
             el_lang = req_lang
 
-        coros = []
-        eng_names: List[str] = []
-        if is_elevenlabs_stt_ready():
-            coros.append(asyncio.wait_for(asyncio.to_thread(_elevenlabs_scribe_sync, pcm_bytes, el_lang), timeout=4.2))
-            eng_names.append("elevenlabs-scribe-v2")
-        for g_eng, glang in google_specs:
-            coros.append(asyncio.wait_for(asyncio.to_thread(_google_recognize_sync, pcm_bytes, glang), timeout=4.0))
-            eng_names.append(g_eng)
-
-        if coros:
-            try:
-                results = await asyncio.gather(*coros, return_exceptions=True)
-                for idx, eng_name in enumerate(eng_names):
-                    res = results[idx]
-                    if isinstance(res, str) and res.strip():
-                        candidates.append((eng_name, res.strip()))
-            except Exception:
-                pass
+        candidates.extend(
+            await _run_cloud_asr_candidates(pcm_bytes, google_specs, el_lang, el_timeout=4.2, google_timeout=4.0)
+        )
 
     if resolved_vosk:
         candidates.append(("vosk", resolved_vosk))
@@ -829,6 +853,213 @@ async def transcribe_pcm_hybrid(
 
     first_eng, first_txt = candidates[0]
     return (first_txt, first_eng)
+
+
+def _prepare_note_pcm(pcm_bytes: bytes) -> Tuple[bytes, float, bool]:
+    """
+    Trim dead leading/trailing silence and gently normalize soft microphone gain
+    for higher accuracy batch decoding of recorded Voice Notes.
+    Returns `(prepared_pcm, duration_sec, has_audible_speech)`.
+    """
+    even_len = (len(pcm_bytes) // 2) * 2
+    if even_len < 1600:
+        return (b"", 0.0, False)
+
+    duration_sec = round(even_len / 32000.0, 1)
+    samples = np.frombuffer(pcm_bytes[:even_len], dtype=np.int16).astype(np.float32)
+    win = 800  # 50ms window at 16kHz
+    n_wins = max(1, len(samples) // win)
+    reshaped = samples[: n_wins * win].reshape(n_wins, win) if len(samples) >= win else samples.reshape(1, -1)
+    win_rms = np.sqrt(np.mean(reshaped ** 2, axis=1))
+    max_win_rms = float(win_rms.max()) if win_rms.size else 0.0
+    peak = float(np.max(np.abs(samples))) if samples.size else 0.0
+
+    if max_win_rms < 16.0 and peak < 160.0:
+        return (pcm_bytes[:even_len], duration_sec, False)
+
+    active_idx = np.where(win_rms >= 18.0)[0]
+    if active_idx.size > 0:
+        start_sample = max(0, int(active_idx[0]) * win - 4000)
+        end_sample = min(len(samples), (int(active_idx[-1]) + 1) * win + 4000)
+        trimmed = samples[start_sample:end_sample]
+    else:
+        trimmed = samples
+
+    if trimmed.size < 800:
+        trimmed = samples
+
+    trimmed_peak = float(np.max(np.abs(trimmed))) if trimmed.size else 0.0
+    if 120.0 <= trimmed_peak < 14000.0:
+        gain = min(8.0, 22000.0 / trimmed_peak)
+        trimmed = np.clip(trimmed * gain, -32767.0, 32767.0)
+
+    return (trimmed.astype(np.int16).tobytes(), duration_sec, True)
+
+
+def _split_pcm_for_google(pcm_bytes: bytes, max_chunk_sec: float = 18.0) -> List[bytes]:
+    """Split long recorded audio notes cleanly at quiet energy valleys so web STT never truncates."""
+    bytes_per_sec = 32000
+    max_bytes = int(max_chunk_sec * bytes_per_sec)
+    if len(pcm_bytes) <= max_bytes:
+        return [pcm_bytes]
+
+    chunks: List[bytes] = []
+    pos = 0
+    total = len(pcm_bytes)
+    step = 6400  # 200ms at 16kHz 16-bit mono
+    while pos < total:
+        if total - pos <= max_bytes:
+            chunks.append(pcm_bytes[pos:])
+            break
+        search_start = min(total, pos + 12 * bytes_per_sec)
+        search_end = min(total, pos + max_bytes)
+        best_split = search_end
+        best_rms = float("inf")
+        cursor = search_start
+        while cursor + step <= search_end:
+            seg = np.frombuffer(pcm_bytes[cursor : cursor + step], dtype=np.int16).astype(np.float32)
+            seg_rms = float(np.sqrt(np.mean(seg ** 2))) if seg.size else float("inf")
+            if seg_rms < best_rms:
+                best_rms = seg_rms
+                best_split = cursor + step // 2
+            cursor += step
+        best_split = max(pos + bytes_per_sec, (best_split // 2) * 2)
+        chunks.append(pcm_bytes[pos:best_split])
+        pos = best_split
+    return [c for c in chunks if len(c) >= 1600]
+
+
+def _score_note_candidate(
+    text: str,
+    engine: str,
+    *,
+    req_lang: str,
+    stage_up: str,
+) -> Tuple[float, str]:
+    """Score batch voice-note candidates across Indian English, Hindi, and Vosk."""
+    if stage_up in ("ASK_NAME", "CONFIRM_NAME"):
+        prefer_roman = not req_lang.lower().startswith("hi")
+        return _score_name_stt_candidate(text, engine, prefer_roman=prefer_roman)
+
+    clean = (text or "").strip()
+    if not clean:
+        return (-100.0, "")
+    if _is_noise_or_filler_phrase(clean):
+        return (-10.0, clean)
+
+    has_dev = any("\u0900" <= c <= "\u097F" for c in clean)
+    prefer_roman = req_lang.lower().startswith("en")
+    display = transliterate_devanagari_to_roman(clean) if (has_dev and prefer_roman) else clean
+
+    toks = [t for t in re.split(r"\s+", display) if t]
+    low_toks = {re.sub(r"[^a-z0-9\u0900-\u097f]", "", t.lower()) for t in toks}
+    clinical_hits = sum(1 for t in low_toks if t in _CLINICAL_OR_INTENT_HINTS)
+
+    score = 12.0 + min(22.0, len(toks) * 2.5) + min(4, clinical_hits) * 3.0
+    if engine.startswith("elevenlabs"):
+        score += 5.5
+    elif req_lang.lower().startswith("hi"):
+        score += 6.0 if "hi-IN" in engine else (2.0 if engine.startswith("google-") else 0.0)
+    elif req_lang.lower().startswith("en"):
+        if "en-IN" in engine:
+            score += 5.0
+        elif "hi-IN" in engine:
+            score += 1.0 if not has_dev else -1.5
+        elif engine.startswith("google-"):
+            score += 3.5
+    else:
+        score += 4.5 if engine.startswith("google-") else 0.0
+    return (score, display)
+
+
+async def transcribe_recorded_note(
+    pcm_bytes: bytes,
+    lang: str = "en-IN",
+    intake_stage: str = "START",
+) -> Tuple[str, str, float]:
+    """
+    High-accuracy batch decoder for recorded Voice Notes:
+    trims silence, boosts soft mic gain, splits >18s clips cleanly, queries en-IN & hi-IN
+    in parallel with extended timeouts, and picks the richest non-filler transcript.
+    """
+    prep_pcm, duration_sec, audible = _prepare_note_pcm(pcm_bytes)
+    if not prep_pcm:
+        return ("", "none", duration_sec)
+
+    req_lang = (lang or "en-IN").strip()
+    if req_lang.lower() in ("en-us", "en", ""):
+        req_lang = "en-IN"
+    stage_up = str(intake_stage or "START").upper()
+
+    if req_lang == "auto":
+        google_specs = [("google-en-IN", "en-IN"), ("google-hi-IN", "hi-IN")]
+        el_lang = "auto"
+    elif req_lang.startswith("hi"):
+        google_specs = [("google-hi-IN", "hi-IN"), ("google-en-IN", "en-IN")]
+        el_lang = "hi"
+    elif req_lang.startswith("en"):
+        google_specs = [("google-en-IN", "en-IN"), ("google-hi-IN", "hi-IN")]
+        el_lang = "en"
+    else:
+        google_specs = [(f"google-{req_lang}", req_lang), ("google-en-IN", "en-IN")]
+        el_lang = req_lang
+
+    chunks = _split_pcm_for_google(prep_pcm)
+    decoded_parts: List[str] = []
+    engines_used: List[str] = []
+
+    for chunk in chunks:
+        vosk_txt = await asyncio.to_thread(_vosk_recognize_pcm_sync, chunk)
+        cands: List[Tuple[str, str]] = []
+        if audible or len(vosk_txt) > 0:
+            cands.extend(
+                await _run_cloud_asr_candidates(
+                    chunk,
+                    google_specs,
+                    el_lang,
+                    el_timeout=16.0,
+                    google_timeout=14.0,
+                )
+            )
+        if vosk_txt:
+            cands.append(("vosk", vosk_txt))
+
+        if not cands:
+            continue
+
+        learned_hit: Optional[Tuple[str, str]] = None
+        for eng_name, raw_txt in cands:
+            corr, was_fixed = apply_learned_correction(raw_txt)
+            if was_fixed and corr:
+                learned_hit = (corr, f"learned+{eng_name}")
+                break
+        if learned_hit is not None:
+            decoded_parts.append(learned_hit[0])
+            engines_used.append(learned_hit[1])
+            continue
+
+        best_score = -999.0
+        best_val = ""
+        best_eng = "none"
+        for eng_name, raw_txt in cands:
+            sc, normalized = _score_note_candidate(
+                raw_txt, eng_name, req_lang=req_lang, stage_up=stage_up
+            )
+            if sc > best_score and normalized:
+                best_score = sc
+                best_val = normalized
+                best_eng = (
+                    f"{eng_name}+translit"
+                    if any("\u0900" <= c <= "\u097F" for c in raw_txt) and normalized != raw_txt
+                    else eng_name
+                )
+        if best_val:
+            decoded_parts.append(best_val)
+            engines_used.append(best_eng)
+
+    final_txt = " ".join(p.strip() for p in decoded_parts if p and p.strip()).strip()
+    final_eng = engines_used[0] if len(set(engines_used)) == 1 else ("+".join(dict.fromkeys(engines_used)) or "none")
+    return (final_txt, final_eng if final_txt else "none", duration_sec)
 
 
 def decode_audio_to_pcm16k(raw_bytes: bytes, filename: str = "audio.webm") -> bytes:

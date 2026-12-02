@@ -901,22 +901,115 @@ REVIEW_QUICK_REPLIES: List[dict] = [
 ]
 
 
+LANGUAGE_QUICK_REPLIES: List[dict] = [
+    {"label": "English", "value": "english", "variant": "primary"},
+    {"label": "हिंदी (Hindi)", "value": "hindi", "variant": "accent"},
+]
+
+
+def _is_hi(lang: Optional[str]) -> bool:
+    return str(lang or "").strip().lower().startswith("hi")
+
+
+def _language_prompt_text() -> str:
+    return (
+        "Welcome to **MediVERSE** — Developed by **pheonix14**\n\n"
+        "Please choose your language / कृपया अपनी भाषा चुनें:\n"
+        "1. **English**\n"
+        "2. **हिंदी (Hindi)**"
+    )
+
+
+def _extract_language_choice(text: str) -> Optional[str]:
+    raw = (text or "").strip()
+    low = raw.lower()
+    if low in ("1", "en", "eng", "english") or any(w in low for w in ("english", "अंग्रेजी", "इंग्लिश")):
+        return "en"
+    if low in ("2", "hi", "hin", "hindi", "hinglish") or any(w in low for w in ("hindi", "hinglish")) or any(
+        w in raw for w in ("हिंदी", "हिन्दी")
+    ):
+        return "hi"
+    return None
+
+
+def _menu_quick_replies(lang: str = "en") -> List[dict]:
+    if _is_hi(lang):
+        return [
+            {"label": "1. अपॉइंटमेंट बुक करें", "value": "1", "variant": "primary"},
+            {"label": "2. मौजूदा स्टेटस देखें", "value": "2", "variant": "accent"},
+            {"label": "3. डॉक्टर और फीस देखें", "value": "3", "variant": "secondary"},
+            {"label": "🌐 भाषा बदलें", "value": "language", "variant": "secondary"},
+        ]
+    return [
+        {"label": "1. Booking", "value": "1", "variant": "primary"},
+        {"label": "2. See Existing Status", "value": "2", "variant": "accent"},
+        {"label": "3. Check Doctors", "value": "3", "variant": "secondary"},
+        {"label": "🌐 Language", "value": "language", "variant": "secondary"},
+    ]
+
+
 def _nav_quick_replies(intake: Optional[dict] = None) -> List[dict]:
     """Return clickable navigation buttons appropriate for standard or edit mode."""
+    hi = _is_hi(intake.get("lang") if isinstance(intake, dict) else "en")
+    back_lbl = "सारांश पर वापस जाएं" if hi else "Back to Summary"
+    menu_lbl = "मुख्य मेनू" if hi else "Main Menu"
     if isinstance(intake, dict) and intake.get("editing_field"):
         return [
-            {"label": "Back to Summary", "value": "back", "variant": "accent"},
-            {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+            {"label": back_lbl, "value": "back", "variant": "accent"},
+            {"label": menu_lbl, "value": "main menu", "variant": "secondary"},
         ]
-    return [{"label": "Main Menu", "value": "main menu", "variant": "secondary"}]
+    return [{"label": menu_lbl, "value": "main menu", "variant": "secondary"}]
 
 
 def _gender_stage_quick_replies(intake: Optional[dict] = None) -> List[dict]:
-    return [*GENDER_QUICK_REPLIES, *_nav_quick_replies(intake)]
+    hi = _is_hi(intake.get("lang") if isinstance(intake, dict) else "en")
+    opts = (
+        [
+            {"label": "पुरुष (Male)", "value": "Male", "variant": "secondary"},
+            {"label": "महिला (Female)", "value": "Female", "variant": "secondary"},
+            {"label": "अन्य (Other)", "value": "Other", "variant": "secondary"},
+        ]
+        if hi
+        else GENDER_QUICK_REPLIES
+    )
+    return [*opts, *_nav_quick_replies(intake)]
 
 
 def _upload_ask_stage_quick_replies(intake: Optional[dict] = None) -> List[dict]:
-    return [*UPLOAD_ASK_QUICK_REPLIES, *_nav_quick_replies(intake)]
+    hi = _is_hi(intake.get("lang") if isinstance(intake, dict) else "en")
+    opts = (
+        [
+            {"label": "दस्तावेज़ जोड़ें (PDF / फ़ोटो)", "value": "Yes", "variant": "primary"},
+            {"label": "दस्तावेज़ छोड़ें (Skip)", "value": "No", "variant": "secondary"},
+        ]
+        if hi
+        else UPLOAD_ASK_QUICK_REPLIES
+    )
+    return [*opts, *_nav_quick_replies(intake)]
+
+
+def _review_quick_replies(lang: str = "en") -> List[dict]:
+    if _is_hi(lang):
+        return [
+            {"label": "रजिस्ट्रेशन कन्फर्म करें", "value": "Confirm", "variant": "primary"},
+            {"label": "विवरण बदलें (Edit)", "value": "Change", "variant": "danger"},
+        ]
+    return REVIEW_QUICK_REPLIES
+
+
+def _change_field_quick_replies(lang: str = "en") -> List[dict]:
+    if _is_hi(lang):
+        return [
+            {"label": "1. नाम", "value": "1", "variant": "secondary"},
+            {"label": "2. उम्र", "value": "2", "variant": "secondary"},
+            {"label": "3. फ़ोन", "value": "3", "variant": "secondary"},
+            {"label": "4. लिंग", "value": "4", "variant": "secondary"},
+            {"label": "5. डॉक्टर", "value": "5", "variant": "secondary"},
+            {"label": "6. दस्तावेज़", "value": "6", "variant": "secondary"},
+            {"label": "सारांश पर वापस जाएं", "value": "back", "variant": "accent"},
+        ]
+    return CHANGE_FIELD_QUICK_REPLIES
+
 
 CHANGE_FIELD_QUICK_REPLIES: List[dict] = [
     {"label": "1. Name", "value": "1", "variant": "secondary"},
@@ -930,15 +1023,15 @@ CHANGE_FIELD_QUICK_REPLIES: List[dict] = [
 
 
 def _menu_reply_text(lang: str = "en") -> str:
-    if lang in ("hi", "hinglish"):
+    if _is_hi(lang):
         return (
-            "Namaste! MediVERSE Hospital mein aapka swagat hai. Main aapki kya madad kar sakta hoon?\n\n"
-            "1. **Booking**\n"
-            "2. **See Existing Status** (Apna receipt ya token check karein)\n"
-            "3. **Check Doctors** (Doctors aur fees dekhein)"
+            "**MediVERSE** में आपका स्वागत है — **pheonix14** द्वारा विकसित\n\n"
+            "1. **अपॉइंटमेंट बुक करें (Booking)**\n"
+            "2. **मौजूदा स्टेटस देखें (Status)**\n"
+            "3. **डॉक्टर और फीस देखें (Doctors)**"
         )
     return (
-        "Hello! Welcome to MediVERSE Hospital. How can I assist you?\n\n"
+        "Welcome to **MediVERSE** — Developed by **pheonix14**\n\n"
         "1. **Booking**\n"
         "2. **See Existing Status**\n"
         "3. **Check Doctors**"
@@ -964,11 +1057,11 @@ def _extract_gender(text: str, *, allow_numeric: bool = True) -> Optional[str]:
     if not low:
         return None
     tokens = set(re.findall(r"[a-z\u0900-\u097F]+", low))
-    if low in ("1", "m") or tokens & {"male", "man", "boy", "gentleman", "purush", "ladka", "mard"}:
+    if low in ("1", "m") or tokens & {"male", "man", "boy", "gentleman", "purush", "ladka", "mard", "पुरुष", "लड़का", "मर्द"}:
         return "Male"
-    if low in ("2", "f") or tokens & {"female", "woman", "girl", "lady", "mahila", "aurat", "ladki", "stri"}:
+    if low in ("2", "f") or tokens & {"female", "woman", "girl", "lady", "mahila", "aurat", "ladki", "stri", "महिला", "औरत", "लड़की", "स्त्री"}:
         return "Female"
-    if low in ("3", "o") or tokens & {"other", "nonbinary", "prefer", "transgender"}:
+    if low in ("3", "o") or tokens & {"other", "nonbinary", "prefer", "transgender", "अन्य"}:
         return "Other"
     if allow_numeric and re.fullmatch(r"\s*1\s*", low):
         return "Male"
@@ -1000,34 +1093,44 @@ def _prompt_docs_upload(
         dept_id=intake.get("dept_id"),
     )
     existing_docs = get_session_uploaded_documents(sid)
+    hi = _is_hi(intake.get("lang"))
     if channel == "telegram":
         msg = (
-            "Please send your **PDF or photo** directly right here in Telegram (it will be saved securely on our server).\n"
+            "कृपया अपना **PDF या फ़ोटो** सीधे यहीं Telegram में भेजें (यह हमारे सर्वर पर सुरक्षित रूप से सेव हो जाएगा)।\n"
+            "अपलोड पूरा होने पर **हो गया (Done)** दबाएं, या आगे बढ़ने के लिए **छोड़ें (Skip)** दबाएं।"
+            if hi
+            else "Please send your **PDF or photo** directly right here in Telegram (it will be saved securely on our server).\n"
             "Tap **Done Uploading** once finished, or **Skip** to proceed."
         )
         qr = [
-            {"label": "Done Uploading", "value": "Done", "variant": "primary"},
-            {"label": "Skip", "value": "Skip", "variant": "secondary"},
+            {"label": "हो गया (Done)" if hi else "Done Uploading", "value": "Done", "variant": "primary"},
+            {"label": "छोड़ें (Skip)" if hi else "Skip", "value": "Skip", "variant": "secondary"},
             *_nav_quick_replies(intake),
         ]
     elif channel == "whatsapp":
         msg = (
-            "Please send your **PDF or photo** directly right here in WhatsApp (it will be stored safely on our server).\n"
+            "कृपया अपना **PDF या फ़ोटो** सीधे यहीं WhatsApp में भेजें।\n"
+            "पूरा होने पर **Done** (या **1**) लिखें, या छोड़ने के लिए **Skip** (**2**) लिखें।"
+            if hi
+            else "Please send your **PDF or photo** directly right here in WhatsApp (it will be stored safely on our server).\n"
             "When finished, reply **Done** (or **1**) to review your details, or **Skip** (**2**)."
         )
         qr = [
-            {"label": "Done Uploading", "value": "Done", "variant": "primary"},
-            {"label": "Skip", "value": "Skip", "variant": "secondary"},
+            {"label": "हो गया (Done)" if hi else "Done Uploading", "value": "Done", "variant": "primary"},
+            {"label": "छोड़ें (Skip)" if hi else "Skip", "value": "Skip", "variant": "secondary"},
         ]
     else:
         msg = (
-            "You can upload your **PDF or image** right here in chat using the attachment button below (or scan the upload QR).\n"
+            "आप नीचे दिए गए अटैचमेंट बटन से अपना **PDF या फ़ोटो** अपलोड कर सकते हैं।\n"
+            "पूरा होने पर **हो गया (Done)** दबाएं, या **छोड़ें (Skip)** चुनें।"
+            if hi
+            else "You can upload your **PDF or image** right here in chat using the attachment button below (or scan the upload QR).\n"
             "Tap **Done Uploading** when finished, or **Skip** to continue."
         )
         qr = [
-            {"label": "Upload PDF / Image", "value": "__UPLOAD_DOC__", "variant": "primary"},
-            {"label": "Done Uploading", "value": "Done", "variant": "accent"},
-            {"label": "Skip", "value": "Skip", "variant": "secondary"},
+            {"label": "PDF / फ़ोटो अपलोड करें" if hi else "Upload PDF / Image", "value": "__UPLOAD_DOC__", "variant": "primary"},
+            {"label": "हो गया (Done)" if hi else "Done Uploading", "value": "Done", "variant": "accent"},
+            {"label": "छोड़ें (Skip)" if hi else "Skip", "value": "Skip", "variant": "secondary"},
             *_nav_quick_replies(intake),
         ]
     return reply_and_save_cb(
@@ -1059,9 +1162,11 @@ def _render_review_response(
     intake["stage"] = "REVIEW_DETAILS"
     uploaded = get_session_uploaded_documents(sid)
     intake["uploaded_docs_count"] = len(uploaded)
-    doc_names = ", ".join(str(d.get("name", "Doc")) for d in uploaded[:4]) if uploaded else "None"
+    lang = str(intake.get("lang") or "en")
+    hi = _is_hi(lang)
+    doc_names = ", ".join(str(d.get("name", "Doc")) for d in uploaded[:4]) if uploaded else ("कोई नहीं" if hi else "None")
     if len(uploaded) > 4:
-        doc_names += f" (+{len(uploaded) - 4} more)"
+        doc_names += f" (+{len(uploaded) - 4} और)" if hi else f" (+{len(uploaded) - 4} more)"
 
     p_name = intake.get("patient_name") or "-"
     p_age = intake.get("patient_age") or "-"
@@ -1072,16 +1177,30 @@ def _render_review_response(
     room_lbl = clean_room_label(picked.get("room_number") or "Room 101")
     fee_disp = picked.get("fee_display") or _format_fee(picked.get("fee") or 35.0)
 
-    summary = (
-        f"We are almost done! Please confirm your details once:\n\n"
-        f"1. **Name**: {p_name}\n"
-        f"2. **Age**: {p_age} yrs\n"
-        f"3. **Phone**: {p_phone}\n"
-        f"4. **Gender**: {p_gender}\n"
-        f"5. **Doctor**: {doc_name} ({dept_name}, {room_lbl} — Rs. {fee_disp})\n"
-        f"6. **Documents**: {len(uploaded)} attached ({doc_names})\n\n"
-        f"Tap **Confirm & Register** to generate your receipt, or **Edit Details** if you want to change anything."
-    )
+    if hi:
+        g_map = {"Male": "पुरुष (Male)", "Female": "महिला (Female)", "Other": "अन्य (Other)"}
+        p_gender_disp = g_map.get(str(p_gender), str(p_gender))
+        summary = (
+            f"लगभग हो गया! कृपया एक बार अपने विवरण की पुष्टि करें:\n\n"
+            f"1. **नाम**: {p_name}\n"
+            f"2. **उम्र**: {p_age} वर्ष\n"
+            f"3. **फ़ोन**: {p_phone}\n"
+            f"4. **लिंग**: {p_gender_disp}\n"
+            f"5. **डॉक्टर**: {doc_name} ({dept_name}, {room_lbl} — Rs. {fee_disp})\n"
+            f"6. **दस्तावेज़**: {len(uploaded)} संलग्न ({doc_names})\n\n"
+            f"अपनी रसीद बनाने के लिए **रजिस्ट्रेशन कन्फर्म करें** दबाएं, या कुछ बदलने के लिए **विवरण बदलें** दबाएं।"
+        )
+    else:
+        summary = (
+            f"We are almost done! Please confirm your details once:\n\n"
+            f"1. **Name**: {p_name}\n"
+            f"2. **Age**: {p_age} yrs\n"
+            f"3. **Phone**: {p_phone}\n"
+            f"4. **Gender**: {p_gender}\n"
+            f"5. **Doctor**: {doc_name} ({dept_name}, {room_lbl} — Rs. {fee_disp})\n"
+            f"6. **Documents**: {len(uploaded)} attached ({doc_names})\n\n"
+            f"Tap **Confirm & Register** to generate your receipt, or **Edit Details** if you want to change anything."
+        )
     return reply_and_save_cb(
         sid,
         history,
@@ -1100,7 +1219,7 @@ def _render_review_response(
             "fee_display": fee_disp,
             "documents_count": len(uploaded),
         },
-        quick_replies=REVIEW_QUICK_REPLIES,
+        quick_replies=_review_quick_replies(lang),
         backend="scripted:review-details",
         intake_stage="REVIEW_DETAILS",
     )
@@ -1119,16 +1238,21 @@ def _prompt_after_age_phone_step(
     """After age entry: use WhatsApp 'add another number?' check if available, else ask 10-digit phone."""
     clean_wa = re.sub(r"\D", "", str(wa_phone or ""))[-10:]
     prefix = f"{lead_note}\n" if lead_note else ""
+    hi = _is_hi(intake.get("lang"))
     if channel == "whatsapp" and len(clean_wa) == 10 and len(set(clean_wa)) > 1:
         intake["wa_detected_phone"] = clean_wa
         intake["stage"] = "WA_PHONE_CHOICE"
         return reply_and_save_cb(
             sid,
             history,
-            f"{prefix}We already have your WhatsApp number (**{clean_wa}**). Do you want to add another 10-digit phone number?",
+            (
+                f"{prefix}आपका WhatsApp नंबर (**{clean_wa}**) हमारे पास है। क्या आप कोई दूसरा 10-अंकीय फ़ोन नंबर जोड़ना चाहते हैं?"
+                if hi
+                else f"{prefix}We already have your WhatsApp number (**{clean_wa}**). Do you want to add another 10-digit phone number?"
+            ),
             quick_replies=[
-                {"label": f"Keep {clean_wa}", "value": "No", "variant": "primary"},
-                {"label": "Add Another Number", "value": "Yes", "variant": "secondary"},
+                {"label": f"यही नंबर रखें ({clean_wa})" if hi else f"Keep {clean_wa}", "value": "No", "variant": "primary"},
+                {"label": "दूसरा नंबर जोड़ें" if hi else "Add Another Number", "value": "Yes", "variant": "secondary"},
             ],
             backend="scripted:wa-phone-choice",
             intake_stage="WA_PHONE_CHOICE",
@@ -1137,7 +1261,11 @@ def _prompt_after_age_phone_step(
     return reply_and_save_cb(
         sid,
         history,
-        f"{prefix}Please share your **10-digit mobile phone number** (10 digits only) for your receipt and turn alerts.",
+        (
+            f"{prefix}कृपया अपना **10-अंकीय मोबाइल नंबर** दर्ज करें (केवल 10 अंक) ताकि रसीद और बारी की सूचना भेजी जा सके।"
+            if hi
+            else f"{prefix}Please share your **10-digit mobile phone number** (10 digits only) for your receipt and turn alerts."
+        ),
         quick_replies=_nav_quick_replies(intake),
         backend="scripted:ask-phone",
         intake_stage="ASK_PHONE",
@@ -1158,10 +1286,15 @@ def _advance_after_name(
     if intake.pop("editing_field", None) == "name":
         return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
     intake["stage"] = "ASK_AGE"
+    hi = _is_hi(intake.get("lang"))
     return reply_and_save_cb(
         sid,
         history,
-        f"Name noted: **{name_val}**!\nNow, please share your **age** (in years, 1–120).",
+        (
+            f"नाम दर्ज हो गया: **{name_val}**!\nअब कृपया अपनी **उम्र** बताएं (1–120 वर्ष)।"
+            if hi
+            else f"Name noted: **{name_val}**!\nNow, please share your **age** (in years, 1–120)."
+        ),
         quick_replies=_nav_quick_replies(intake),
         backend="scripted:ask-age",
         intake_stage="ASK_AGE",
@@ -1182,6 +1315,7 @@ def _advance_after_age(
     intake["patient_age"] = age_val
     if intake.pop("editing_field", None) == "age":
         return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+    hi = _is_hi(intake.get("lang"))
     return _prompt_after_age_phone_step(
         sid=sid,
         intake=intake,
@@ -1189,7 +1323,7 @@ def _advance_after_age(
         channel=channel,
         wa_phone=wa_phone,
         reply_and_save_cb=reply_and_save_cb,
-        lead_note=f"Age noted: **{age_val} years**!",
+        lead_note=f"उम्र दर्ज हो गई: **{age_val} वर्ष**!" if hi else f"Age noted: **{age_val} years**!",
     )
 
 
@@ -1206,10 +1340,15 @@ def _advance_after_phone(
     if intake.pop("editing_field", None) == "phone":
         return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
     intake["stage"] = "ASK_GENDER"
+    hi = _is_hi(intake.get("lang"))
     return reply_and_save_cb(
         sid,
         history,
-        f"Phone number **{phone_val}** saved!\nPlease select your **gender**:",
+        (
+            f"फ़ोन नंबर **{phone_val}** सेव हो गया!\nकृपया अपना **लिंग (Gender)** चुनें:"
+            if hi
+            else f"Phone number **{phone_val}** saved!\nPlease select your **gender**:"
+        ),
         quick_replies=_gender_stage_quick_replies(intake),
         backend="scripted:ask-gender",
         intake_stage="ASK_GENDER",
@@ -1230,14 +1369,20 @@ def _advance_after_gender(
     intake["patient_gender"] = gender_val
     if intake.pop("editing_field", None) == "gender":
         return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+    hi = _is_hi(intake.get("lang"))
     if intake.get("selected_doctor") and not intake.get("editing_doctor_preselect"):
         picked = intake["selected_doctor"]
         intake["stage"] = "ASK_UPLOAD_DOCS"
         return reply_and_save_cb(
             sid,
             history,
-            f"Gender: **{gender_val}**! Doctor already chosen: **{picked['name']}** ({picked['department_name']}).\n\n"
-            f"Do you want to add any medical documents (PDF or image)?",
+            (
+                f"लिंग: **{gender_val}**! डॉक्टर पहले से चुने गए हैं: **{picked['name']}** ({picked['department_name']})।\n\n"
+                f"क्या आप कोई मेडिकल दस्तावेज़ (PDF या फ़ोटो) जोड़ना चाहते हैं?"
+                if hi
+                else f"Gender: **{gender_val}**! Doctor already chosen: **{picked['name']}** ({picked['department_name']}).\n\n"
+                f"Do you want to add any medical documents (PDF or image)?"
+            ),
             quick_replies=_upload_ask_stage_quick_replies(intake),
             backend="scripted:ask-upload-docs",
             intake_stage="ASK_UPLOAD_DOCS",
@@ -1248,7 +1393,12 @@ def _advance_after_gender(
     return reply_and_save_cb(
         sid,
         history,
-        _format_roster_reply(roster, f"Gender: **{gender_val}**! Please select a doctor below:"),
+        _format_roster_reply(
+            roster,
+            f"लिंग: **{gender_val}**! कृपया नीचे दिए गए डॉक्टरों में से चुनें:"
+            if hi
+            else f"Gender: **{gender_val}**! Please select a doctor below:",
+        ),
         action="SHOW_DOCTORS_LIST",
         action_data=roster,
         quick_replies=_nav_quick_replies(intake),
@@ -1283,36 +1433,96 @@ def handle_guided_intake(
     lower = text.lower()
     channel = str((screen_context or {}).get("channel") or "web").lower()
     cls = medical_classify(text)
-    if cls.get("lang") in ("hi", "hinglish"):
+    if not intake.get("lang_locked") and cls.get("lang") in ("hi", "hinglish"):
         intake["lang"] = cls["lang"]
     lang = intake.get("lang") or cls.get("lang") or "en"
+    hi = _is_hi(lang)
 
-    # Global menu / restart triggers (never touch Qwen)
-    if _wants_restart(text) or lower in ("menu", "main menu", "home", "start", "/menu"):
-        sess_data["intake"] = {"stage": "MAIN_MENU", "lang": lang}
+    # Global menu / restart / language triggers (never touch Qwen)
+    if lower in ("language", "change language", "bhasha", "lang", "/lang", "/language") or any(
+        w in text for w in ("भाषा", "भाषा बदलें")
+    ):
+        intake["stage"] = "ASK_LANGUAGE"
+        return reply_and_save_cb(
+            sid,
+            history,
+            _language_prompt_text(),
+            quick_replies=LANGUAGE_QUICK_REPLIES,
+            backend="scripted:ask-language",
+            intake_stage="ASK_LANGUAGE",
+        )
+
+    if _wants_restart(text) or lower in ("menu", "main menu", "home", "start", "/menu") or any(
+        w in text for w in ("मुख्य मेनू", "मेनू")
+    ):
+        sess_data["intake"] = {"stage": "MAIN_MENU", "lang": lang, "lang_locked": bool(intake.get("lang_locked"))}
         return reply_and_save_cb(
             sid,
             history,
             _menu_reply_text(lang),
-            quick_replies=MENU_QUICK_REPLIES,
+            quick_replies=_menu_quick_replies(lang),
             backend="scripted:main-menu",
             intake_stage="MAIN_MENU",
         )
 
-    # Global helper: open booking / status / doctors from top-level states
-    if stage in ("MAIN_MENU", "START", "COMPLETED"):
-        if lower in ("1", "option 1") or any(w in lower for w in ("book", "booking", "appointment", "register", "registration", "new patient", "guided registration")):
-            sess_data["intake"] = {"stage": "ASK_NAME", "lang": lang}
+    # ── QUESTION 0: LANGUAGE (English / Hindi) ──
+    if stage == "ASK_LANGUAGE":
+        chosen_lang = _extract_language_choice(text)
+        if chosen_lang in ("en", "hi"):
+            intake["lang"] = chosen_lang
+            intake["lang_locked"] = True
+            sess_data["preferred_lang"] = "hi-IN" if chosen_lang == "hi" else "en-IN"
+            intake["stage"] = "MAIN_MENU"
             return reply_and_save_cb(
                 sid,
                 history,
-                "Sure, let's start your **booking**!\nPlease share your **full name** (first and last name).",
-                quick_replies=[{"label": "Main Menu", "value": "main menu", "variant": "secondary"}],
+                _menu_reply_text(chosen_lang),
+                quick_replies=_menu_quick_replies(chosen_lang),
+                backend="scripted:main-menu",
+                intake_stage="MAIN_MENU",
+            )
+        # Allow impatient users typing book/status/doctors directly from Question 0
+        if any(w in lower for w in ("book", "booking", "appointment", "status", "doctor", "doctors")) or any(
+            w in text for w in ("बुक", "अपॉइंटमेंट", "स्टेटस", "डॉक्टर")
+        ):
+            stage = "MAIN_MENU"
+            intake["stage"] = "MAIN_MENU"
+        else:
+            return reply_and_save_cb(
+                sid,
+                history,
+                _language_prompt_text(),
+                quick_replies=LANGUAGE_QUICK_REPLIES,
+                backend="scripted:ask-language",
+                intake_stage="ASK_LANGUAGE",
+            )
+
+    # Global helper: open booking / status / doctors from top-level states
+    if stage in ("MAIN_MENU", "START", "COMPLETED"):
+        if (
+            lower in ("1", "option 1")
+            or any(w in lower for w in ("book", "booking", "appointment", "register", "registration", "new patient", "guided registration"))
+            or any(w in text for w in ("बुक", "अपॉइंटमेंट", "बुकिंग", "रजिस्ट्रेशन"))
+        ):
+            sess_data["intake"] = {"stage": "ASK_NAME", "lang": lang, "lang_locked": bool(intake.get("lang_locked"))}
+            return reply_and_save_cb(
+                sid,
+                history,
+                (
+                    "बिल्कुल! आइए आपकी **बुकिंग** शुरू करते हैं।\nकृपया अपना **पूरा नाम** (पहला और अंतिम नाम) बताएं।"
+                    if hi
+                    else "Sure, let's start your **booking**!\nPlease share your **full name** (first and last name)."
+                ),
+                quick_replies=[{"label": "मुख्य मेनू" if hi else "Main Menu", "value": "main menu", "variant": "secondary"}],
                 backend="scripted:ask-name",
                 intake_stage="ASK_NAME",
             )
 
-        if lower in ("2", "option 2") or any(w in lower for w in ("status", "existing", "my ticket", "check ticket", "track", "receipt qr")):
+        if (
+            lower in ("2", "option 2")
+            or any(w in lower for w in ("status", "existing", "my ticket", "check ticket", "track", "receipt qr"))
+            or any(w in text for w in ("स्टेटस", "रसीद", "टोकन"))
+        ):
             # Check if an ID/token was passed inline (never match bare menu option "2")
             inline_tok = None
             from app.services.receipt_qr_service import extract_lookup_key_from_text, lookup_ticket_and_queue_info, answer_status_with_qwen
@@ -1353,7 +1563,11 @@ def handle_guided_intake(
             return reply_and_save_cb(
                 sid,
                 history,
-                "Please upload/send your **PDF receipt** or **receipt QR photo** right here in chat so I can scan its QR code, or type your Ticket ID / Token (e.g. `GEN-106`) or 10-digit Phone Number.",
+                (
+                    "कृपया यहीं चैट में अपनी **PDF रसीद** या **रसीद QR फ़ोटो** भेजें ताकि मैं उसका QR स्कैन कर सकूँ, या अपना टोकन नंबर (जैसे `GEN-106`) / 10-अंकीय फ़ोन नंबर लिखें।"
+                    if hi
+                    else "Please upload/send your **PDF receipt** or **receipt QR photo** right here in chat so I can scan its QR code, or type your Ticket ID / Token (e.g. `GEN-106`) or 10-digit Phone Number."
+                ),
                 action="PROMPT_RECEIPT_UPLOAD",
                 action_data={"session_id": sid, "purpose": "status_receipt"},
                 quick_replies=qr_opts,
@@ -1361,7 +1575,11 @@ def handle_guided_intake(
                 intake_stage="STATUS_WAIT_RECEIPT",
             )
 
-        if lower in ("3", "option 3") or any(w in lower for w in ("doctor", "doctors", "specialist", "check doctor", "fee", "fees", "schedule")):
+        if (
+            lower in ("3", "option 3")
+            or any(w in lower for w in ("doctor", "doctors", "specialist", "check doctor", "fee", "fees", "schedule"))
+            or any(w in text for w in ("डॉक्टर", "फीस", "शुल्क"))
+        ):
             from app.services.receipt_qr_service import answer_doctors_with_qwen
             intake["stage"] = "CHECK_DOCTORS_AI"
             doc_reply, roster, btag = answer_doctors_with_qwen(
@@ -1379,9 +1597,9 @@ def handle_guided_intake(
                 action="SHOW_DOCTORS_LIST",
                 action_data=roster,
                 quick_replies=[
-                    {"label": "Book Appointment", "value": "1", "variant": "primary"},
-                    {"label": "See Existing Status", "value": "2", "variant": "accent"},
-                    {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+                    {"label": "अपॉइंटमेंट बुक करें" if hi else "Book Appointment", "value": "1", "variant": "primary"},
+                    {"label": "मौजूदा स्टेटस देखें" if hi else "See Existing Status", "value": "2", "variant": "accent"},
+                    {"label": "मुख्य मेनू" if hi else "Main Menu", "value": "main menu", "variant": "secondary"},
                 ],
                 backend=btag,
                 intake_stage="CHECK_DOCTORS_AI",
@@ -1395,10 +1613,14 @@ def handle_guided_intake(
                 return reply_and_save_cb(
                     sid,
                     history,
-                    f"Your booking is confirmed: Token **{last.get('token_number')}** with **{last.get('doctor_name')}** ({clean_room_label(last.get('room_number'))}), Bill **Rs. {_format_fee(last.get('total_fee'))}**.",
+                    (
+                        f"आपकी बुकिंग कन्फर्म है: टोकन **{last.get('token_number')}**, डॉक्टर **{last.get('doctor_name')}** ({clean_room_label(last.get('room_number'))}), बिल **Rs. {_format_fee(last.get('total_fee'))}**।"
+                        if hi
+                        else f"Your booking is confirmed: Token **{last.get('token_number')}** with **{last.get('doctor_name')}** ({clean_room_label(last.get('room_number'))}), Bill **Rs. {_format_fee(last.get('total_fee'))}**."
+                    ),
                     action="BOOK_TICKET",
                     action_data=last,
-                    quick_replies=MENU_QUICK_REPLIES,
+                    quick_replies=_menu_quick_replies(lang),
                     backend="scripted:memory-recall",
                     intake_stage="COMPLETED",
                 )
@@ -1409,7 +1631,7 @@ def handle_guided_intake(
             sid,
             history,
             _menu_reply_text(lang),
-            quick_replies=MENU_QUICK_REPLIES,
+            quick_replies=_menu_quick_replies(lang),
             backend="scripted:main-menu",
             intake_stage="MAIN_MENU",
         )
@@ -1652,10 +1874,14 @@ def handle_guided_intake(
             return reply_and_save_cb(
                 sid,
                 history,
-                f"Please share your **full name** slowly (first and last name, e.g. 'Dalwinder Singh'), or spell it letter by letter (**D A L W I N D E R  S I N G H**).",
+                (
+                    f"कृपया अपना **पूरा नाम** बताएं (पहला और अंतिम नाम, जैसे 'राहुल शर्मा'), या एक-एक अक्षर लिखें (**R A H U L  S H A R M A**)।"
+                    if hi
+                    else f"Please share your **full name** slowly (first and last name, e.g. 'Dalwinder Singh'), or spell it letter by letter (**D A L W I N D E R  S I N G H**)."
+                ),
                 quick_replies=[
-                    {"label": "Spell Letter by Letter", "value": "__SPELL_HINT__", "variant": "accent"},
-                    {"label": "Clear & Retry", "value": "__CLEAR_NAME__", "variant": "secondary"},
+                    {"label": "अक्षर से लिखें" if hi else "Spell Letter by Letter", "value": "__SPELL_HINT__", "variant": "accent"},
+                    {"label": "साफ़ करें" if hi else "Clear & Retry", "value": "__CLEAR_NAME__", "variant": "secondary"},
                     *_nav_quick_replies(intake),
                 ],
                 backend="scripted:ask-name-retry",
@@ -1708,7 +1934,11 @@ def handle_guided_intake(
             return reply_and_save_cb(
                 sid,
                 history,
-                "Please enter a valid **age** between `1` and `120` (for example: `28`).",
+                (
+                    "कृपया `1` से `120` के बीच सही **उम्र** दर्ज करें (उदाहरण: `28`)।"
+                    if hi
+                    else "Please enter a valid **age** between `1` and `120` (for example: `28`)."
+                ),
                 quick_replies=_nav_quick_replies(intake),
                 backend="scripted:ask-age-retry",
                 intake_stage="ASK_AGE",
@@ -1796,11 +2026,18 @@ def handle_guided_intake(
             return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         phone, digit_cnt = _extract_phone_number(text)
         if digit_cnt != 10 or len(set(phone)) <= 1:
-            msg = (
-                f"I caught {digit_cnt} digits. Please share a valid **10-digit mobile number** (10 digits only)."
-                if digit_cnt != 10
-                else "That doesn't look like a real mobile number. Please share a valid **10-digit mobile number** (10 digits only)."
-            )
+            if hi:
+                msg = (
+                    f"मुझे {digit_cnt} अंक मिले। कृपया सही **10-अंकीय मोबाइल नंबर** दर्ज करें (केवल 10 अंक)।"
+                    if digit_cnt != 10
+                    else "यह सही मोबाइल नंबर नहीं लगता। कृपया सही **10-अंकीय मोबाइल नंबर** दर्ज करें।"
+                )
+            else:
+                msg = (
+                    f"I caught {digit_cnt} digits. Please share a valid **10-digit mobile number** (10 digits only)."
+                    if digit_cnt != 10
+                    else "That doesn't look like a real mobile number. Please share a valid **10-digit mobile number** (10 digits only)."
+                )
             return reply_and_save_cb(
                 sid,
                 history,
@@ -1856,7 +2093,11 @@ def handle_guided_intake(
             return reply_and_save_cb(
                 sid,
                 history,
-                "Please select your **gender** (`Male`, `Female`, or `Other`):",
+                (
+                    "कृपया अपना **लिंग (Gender)** चुनें (`पुरुष / Male`, `महिला / Female`, या `अन्य / Other`):"
+                    if hi
+                    else "Please select your **gender** (`Male`, `Female`, or `Other`):"
+                ),
                 quick_replies=_gender_stage_quick_replies(intake),
                 backend="scripted:ask-gender-retry",
                 intake_stage="ASK_GENDER",
@@ -1917,7 +2158,12 @@ def handle_guided_intake(
             return reply_and_save_cb(
                 sid,
                 history,
-                _format_roster_reply(roster, "Please pick a doctor by number (e.g. `1`) or click a doctor button:"),
+                _format_roster_reply(
+                    roster,
+                    "कृपया नंबर लिखकर (जैसे `1`) या बटन दबाकर डॉक्टर चुनें:"
+                    if hi
+                    else "Please pick a doctor by number (e.g. `1`) or click a doctor button:",
+                ),
                 action="SHOW_DOCTORS_LIST",
                 action_data=roster,
                 quick_replies=_nav_quick_replies(intake),
@@ -1928,7 +2174,11 @@ def handle_guided_intake(
             return reply_and_save_cb(
                 sid,
                 history,
-                f"**{picked['name']}** ({picked['department_name']}) is currently **Off-Duty / Unavailable**. Please pick an Available or Busy doctor.",
+                (
+                    f"**{picked['name']}** ({picked['department_name']}) अभी **उपलब्ध नहीं (Off-Duty)** हैं। कृपया कोई उपलब्ध डॉक्टर चुनें।"
+                    if hi
+                    else f"**{picked['name']}** ({picked['department_name']}) is currently **Off-Duty / Unavailable**. Please pick an Available or Busy doctor."
+                ),
                 action="SHOW_DOCTORS_LIST",
                 action_data=roster,
                 quick_replies=_nav_quick_replies(intake),
@@ -1942,12 +2192,22 @@ def handle_guided_intake(
             return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
 
         intake["stage"] = "ASK_UPLOAD_DOCS"
-        status_lbl = "Available now" if picked["availability_status"] == "AVAILABLE" else f"Busy ({picked['active_queue']} in queue)"
+        if hi:
+            status_lbl = "अभी उपलब्ध" if picked["availability_status"] == "AVAILABLE" else f"व्यस्त (कतार में {picked['active_queue']})"
+            ask_doc_msg = (
+                f"डॉक्टर चुने गए: **{picked['name']}** ({picked['department_name']}, {picked['room_number']} — {status_lbl}, शुल्क: **Rs. {picked['fee_display']}**)।\n\n"
+                f"क्या आप कोई मेडिकल दस्तावेज़ (PDF या फ़ोटो) जोड़ना चाहते हैं?"
+            )
+        else:
+            status_lbl = "Available now" if picked["availability_status"] == "AVAILABLE" else f"Busy ({picked['active_queue']} in queue)"
+            ask_doc_msg = (
+                f"Doctor selected: **{picked['name']}** ({picked['department_name']}, {picked['room_number']} — {status_lbl}, Fee: **Rs. {picked['fee_display']}**).\n\n"
+                f"Do you want to add any medical documents (PDF or image)?"
+            )
         return reply_and_save_cb(
             sid,
             history,
-            f"Doctor selected: **{picked['name']}** ({picked['department_name']}, {picked['room_number']} — {status_lbl}, Fee: **Rs. {picked['fee_display']}**).\n\n"
-            f"Do you want to add any medical documents (PDF or image)?",
+            ask_doc_msg,
             quick_replies=_upload_ask_stage_quick_replies(intake),
             backend="scripted:ask-upload-docs",
             intake_stage="ASK_UPLOAD_DOCS",
@@ -1955,13 +2215,19 @@ def handle_guided_intake(
 
     # 6A. ASK_UPLOAD_DOCS (check skip/no BEFORE upload substring keywords like 'documents' in 'Skip Documents')
     if stage == "ASK_UPLOAD_DOCS":
-        if _is_no(text, cls) or lower in ("2", "skip", "skip documents", "no, skip", "continue", "next") or any(
-            w in lower for w in ("skip", "no document", "no docs", "without document")
+        if (
+            _is_no(text, cls)
+            or lower in ("2", "skip", "skip documents", "no, skip", "continue", "next")
+            or any(w in lower for w in ("skip", "no document", "no docs", "without document"))
+            or any(w in text for w in ("छोड़ें", "नहीं", "आगे"))
         ):
             intake.pop("editing_field", None)
             return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
-        if _is_yes(text, cls) or lower in ("1", "upload", "add", "add documents", "add documents (pdf / photo)", "yes, add documents") or any(
-            w in lower for w in ("upload", "document", "report", "file", "photo", "pdf", "prescription")
+        if (
+            _is_yes(text, cls)
+            or lower in ("1", "upload", "add", "add documents", "add documents (pdf / photo)", "yes, add documents")
+            or any(w in lower for w in ("upload", "document", "report", "file", "photo", "pdf", "prescription"))
+            or any(w in text for w in ("दस्तावेज़", "फ़ोटो", "फोटो", "रिपोर्ट", "अपलोड", "जोड़ें"))
         ):
             return _prompt_docs_upload(
                 sid=sid,
@@ -1973,7 +2239,11 @@ def handle_guided_intake(
         return reply_and_save_cb(
             sid,
             history,
-            "Do you want to add any documents (prescriptions, lab reports, or PDFs)?",
+            (
+                "क्या आप कोई मेडिकल दस्तावेज़ (प्रिस्क्रिप्शन, लैब रिपोर्ट, या PDF) जोड़ना चाहते हैं?"
+                if hi
+                else "Do you want to add any documents (prescriptions, lab reports, or PDFs)?"
+            ),
             quick_replies=_upload_ask_stage_quick_replies(intake),
             backend="scripted:ask-upload-prompt",
             intake_stage="ASK_UPLOAD_DOCS",
@@ -1981,8 +2251,12 @@ def handle_guided_intake(
 
     # 6B. UPLOAD_DOCS_QR (Wait for PDF/photo uploads in chat or Done/Skip)
     if stage == "UPLOAD_DOCS_QR":
-        if _is_yes(text, cls) or _is_no(text, cls) or lower in ("1", "2") or any(
-            w in lower for w in ("done", "finish", "finished", "skip", "next", "continue", "ready", "review", "confirm")
+        if (
+            _is_yes(text, cls)
+            or _is_no(text, cls)
+            or lower in ("1", "2")
+            or any(w in lower for w in ("done", "finish", "finished", "skip", "next", "continue", "ready", "review", "confirm"))
+            or any(w in text for w in ("हो गया", "छोड़ें", "आगे", "सारांश"))
         ):
             intake.pop("editing_field", None)
             return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
@@ -1997,14 +2271,23 @@ def handle_guided_intake(
 
     # 7A. REVIEW_DETAILS ("We are almost done!" — Confirm vs Edit Details)
     if stage in ("REVIEW_DETAILS", "CONFIRM_REGISTRATION"):
-        if lower in ("change", "change details", "edit", "edit details", "modify", "update", "2") or _is_no(text, cls):
+        if (
+            lower in ("change", "change details", "edit", "edit details", "modify", "update", "2")
+            or _is_no(text, cls)
+            or any(w in text for w in ("बदलें", "विवरण बदलें", "सुधार"))
+        ):
             intake["stage"] = "CHANGE_FIELD_PICK"
             return reply_and_save_cb(
                 sid,
                 history,
-                "Which detail do you want to edit? Tap a button or reply **1–6**:\n\n"
-                "1. Name\n2. Age\n3. Phone Number\n4. Gender\n5. Doctor\n6. Documents",
-                quick_replies=CHANGE_FIELD_QUICK_REPLIES,
+                (
+                    "आप कौन-सा विवरण बदलना चाहते हैं? बटन दबाएं या **1–6** लिखें:\n\n"
+                    "1. नाम\n2. उम्र\n3. फ़ोन नंबर\n4. लिंग\n5. डॉक्टर\n6. दस्तावेज़"
+                    if hi
+                    else "Which detail do you want to edit? Tap a button or reply **1–6**:\n\n"
+                    "1. Name\n2. Age\n3. Phone Number\n4. Gender\n5. Doctor\n6. Documents"
+                ),
+                quick_replies=_change_field_quick_replies(lang),
                 backend="scripted:change-field-pick",
                 intake_stage="CHANGE_FIELD_PICK",
             )
@@ -2048,7 +2331,11 @@ def handle_guided_intake(
                 if fld == "docs":
                     return _prompt_docs_upload(sid=sid, intake=intake, history=history, channel=channel, reply_and_save_cb=reply_and_save_cb)
 
-        if _is_yes(text, cls) or lower in ("confirm", "confirm & register", "1", "ok", "okay", "book", "register", "proceed"):
+        if (
+            _is_yes(text, cls)
+            or lower in ("confirm", "confirm & register", "1", "ok", "okay", "book", "register", "proceed")
+            or any(w in text for w in ("कन्फर्म", "रजिस्ट्रेशन कन्फर्म", "ठीक"))
+        ):
             picked = intake.get("selected_doctor") or {}
             reg_no = intake.get("reg_number") or _generate_reg_number()
             raw_name = str(intake.get("patient_name") or "").strip()
@@ -2150,15 +2437,26 @@ def handle_guided_intake(
             intake["stage"] = "COMPLETED"
 
             fee_disp = _format_fee(t_dict.get("total_fee"))
-            docs_note = f" ({len(docs_attached)} document(s) attached)" if docs_attached else ""
-            reply_msg = (
-                f"Registration Confirmed!\n"
-                f"Ref: **#{reg_no}** | Token: **{t_dict.get('token_number')}**\n"
-                f"Patient: **{p_name}** ({p_age} yrs, {p_gender_lbl}, {p_phone})\n"
-                f"Doctor: **{t_dict.get('doctor_name')}** ({t_dict.get('department_name')}, {clean_room_label(t_dict.get('room_number'))})\n"
-                f"Total Bill: **Rs. {fee_disp}**{docs_note}\n\n"
-                f"Your receipt QR & PDF are {wa_note}"
-            )
+            if hi:
+                docs_note = f" ({len(docs_attached)} दस्तावेज़ संलग्न)" if docs_attached else ""
+                reply_msg = (
+                    f"रजिस्ट्रेशन कन्फर्म हो गया!\n"
+                    f"रेफ़रेंस: **#{reg_no}** | टोकन: **{t_dict.get('token_number')}**\n"
+                    f"मरीज़: **{p_name}** ({p_age} वर्ष, {p_gender_lbl}, {p_phone})\n"
+                    f"डॉक्टर: **{t_dict.get('doctor_name')}** ({t_dict.get('department_name')}, {clean_room_label(t_dict.get('room_number'))})\n"
+                    f"कुल बिल: **Rs. {fee_disp}**{docs_note}\n\n"
+                    f"आपकी रसीद QR और PDF नीचे/चैट में भेज दी गई है। आपकी बारी आने पर हम आपको सूचित करेंगे!"
+                )
+            else:
+                docs_note = f" ({len(docs_attached)} document(s) attached)" if docs_attached else ""
+                reply_msg = (
+                    f"Registration Confirmed!\n"
+                    f"Ref: **#{reg_no}** | Token: **{t_dict.get('token_number')}**\n"
+                    f"Patient: **{p_name}** ({p_age} yrs, {p_gender_lbl}, {p_phone})\n"
+                    f"Doctor: **{t_dict.get('doctor_name')}** ({t_dict.get('department_name')}, {clean_room_label(t_dict.get('room_number'))})\n"
+                    f"Total Bill: **Rs. {fee_disp}**{docs_note}\n\n"
+                    f"Your receipt QR & PDF are {wa_note}"
+                )
             return reply_and_save_cb(
                 sid,
                 history,
@@ -2166,8 +2464,8 @@ def handle_guided_intake(
                 action="BOOK_TICKET",
                 action_data=enriched_ticket,
                 quick_replies=[
-                    {"label": "Check Existing Status", "value": f"status {t_dict.get('token_number')}", "variant": "accent"},
-                    {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
+                    {"label": "मौजूदा स्टेटस देखें" if hi else "Check Existing Status", "value": f"status {t_dict.get('token_number')}", "variant": "accent"},
+                    {"label": "मुख्य मेनू" if hi else "Main Menu", "value": "main menu", "variant": "secondary"},
                 ],
                 backend="scripted:registration-confirmed",
                 intake_stage="COMPLETED",
@@ -2177,18 +2475,18 @@ def handle_guided_intake(
 
     # 7B. CHANGE_FIELD_PICK ("Which one do you want to change? 1 2 3 4 5 6")
     if stage == "CHANGE_FIELD_PICK":
-        if lower in ("back", "done", "cancel", "review", "back to summary"):
+        if lower in ("back", "done", "cancel", "review", "back to summary") or any(w in text for w in ("वापस", "सारांश")):
             intake.pop("editing_field", None)
             return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
-        if lower in ("1", "name", "1. name") or "name" in lower:
+        if lower in ("1", "name", "1. name") or "name" in lower or "नाम" in text:
             intake["editing_field"] = "name"
             intake["stage"] = "ASK_NAME"
-            return reply_and_save_cb(sid, history, "Okay! Please share your corrected **full name**:", quick_replies=_nav_quick_replies(intake), backend="scripted:edit-name", intake_stage="ASK_NAME")
-        if lower in ("2", "age", "2. age") or "age" in lower:
+            return reply_and_save_cb(sid, history, "ठीक है! कृपया सही **पूरा नाम** लिखें:" if hi else "Okay! Please share your corrected **full name**:", quick_replies=_nav_quick_replies(intake), backend="scripted:edit-name", intake_stage="ASK_NAME")
+        if lower in ("2", "age", "2. age") or "age" in lower or "उम्र" in text:
             intake["editing_field"] = "age"
             intake["stage"] = "ASK_AGE"
-            return reply_and_save_cb(sid, history, "Okay! Please enter your corrected **age** (1–120):", quick_replies=_nav_quick_replies(intake), backend="scripted:edit-age", intake_stage="ASK_AGE")
-        if lower in ("3", "phone", "number", "mobile", "3. phone") or any(w in lower for w in ("phone", "number", "mobile")):
+            return reply_and_save_cb(sid, history, "ठीक है! कृपया सही **उम्र** लिखें (1–120):" if hi else "Okay! Please enter your corrected **age** (1–120):", quick_replies=_nav_quick_replies(intake), backend="scripted:edit-age", intake_stage="ASK_AGE")
+        if lower in ("3", "phone", "number", "mobile", "3. phone") or any(w in lower for w in ("phone", "number", "mobile")) or any(w in text for w in ("फ़ोन", "फोन", "नंबर")):
             intake["editing_field"] = "phone"
             return _prompt_after_age_phone_step(
                 sid=sid,
@@ -2198,32 +2496,32 @@ def handle_guided_intake(
                 wa_phone=str((screen_context or {}).get("patient_phone") or ""),
                 reply_and_save_cb=reply_and_save_cb,
             )
-        if lower in ("4", "gender", "4. gender") or "gender" in lower:
+        if lower in ("4", "gender", "4. gender") or "gender" in lower or "लिंग" in text:
             intake["editing_field"] = "gender"
             intake["stage"] = "ASK_GENDER"
             return reply_and_save_cb(
                 sid,
                 history,
-                "Please select your **gender**:",
+                "कृपया अपना **लिंग (Gender)** चुनें:" if hi else "Please select your **gender**:",
                 quick_replies=_gender_stage_quick_replies(intake),
                 backend="scripted:edit-gender",
                 intake_stage="ASK_GENDER",
             )
-        if lower in ("5", "doctor", "5. doctor") or "doctor" in lower:
+        if lower in ("5", "doctor", "5. doctor") or "doctor" in lower or "डॉक्टर" in text:
             intake["editing_field"] = "doctor"
             intake["stage"] = "CHOOSE_DOCTOR"
             roster = build_doctor_roster(depts, docs, show_all=True)
             return reply_and_save_cb(
                 sid,
                 history,
-                _format_roster_reply(roster, "Please pick another doctor from the list:"),
+                _format_roster_reply(roster, "कृपया सूची से दूसरा डॉक्टर चुनें:" if hi else "Please pick another doctor from the list:"),
                 action="SHOW_DOCTORS_LIST",
                 action_data=roster,
                 quick_replies=_nav_quick_replies(intake),
                 backend="scripted:edit-doctor",
                 intake_stage="CHOOSE_DOCTOR",
             )
-        if lower in ("6", "doc", "docs", "document", "documents", "pdf", "6. documents") or any(w in lower for w in ("doc", "file", "pdf")):
+        if lower in ("6", "doc", "docs", "document", "documents", "pdf", "6. documents") or any(w in lower for w in ("doc", "file", "pdf")) or "दस्तावेज़" in text:
             intake["editing_field"] = "docs"
             return _prompt_docs_upload(
                 sid=sid,
@@ -2235,8 +2533,12 @@ def handle_guided_intake(
         return reply_and_save_cb(
             sid,
             history,
-            "Please pick what you want to change (`1` Name, `2` Age, `3` Phone, `4` Gender, `5` Doctor, `6` Documents, or `back` to return):",
-            quick_replies=CHANGE_FIELD_QUICK_REPLIES,
+            (
+                "कृपया चुनें कि आप क्या बदलना चाहते हैं (`1` नाम, `2` उम्र, `3` फ़ोन, `4` लिंग, `5` डॉक्टर, `6` दस्तावेज़, या `वापस`):"
+                if hi
+                else "Please pick what you want to change (`1` Name, `2` Age, `3` Phone, `4` Gender, `5` Doctor, `6` Documents, or `back` to return):"
+            ),
+            quick_replies=_change_field_quick_replies(lang),
             backend="scripted:change-field-retry",
             intake_stage="CHANGE_FIELD_PICK",
         )

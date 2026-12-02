@@ -213,6 +213,66 @@ class TestLogBugFixes(unittest.TestCase):
         self.assertEqual(ai_p["patient_age"], 30)
         self.assertEqual(ai_p["token_number"], "GEN-101")
 
+    def test_pure_csv_storage_and_consolidated_backups(self):
+        from pathlib import Path
+        from app.core.database import SessionLocal, TicketModel, init_db
+        from app.services.csv_backup_service import get_backup_dir, get_data_dir, refresh_all_csv_backups, read_csv_rows
+        from DD.receipt_upgrade_service import load_upgraded_receipt, save_upgraded_receipt, upgraded_receipts_csv_path
+
+        data_dir = get_data_dir()
+        backup_dir = get_backup_dir()
+
+        db = SessionLocal()
+        try:
+            db.add(
+                TicketModel(
+                    ticket_id="tck-csvonly1",
+                    token_number="GEN-777",
+                    department_id="dep_gen",
+                    department_name="General Medicine",
+                    doctor_id="doc_1",
+                    doctor_name="Dr. Amit Sharma",
+                    room_number="Room 101",
+                    patient_name="CSV Only Patient",
+                    patient_phone="9876543219",
+                    status="WAITING",
+                    priority_level="STANDARD",
+                    triage_score=2,
+                    total_fee=35.0,
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+
+        save_upgraded_receipt("tck-csvonly1", {"visit_verified": True, "diagnosis": "Viral URI", "prescription": "Tab Paracetamol 650mg"})
+        self.assertEqual(load_upgraded_receipt("tck-csvonly1").get("diagnosis"), "Viral URI")
+        self.assertTrue(upgraded_receipts_csv_path().is_file())
+
+        binfo = refresh_all_csv_backups()
+        self.assertGreaterEqual(binfo["backup_files_count"], 2)
+        self.assertTrue((backup_dir / "tickets_backup.csv").is_file())
+        self.assertTrue((backup_dir / "backup_manifest.csv").is_file())
+        _, t_rows = read_csv_rows(backup_dir / "tickets_backup.csv")
+        self.assertTrue(any(r.get("ticket_id") == "tck-csvonly1" for r in t_rows))
+
+        # Strictly zero local.db or JSON backup clutter in sandbox
+        self.assertFalse((data_dir / "local.db").exists())
+        self.assertEqual(list(backup_dir.glob("*.json")), [])
+
+        # Delete live tickets.csv and verify Pure-CSV archive/backup rehydration restores it losslessly
+        (data_dir / "tickets.csv").unlink(missing_ok=True)
+        init_db()
+        db2 = SessionLocal()
+        try:
+            restored = db2.query(TicketModel).filter(TicketModel.ticket_id == "tck-csvonly1").first()
+            self.assertIsNotNone(restored)
+            self.assertEqual(restored.patient_name, "CSV Only Patient")
+        finally:
+            db2.query(TicketModel).filter(TicketModel.ticket_id == "tck-csvonly1").delete(synchronize_session=False)
+            db2.commit()
+            db2.close()
+
 
 if __name__ == "__main__":
     unittest.main()

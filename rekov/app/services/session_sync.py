@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import datetime
+import hashlib
 import json
 import os
 import tempfile
@@ -277,6 +278,60 @@ def sync_ai_session_async(session_id: str, snapshot: Dict[str, Any]) -> None:
     _spawn_bg(sync_ai_session_snapshot, session_id, snapshot_copy)
 
 
+_SESSION_SYNC_LOCK = threading.Lock()
+_SESSION_WATERMARK_HEADERS = ["source_key", "digest", "updated_at"]
+
+
+def _sync_data_dir() -> Path:
+    return Path(os.getenv("DATA_DIR") or str(Path(_DB_BACKEND_DIR) / "data" / "database"))
+
+
+def _file_md5(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _load_sync_watermarks() -> Dict[str, str]:
+    wm_path = _sync_data_dir() / "supabase_sync_watermarks.csv"
+    if not wm_path.is_file():
+        return {}
+    try:
+        from app.services.csv_backup_service import read_csv_rows
+
+        _, rows = read_csv_rows(wm_path)
+        return {
+            str(r.get("source_key") or "").strip(): str(r.get("digest") or "").strip()
+            for r in rows
+            if str(r.get("source_key") or "").strip()
+        }
+    except Exception:
+        return {}
+
+
+def _save_sync_watermarks(watermarks: Dict[str, str]) -> None:
+    wm_path = _sync_data_dir() / "supabase_sync_watermarks.csv"
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    try:
+        from app.services.csv_backup_service import write_csv_rows
+
+        rows = [
+            {"source_key": k, "digest": v, "updated_at": now_iso}
+            for k, v in sorted(watermarks.items())
+            if k and v
+        ]
+        write_csv_rows(wm_path, _SESSION_WATERMARK_HEADERS, rows)
+    except Exception as exc:
+        print(f"[SUPABASE SESSION] watermark write note: {exc}")
+
+
 def _upsert_batches(client: Any, table: str, rows: List[Dict[str, Any]], *, on_conflict: str, batch_size: int = 50) -> int:
     if not rows:
         return 0
@@ -288,10 +343,11 @@ def _upsert_batches(client: Any, table: str, rows: List[Dict[str, Any]], *, on_c
     return total
 
 
-def sync_all_sessions_to_supabase(*, include_csv_events: bool = True) -> Dict[str, Any]:
+def sync_all_sessions_to_supabase(*, include_csv_events: bool = True, force: bool = False) -> Dict[str, Any]:
     """
-    Backfill and reconcile all local SQLite/JSON/CSV sessions into Supabase Postgres.
-    Idempotent: safe to run repeatedly on server startup, sync cycles, or `/sync/trigger`.
+    Backfill and reconcile all local CSV sessions into Supabase Postgres.
+    Uses MD5 watermarks (`supabase_sync_watermarks.csv`) + lightweight ID checks so
+    unchanged tables complete in <1s while modified records still push & pull reliably.
     """
     if _is_test_sandbox():
         return {"skipped": True, "reason": "test_sandbox"}
@@ -300,128 +356,263 @@ def sync_all_sessions_to_supabase(*, include_csv_events: bool = True) -> Dict[st
     if client is None:
         return {"connected": False, "bot_sessions": 0, "mobile_sessions": 0, "ai_sessions": 0, "session_events": 0}
 
-    summary = {"connected": True, "bot_sessions": 0, "mobile_sessions": 0, "ai_sessions": 0, "session_events": 0}
+    with _SESSION_SYNC_LOCK:
+        data_root = _sync_data_dir()
+        watermarks = _load_sync_watermarks()
+        wm_dirty = False
+        summary: Dict[str, Any] = {
+            "connected": True,
+            "bot_sessions": 0,
+            "mobile_sessions": 0,
+            "ai_sessions": 0,
+            "session_events": 0,
+        }
 
-    db = SessionLocal()
-    try:
-        bot_rows = [
-            build_bot_session_payload(
-                session_id=r.session_id,
-                platform=r.platform,
-                chat_id=r.chat_id,
-                state=r.state,
-                created_at=r.created_at,
-                updated_at=r.updated_at,
-            )
-            for r in db.query(BotSession).all()
-            if r.session_id
-        ]
-        summary["bot_sessions"] = _upsert_batches(client, "bot_sessions", bot_rows, on_conflict="session_id")
+        bot_csv = data_root / "bot_sessions.csv"
+        mob_csv = data_root / "mobile_sessions.csv"
+        wa_csv = data_root / "whatsapp_sessions.csv"
 
-        mobile_rows = [
-            build_mobile_session_payload(r)
-            for r in db.query(MobileSession).all()
-            if r.session_id
-        ]
-        summary["mobile_sessions"] = _upsert_batches(client, "mobile_sessions", mobile_rows, on_conflict="session_id")
+        bot_digest = _file_md5(bot_csv)
+        mob_digest = _file_md5(mob_csv)
+        wa_digest = _file_md5(wa_csv)
 
-        # Sync WhatsappSession rows that are not yet present remotely (match on phone_number + created_at)
-        wa_local = db.query(WhatsappSession).all()
-        if wa_local:
-            existing_wa = set()
+        db = SessionLocal()
+        try:
+            if force or (bot_digest and bot_digest != watermarks.get("bot_sessions")):
+                bot_rows = [
+                    build_bot_session_payload(
+                        session_id=r.session_id,
+                        platform=r.platform,
+                        chat_id=r.chat_id,
+                        state=r.state,
+                        created_at=r.created_at,
+                        updated_at=r.updated_at,
+                    )
+                    for r in db.query(BotSession).all()
+                    if r.session_id
+                ]
+                summary["bot_sessions"] = _upsert_batches(client, "bot_sessions", bot_rows, on_conflict="session_id")
+                watermarks["bot_sessions"] = bot_digest
+                wm_dirty = True
+
+            if force or (mob_digest and mob_digest != watermarks.get("mobile_sessions")):
+                mobile_rows = [
+                    build_mobile_session_payload(r)
+                    for r in db.query(MobileSession).all()
+                    if r.session_id
+                ]
+                summary["mobile_sessions"] = _upsert_batches(client, "mobile_sessions", mobile_rows, on_conflict="session_id")
+                watermarks["mobile_sessions"] = mob_digest
+                wm_dirty = True
+
+            # Sync WhatsappSession rows that are not yet present remotely (only when changed)
+            if force or (wa_digest and wa_digest != watermarks.get("whatsapp_sessions")):
+                wa_local = db.query(WhatsappSession).all()
+                if wa_local:
+                    existing_wa = set()
+                    try:
+                        rem_wa = client.table("whatsapp_sessions").select("phone_number,created_at").execute().data or []
+                        for rw in rem_wa:
+                            existing_wa.add((str(rw.get("phone_number") or ""), _iso_utc(rw.get("created_at"))))
+                    except Exception:
+                        pass
+                    to_insert_wa = []
+                    for r in wa_local:
+                        ts_iso = _iso_utc(r.created_at, default_now=True)
+                        if (str(r.phone_number), ts_iso) not in existing_wa:
+                            to_insert_wa.append({
+                                "phone_number": str(r.phone_number),
+                                "status": str(r.status or "pending"),
+                                "created_at": ts_iso,
+                            })
+                    if to_insert_wa:
+                        client.table("whatsapp_sessions").insert(to_insert_wa).execute()
+                        summary["whatsapp_sessions"] = len(to_insert_wa)
+                watermarks["whatsapp_sessions"] = wa_digest
+                wm_dirty = True
+
+            # Lightweight remote->local pull: fetch session_ids only, download full rows only for missing IDs
             try:
-                rem_wa = client.table("whatsapp_sessions").select("phone_number,created_at").execute().data or []
-                for rw in rem_wa:
-                    existing_wa.add((str(rw.get("phone_number") or ""), _iso_utc(rw.get("created_at"))))
-            except Exception:
-                pass
-            to_insert_wa = []
-            for r in wa_local:
-                ts_iso = _iso_utc(r.created_at, default_now=True)
-                if (str(r.phone_number), ts_iso) not in existing_wa:
-                    to_insert_wa.append({
-                        "phone_number": str(r.phone_number),
-                        "status": str(r.status or "pending"),
-                        "created_at": ts_iso,
-                    })
-            if to_insert_wa:
-                client.table("whatsapp_sessions").insert(to_insert_wa).execute()
-                summary["whatsapp_sessions"] = len(to_insert_wa)
-    except Exception as exc:
-        print(f"[SUPABASE SESSION] SQLite session sync error: {exc}")
-    finally:
-        db.close()
+                from app.core.csv_store import _parse_dt
 
-    # Sync local JSON AI sessions (`data/ai_sessions/*.json`)
-    data_root = Path(os.getenv("DATA_DIR") or "").resolve() if os.getenv("DATA_DIR") else Path(_DB_BACKEND_DIR) / "data"
-    ai_dir = data_root / "ai_sessions"
-    if not ai_dir.is_dir():
+                rem_bot_ids = [
+                    str(rb.get("session_id") or "").strip()
+                    for rb in (client.table("bot_sessions").select("session_id").limit(500).execute().data or [])
+                    if str(rb.get("session_id") or "").strip()
+                ]
+                local_bot_sids = {r.session_id for r in db.query(BotSession).all() if r.session_id}
+                missing_bot_sids = [sid for sid in rem_bot_ids if sid not in local_bot_sids]
+                pulled_bots = 0
+                if missing_bot_sids:
+                    rem_bots = client.table("bot_sessions").select("*").in_("session_id", missing_bot_sids[:100]).execute().data or []
+                    for rb in rem_bots:
+                        bsid = str(rb.get("session_id") or "").strip()
+                        if bsid and bsid not in local_bot_sids:
+                            db.add(
+                                BotSession(
+                                    session_id=bsid,
+                                    platform=str(rb.get("platform") or ""),
+                                    chat_id=str(rb.get("chat_id") or ""),
+                                    state=json.dumps(rb.get("state") or {}, ensure_ascii=False)
+                                    if isinstance(rb.get("state"), dict)
+                                    else str(rb.get("state") or "{}"),
+                                    created_at=_parse_dt(rb.get("created_at")),
+                                    updated_at=_parse_dt(rb.get("updated_at")),
+                                )
+                            )
+                            local_bot_sids.add(bsid)
+                            pulled_bots += 1
+
+                rem_mob_ids = [
+                    str(rm.get("session_id") or "").strip()
+                    for rm in (client.table("mobile_sessions").select("session_id").limit(500).execute().data or [])
+                    if str(rm.get("session_id") or "").strip()
+                ]
+                local_mob_sids = {r.session_id for r in db.query(MobileSession).all() if r.session_id}
+                missing_mob_sids = [sid for sid in rem_mob_ids if sid not in local_mob_sids]
+                pulled_mob = 0
+                if missing_mob_sids:
+                    rem_mob = client.table("mobile_sessions").select("*").in_("session_id", missing_mob_sids[:100]).execute().data or []
+                    for rm in rem_mob:
+                        msid = str(rm.get("session_id") or "").strip()
+                        if msid and msid not in local_mob_sids:
+                            docs_val = rm.get("documents") or []
+                            db.add(
+                                MobileSession(
+                                    session_id=msid,
+                                    status=str(rm.get("status") or "PENDING"),
+                                    patient_name=rm.get("patient_name"),
+                                    patient_phone=rm.get("patient_phone"),
+                                    patient_dob=rm.get("patient_dob"),
+                                    department_id=rm.get("department_id"),
+                                    chief_complaint=rm.get("chief_complaint"),
+                                    documents=docs_val if isinstance(docs_val, str) else json.dumps(docs_val),
+                                    created_at=_parse_dt(rm.get("created_at")),
+                                    expires_at=_parse_dt(rm.get("expires_at")),
+                                )
+                            )
+                            local_mob_sids.add(msid)
+                            pulled_mob += 1
+                if pulled_bots or pulled_mob:
+                    db.commit()
+                    if pulled_bots:
+                        watermarks["bot_sessions"] = _file_md5(bot_csv)
+                        summary["pulled_bot_sessions"] = pulled_bots
+                    if pulled_mob:
+                        watermarks["mobile_sessions"] = _file_md5(mob_csv)
+                        summary["pulled_mobile_sessions"] = pulled_mob
+                    wm_dirty = True
+            except Exception as pull_exc:
+                print(f"[SUPABASE SESSION] Remote session pull note: {pull_exc}")
+        except Exception as exc:
+            print(f"[SUPABASE SESSION] CSV session sync error: {exc}")
+        finally:
+            db.close()
+
+        # Sync AI sessions from consolidated CSV store only when digest changes
+        ai_csv_candidates = [
+            data_root / "ai_sessions.csv",
+            Path(_DB_BACKEND_DIR) / "data" / "ai_sessions" / "ai_sessions.csv",
+        ]
         ai_dir = Path(_DB_BACKEND_DIR) / "data" / "ai_sessions"
-    if ai_dir.is_dir():
-        ai_rows: List[Dict[str, Any]] = []
-        for fp in sorted(ai_dir.glob("*.json")):
-            if fp.name.startswith("."):
-                continue
-            try:
-                snap = json.loads(fp.read_text(encoding="utf-8"))
-                if isinstance(snap, dict):
-                    ai_rows.append(build_ai_session_payload(fp.stem, snap, updated_at=fp.stat().st_mtime))
-            except Exception:
-                continue
-        if ai_rows:
-            try:
-                summary["ai_sessions"] = _upsert_batches(client, "ai_sessions", ai_rows, on_conflict="session_id", batch_size=25)
-            except Exception as exc:
-                print(f"[SUPABASE SESSION] ai_sessions batch error: {exc}")
+        ai_digest_parts = [f"{acp.name}:{_file_md5(acp)}" for acp in ai_csv_candidates if acp.is_file()]
+        if ai_dir.is_dir():
+            for fp in sorted(ai_dir.glob("*.json")):
+                if not fp.name.startswith("."):
+                    ai_digest_parts.append(f"{fp.name}:{int(fp.stat().st_mtime)}:{fp.stat().st_size}")
+        ai_digest = hashlib.md5("|".join(ai_digest_parts).encode("utf-8")).hexdigest() if ai_digest_parts else ""
 
-    # Backfill session_events.csv deduplicated by (ts, session_id, event_type, page, element)
-    if include_csv_events:
-        csv_path = Path(os.getenv("DATA_DIR") or str(Path(_DB_BACKEND_DIR) / "data" / "database")) / "session_events.csv"
-        if csv_path.is_file():
-            try:
-                existing_keys = set()
-                offset = 0
-                while True:
-                    rem = client.table("session_events").select("ts,session_id,event_type,page,element").range(offset, offset + 999).execute().data or []
-                    for ev in rem:
-                        existing_keys.add((
-                            _iso_utc(ev.get("ts")) or str(ev.get("ts") or ""),
-                            str(ev.get("session_id") or ""),
-                            str(ev.get("event_type") or ""),
-                            str(ev.get("page") or ""),
-                            str(ev.get("element") or ""),
-                        ))
-                    if len(rem) < 1000:
-                        break
-                    offset += 1000
+        if ai_digest and (force or ai_digest != watermarks.get("ai_sessions")):
+            from app.services.csv_backup_service import read_csv_rows
 
-                new_events: List[Dict[str, Any]] = []
-                with open(csv_path, "r", newline="", encoding="utf-8", errors="ignore") as f:
-                    for row in csv.DictReader(f):
+            ai_by_sid: Dict[str, Dict[str, Any]] = {}
+            for acp in ai_csv_candidates:
+                if acp.is_file():
+                    _, arows = read_csv_rows(acp)
+                    for row in arows:
                         sid = str(row.get("session_id") or "").strip()
-                        etype = str(row.get("event_type") or "").strip()
-                        if not sid or not etype:
+                        if not sid or sid in ai_by_sid:
                             continue
-                        ts_iso = _iso_utc(row.get("ts"), default_now=True)
-                        page = str(row.get("page") or "")
-                        element = str(row.get("element") or "")
-                        sig = (ts_iso or "", sid, etype, page, element)
-                        if sig in existing_keys:
+                        try:
+                            snap = json.loads(row.get("state_json") or "{}")
+                            if isinstance(snap, dict):
+                                ai_by_sid[sid] = build_ai_session_payload(sid, snap, updated_at=row.get("updated_at"))
+                        except Exception:
                             continue
-                        existing_keys.add(sig)
-                        new_events.append({
-                            "ts": ts_iso,
-                            "session_id": sid,
-                            "event_type": etype,
-                            "page": page,
-                            "element": element,
-                            "value": str(row.get("value") or ""),
-                            "extra": str(row.get("extra") or ""),
-                        })
-                for i in range(0, len(new_events), 100):
-                    client.table("session_events").insert(new_events[i : i + 100]).execute()
-                    summary["session_events"] += len(new_events[i : i + 100])
-            except Exception as exc:
-                print(f"[SUPABASE SESSION] session_events backfill error: {exc}")
 
-    return summary
+            if ai_dir.is_dir():
+                for fp in sorted(ai_dir.glob("*.json")):
+                    if fp.name.startswith(".") or fp.stem in ai_by_sid:
+                        continue
+                    try:
+                        snap = json.loads(fp.read_text(encoding="utf-8"))
+                        if isinstance(snap, dict):
+                            ai_by_sid[fp.stem] = build_ai_session_payload(fp.stem, snap, updated_at=fp.stat().st_mtime)
+                    except Exception:
+                        continue
+
+            if ai_by_sid:
+                try:
+                    summary["ai_sessions"] = _upsert_batches(client, "ai_sessions", list(ai_by_sid.values()), on_conflict="session_id", batch_size=25)
+                    watermarks["ai_sessions"] = ai_digest
+                    wm_dirty = True
+                except Exception as exc:
+                    print(f"[SUPABASE SESSION] ai_sessions batch error: {exc}")
+
+        # Backfill session_events.csv only when digest changes
+        if include_csv_events:
+            csv_path = data_root / "session_events.csv"
+            ev_digest = _file_md5(csv_path)
+            if csv_path.is_file() and (force or ev_digest != watermarks.get("session_events")):
+                try:
+                    existing_keys = set()
+                    offset = 0
+                    while True:
+                        rem = client.table("session_events").select("ts,session_id,event_type,page,element").range(offset, offset + 999).execute().data or []
+                        for ev in rem:
+                            existing_keys.add((
+                                _iso_utc(ev.get("ts")) or str(ev.get("ts") or ""),
+                                str(ev.get("session_id") or ""),
+                                str(ev.get("event_type") or ""),
+                                str(ev.get("page") or ""),
+                                str(ev.get("element") or ""),
+                            ))
+                        if len(rem) < 1000:
+                            break
+                        offset += 1000
+
+                    new_events: List[Dict[str, Any]] = []
+                    with open(csv_path, "r", newline="", encoding="utf-8", errors="ignore") as f:
+                        for row in csv.DictReader(f):
+                            sid = str(row.get("session_id") or "").strip()
+                            etype = str(row.get("event_type") or "").strip()
+                            if not sid or not etype:
+                                continue
+                            ts_iso = _iso_utc(row.get("ts"), default_now=True)
+                            page = str(row.get("page") or "")
+                            element = str(row.get("element") or "")
+                            sig = (ts_iso or "", sid, etype, page, element)
+                            if sig in existing_keys:
+                                continue
+                            existing_keys.add(sig)
+                            new_events.append({
+                                "ts": ts_iso,
+                                "session_id": sid,
+                                "event_type": etype,
+                                "page": page,
+                                "element": element,
+                                "value": str(row.get("value") or ""),
+                                "extra": str(row.get("extra") or ""),
+                            })
+                    for i in range(0, len(new_events), 100):
+                        client.table("session_events").insert(new_events[i : i + 100]).execute()
+                        summary["session_events"] += len(new_events[i : i + 100])
+                    watermarks["session_events"] = ev_digest
+                    wm_dirty = True
+                except Exception as exc:
+                    print(f"[SUPABASE SESSION] session_events backfill error: {exc}")
+
+        if wm_dirty:
+            _save_sync_watermarks(watermarks)
+
+        return summary

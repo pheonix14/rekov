@@ -56,6 +56,13 @@ export interface ScreenContext {
   selected_doctor?: string;
 }
 
+export interface DecodedNoteResult {
+  text: string;
+  engine: string;
+  durationSec: number;
+  sent: boolean;
+}
+
 interface VoiceCallContextType {
   isCallActive: boolean;
   callStatus: CallStatus;
@@ -98,6 +105,15 @@ interface VoiceCallContextType {
   dismissPhraseGate: () => void;
   listen247: boolean;
   aiMode: 'local' | 'huggingface' | 'simple';
+  isRecordingNote: boolean;
+  isDecodingNote: boolean;
+  noteDurationSec: number;
+  noteError: string | null;
+  lastDecodedNote: DecodedNoteResult | null;
+  clearNoteFeedback: () => void;
+  startNoteRecording: () => Promise<void>;
+  stopNoteRecording: (options?: { sendToChat?: boolean }) => Promise<DecodedNoteResult | null>;
+  cancelNoteRecording: () => Promise<void>;
 }
 
 const NOISE_FILLERS = new Set([
@@ -170,6 +186,41 @@ function downsampleTo16kInt16(input: Float32Array, sourceRate: number): Int16Arr
   }
 
   return out;
+}
+
+/**
+ * Wrap concatenated 16kHz 16-bit mono PCM chunks in a standard RIFF WAV container
+ * so the backend decodes recorded voice notes natively without lossy recompression.
+ */
+function encodeWav16k(chunks: Int16Array[]): Blob {
+  let totalSamples = 0;
+  for (const c of chunks) totalSamples += c.length;
+  const dataByteLen = totalSamples * 2;
+  const buf = new ArrayBuffer(44 + dataByteLen);
+  const view = new DataView(buf);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataByteLen, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 16000, true);
+  view.setUint32(28, 32000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataByteLen, true);
+  const dst = new Int16Array(buf, 44, totalSamples);
+  let offset = 0;
+  for (const c of chunks) {
+    dst.set(c, offset);
+    offset += c.length;
+  }
+  return new Blob([buf], { type: 'audio/wav' });
 }
 
 function getWsBaseUrl(): string {
@@ -340,6 +391,27 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const sessionIdRef = useRef<string>('');
   const messagesRef = useRef<ChatMessage[]>([]);
   const latestTicketRef = useRef<any | null>(null);
+
+  // Voice Note (record-first, batch-decode) state & refs
+  const [isRecordingNote, setIsRecordingNote] = useState<boolean>(false);
+  const [isDecodingNote, setIsDecodingNote] = useState<boolean>(false);
+  const [noteDurationSec, setNoteDurationSec] = useState<number>(0);
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [lastDecodedNote, setLastDecodedNote] = useState<DecodedNoteResult | null>(null);
+  const isRecordingNoteRef = useRef<boolean>(false);
+  const isDecodingNoteRef = useRef<boolean>(false);
+  const noteSeqRef = useRef<number>(0);
+  const noteRecordModeRef = useRef<'browser' | 'host_mic' | null>(null);
+  const noteStreamRef = useRef<MediaStream | null>(null);
+  const noteAudioCtxRef = useRef<AudioContext | null>(null);
+  const noteProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const noteChunksRef = useRef<Int16Array[]>([]);
+  const noteNonZeroFramesRef = useRef<number>(0);
+  const noteTimerRef = useRef<any>(null);
+  const noteSilenceWatchTimerRef = useRef<any>(null);
+  const noteHostPollRef = useRef<any>(null);
+  const wasMutedBeforeNoteRef = useRef<boolean>(false);
+  const cancelNoteRecordingRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     isCallActiveRef.current = isCallActive;
@@ -717,6 +789,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       if (!listen247Ref.current && !isCallActiveRef.current) return;
       if (isMutedRef.current) return;
+      if (isRecordingNoteRef.current || isDecodingNoteRef.current) return;
       if (isConnectingRef.current) return;
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return;
 
@@ -1212,6 +1285,9 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!isCallActiveRef.current && !listen247Ref.current) {
         return;
       }
+      if (isRecordingNoteRef.current || isDecodingNoteRef.current) {
+        return;
+      }
       if (!isMutedRef.current && !isConnectingRef.current) {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
           connectAlwaysOnListener();
@@ -1226,6 +1302,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (typeof window === 'undefined') return;
     const handleGesture = () => {
       if (isReceptionistRef.current || isReceptionistSession(pathname)) return;
+      if (isRecordingNoteRef.current || isDecodingNoteRef.current) return;
       if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
         audioCtxRef.current.resume().catch(() => {});
       }
@@ -1331,6 +1408,9 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [pathname, connectAlwaysOnListener, speakAIResponse]);
 
   const endCall = useCallback(() => {
+    if (isRecordingNoteRef.current) {
+      void cancelNoteRecordingRef.current();
+    }
     setIsCallActive(false);
     isCallActiveRef.current = false;
     setPhraseGatePending(false);
@@ -1464,6 +1544,9 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setIsMuted(nextMute);
     isMutedRef.current = nextMute;
     if (nextMute) {
+      if (isRecordingNoteRef.current) {
+        void cancelNoteRecordingRef.current();
+      }
       setCallStatus('MUTED');
       setLiveTranscript('');
       cleanupAudioPipeline();
@@ -1554,6 +1637,371 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     },
     [processUserMessage]
+  );
+
+  const cleanupNoteAudioNodes = useCallback(() => {
+    if (noteTimerRef.current) {
+      clearInterval(noteTimerRef.current);
+      noteTimerRef.current = null;
+    }
+    if (noteSilenceWatchTimerRef.current) {
+      clearTimeout(noteSilenceWatchTimerRef.current);
+      noteSilenceWatchTimerRef.current = null;
+    }
+    if (noteHostPollRef.current) {
+      clearInterval(noteHostPollRef.current);
+      noteHostPollRef.current = null;
+    }
+    if (noteProcessorRef.current) {
+      try {
+        noteProcessorRef.current.disconnect();
+      } catch {}
+      noteProcessorRef.current.onaudioprocess = null;
+      noteProcessorRef.current = null;
+    }
+    if (noteAudioCtxRef.current) {
+      try {
+        noteAudioCtxRef.current.close();
+      } catch {}
+      noteAudioCtxRef.current = null;
+    }
+    if (noteStreamRef.current) {
+      try {
+        noteStreamRef.current.getTracks().forEach(t => t.stop());
+      } catch {}
+      noteStreamRef.current = null;
+    }
+    setMicLevel(0);
+  }, []);
+
+  const clearNoteFeedback = useCallback(() => {
+    setNoteError(null);
+    setLastDecodedNote(null);
+  }, []);
+
+  const resumeRealtimeAfterNote = useCallback(() => {
+    if (
+      !wasMutedBeforeNoteRef.current &&
+      !isMutedRef.current &&
+      !isReceptionistRef.current &&
+      !isReceptionistSession(pathname) &&
+      (isCallActiveRef.current || listen247Ref.current)
+    ) {
+      setCallStatus(isCallActiveRef.current ? 'LISTENING' : 'STANDBY');
+      connectAlwaysOnListener();
+    } else if (wasMutedBeforeNoteRef.current || isMutedRef.current) {
+      setCallStatus('MUTED');
+    } else if (!isCallActiveRef.current) {
+      setCallStatus(listen247Ref.current ? 'STANDBY' : 'IDLE');
+    }
+  }, [pathname, connectAlwaysOnListener]);
+
+  const startNoteRecording = useCallback(async () => {
+    if (typeof window === 'undefined') return;
+    if (isRecordingNoteRef.current || isDecodingNoteRef.current) return;
+    if (isReceptionistRef.current || isReceptionistSession(pathname)) return;
+
+    const mySeq = ++noteSeqRef.current;
+    // Stop any AI TTS playback so note microphone captures clean speech immediately
+    cancelCurrentTTS();
+    speakSeqRef.current += 1;
+    isSpeakingRef.current = false;
+    if (ttsWatchdogRef.current) {
+      clearTimeout(ttsWatchdogRef.current);
+      ttsWatchdogRef.current = null;
+    }
+    if (hearingDecayRef.current) {
+      clearTimeout(hearingDecayRef.current);
+      hearingDecayRef.current = null;
+    }
+    setIsHearingUser(false);
+    setLiveTranscript('');
+    setProcessingText('');
+    setNoteError(null);
+    setLastDecodedNote(null);
+
+    wasMutedBeforeNoteRef.current = isMutedRef.current;
+    isRecordingNoteRef.current = true;
+    setIsRecordingNote(true);
+    setNoteDurationSec(0);
+    noteChunksRef.current = [];
+    noteNonZeroFramesRef.current = 0;
+
+    // Halt real-time STT WebSocket so nothing auto-cuts off or interferes during note capture
+    cleanupAudioPipeline();
+
+    const origin = window.location.origin;
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
+
+    const startDurationTimer = () => {
+      const startedAt = Date.now();
+      if (noteTimerRef.current) clearInterval(noteTimerRef.current);
+      noteTimerRef.current = setInterval(() => {
+        setNoteDurationSec(Math.floor((Date.now() - startedAt) / 1000));
+      }, 400);
+    };
+
+    const startHostMicNote = async () => {
+      try {
+        const res = await fetch(`${apiUrl}/ai_voice/notes/start`, { method: 'POST' });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData?.detail || 'Host microphone note recording unavailable');
+        }
+        if (!isRecordingNoteRef.current || mySeq !== noteSeqRef.current) {
+          fetch(`${apiUrl}/ai_voice/notes/cancel`, { method: 'POST' }).catch(() => {});
+          return;
+        }
+        noteRecordModeRef.current = 'host_mic';
+        startDurationTimer();
+        if (noteHostPollRef.current) clearInterval(noteHostPollRef.current);
+        noteHostPollRef.current = setInterval(async () => {
+          if (!isRecordingNoteRef.current || mySeq !== noteSeqRef.current) return;
+          try {
+            const st = await fetch(`${apiUrl}/ai_voice/notes/status`);
+            if (st.ok) {
+              const d = await st.json();
+              if (typeof d.rms === 'number') setMicLevel(Math.min(100, Math.round(d.rms)));
+              if (typeof d.duration_sec === 'number') {
+                setNoteDurationSec(Math.floor(d.duration_sec));
+              }
+            }
+          } catch {}
+        }, 240);
+      } catch (err: any) {
+        isRecordingNoteRef.current = false;
+        setIsRecordingNote(false);
+        cleanupNoteAudioNodes();
+        noteRecordModeRef.current = null;
+        setNoteError(err?.message || 'Could not start microphone for Note');
+        resumeRealtimeAfterNote();
+      }
+    };
+
+    const isLocalHost =
+      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+
+    if (micModeRef.current !== 'host_mic_ws' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await Promise.race([
+          navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+              channelCount: 1,
+            },
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Browser mic request timed out')), 3000)
+          ),
+        ]);
+
+        if (!isRecordingNoteRef.current || mySeq !== noteSeqRef.current) {
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
+
+        const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+        const ctx: AudioContext = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => {});
+        }
+        const source = ctx.createMediaStreamSource(stream);
+        const processor = ctx.createScriptProcessor(4096, 1, 1);
+        const silentSink = ctx.createGain();
+        silentSink.gain.value = 0;
+
+        source.connect(processor);
+        processor.connect(silentSink);
+        silentSink.connect(ctx.destination);
+
+        noteStreamRef.current = stream;
+        noteAudioCtxRef.current = ctx;
+        noteProcessorRef.current = processor;
+        noteRecordModeRef.current = 'browser';
+
+        processor.onaudioprocess = ev => {
+          if (!isRecordingNoteRef.current || mySeq !== noteSeqRef.current) return;
+          const inputData = ev.inputBuffer.getChannelData(0);
+          let sum = 0;
+          for (let i = 0; i < inputData.length; i += 4) {
+            sum += inputData[i] * inputData[i];
+          }
+          const rms = Math.sqrt(sum / Math.max(1, inputData.length / 4));
+          if (rms > 0.00002) {
+            noteNonZeroFramesRef.current += 1;
+          }
+          setMicLevel(Math.min(100, Math.round(rms * 900)));
+          noteChunksRef.current.push(downsampleTo16kInt16(inputData, ctx.sampleRate));
+        };
+
+        startDurationTimer();
+
+        // Rescue blocked/zero-frame browser streams (e.g., Brave Shields) on localhost when browser mic hasn't been proven live
+        if (micModeRef.current !== 'browser_ws' || nonZeroFramesRef.current === 0) {
+          noteSilenceWatchTimerRef.current = setTimeout(() => {
+            if (
+              isLocalHost &&
+              isRecordingNoteRef.current &&
+              mySeq === noteSeqRef.current &&
+              noteRecordModeRef.current === 'browser' &&
+              noteNonZeroFramesRef.current === 0
+            ) {
+              cleanupNoteAudioNodes();
+              noteChunksRef.current = [];
+              void startHostMicNote();
+            }
+          }, 2200);
+        }
+        return;
+      } catch (err: any) {
+        cleanupNoteAudioNodes();
+        if (isLocalHost) {
+          await startHostMicNote();
+          return;
+        }
+        isRecordingNoteRef.current = false;
+        setIsRecordingNote(false);
+        noteRecordModeRef.current = null;
+        setNoteError(
+          err?.name === 'NotAllowedError'
+            ? 'Microphone permission denied — allow mic access to record a Note.'
+            : (err?.message || 'Microphone unavailable')
+        );
+        resumeRealtimeAfterNote();
+        return;
+      }
+    }
+
+    await startHostMicNote();
+  }, [pathname, cleanupAudioPipeline, cleanupNoteAudioNodes, resumeRealtimeAfterNote]);
+
+  const cancelNoteRecording = useCallback(async () => {
+    noteSeqRef.current += 1;
+    const mode = noteRecordModeRef.current;
+    isRecordingNoteRef.current = false;
+    setIsRecordingNote(false);
+    cleanupNoteAudioNodes();
+    noteChunksRef.current = [];
+    noteRecordModeRef.current = null;
+    setNoteDurationSec(0);
+    setNoteError(null);
+    if (mode === 'host_mic' && typeof window !== 'undefined') {
+      const origin = window.location.origin;
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
+      fetch(`${apiUrl}/ai_voice/notes/cancel`, { method: 'POST' }).catch(() => {});
+    }
+    resumeRealtimeAfterNote();
+  }, [cleanupNoteAudioNodes, resumeRealtimeAfterNote]);
+
+  cancelNoteRecordingRef.current = cancelNoteRecording;
+
+  const stopNoteRecording = useCallback(
+    async (options?: { sendToChat?: boolean }): Promise<DecodedNoteResult | null> => {
+      if (!isRecordingNoteRef.current) return null;
+
+      noteSeqRef.current += 1;
+      const mode = noteRecordModeRef.current;
+      const chunks = noteChunksRef.current;
+      const recordedSec = Math.max(1, noteDurationSec);
+
+      isRecordingNoteRef.current = false;
+      setIsRecordingNote(false);
+      isDecodingNoteRef.current = true;
+      setIsDecodingNote(true);
+
+      cleanupNoteAudioNodes();
+      noteChunksRef.current = [];
+      noteRecordModeRef.current = null;
+
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
+
+      let decodedText = '';
+      let decodedEngine = 'none';
+      let durationOut = recordedSec;
+
+      try {
+        if (mode === 'browser') {
+          if (chunks.length > 0) {
+            const wavBlob = encodeWav16k(chunks);
+            const fd = new FormData();
+            fd.append('file', wavBlob, 'voice_note.wav');
+            fd.append('lang', speechLangRef.current || 'en-IN');
+            fd.append('intake_stage', intakeStageRef.current || 'START');
+            fd.append('mode', 'note');
+
+            const res = await fetch(`${apiUrl}/ai_voice/transcribe`, {
+              method: 'POST',
+              body: fd,
+              signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(25000) : undefined,
+            });
+            if (!res.ok) throw new Error(`Decode failed (${res.status})`);
+            const data = await res.json();
+            decodedText = (data?.text || '').trim();
+            decodedEngine = String(data?.engine || 'stt');
+            if (typeof data?.duration_sec === 'number' && data.duration_sec > 0) {
+              durationOut = data.duration_sec;
+            }
+          }
+        } else if (mode === 'host_mic') {
+          const res = await fetch(`${apiUrl}/ai_voice/notes/stop`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              lang: speechLangRef.current || 'en-IN',
+              intake_stage: intakeStageRef.current || 'START',
+            }),
+            signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(25000) : undefined,
+          });
+          if (!res.ok) throw new Error(`Decode failed (${res.status})`);
+          const data = await res.json();
+          decodedText = (data?.text || '').trim();
+          decodedEngine = String(data?.engine || 'stt');
+          if (typeof data?.duration_sec === 'number' && data.duration_sec > 0) {
+            durationOut = data.duration_sec;
+          }
+        }
+      } catch (err: any) {
+        setNoteError(err?.message || 'Failed to decode voice note');
+        isDecodingNoteRef.current = false;
+        setIsDecodingNote(false);
+        setNoteDurationSec(0);
+        resumeRealtimeAfterNote();
+        return null;
+      }
+
+      isDecodingNoteRef.current = false;
+      setIsDecodingNote(false);
+      setNoteDurationSec(0);
+
+      if (!decodedText) {
+        setNoteError(`No clear speech detected in ${durationOut}s note — try again.`);
+        resumeRealtimeAfterNote();
+        return null;
+      }
+
+      const result: DecodedNoteResult = {
+        text: decodedText,
+        engine: decodedEngine,
+        durationSec: durationOut,
+        sent: Boolean(options?.sendToChat),
+      };
+      setNoteError(null);
+      setLastDecodedNote(result);
+
+      if (options?.sendToChat) {
+        if (!isCallActiveRef.current) {
+          startCallRef.current({ skipGreet: true });
+        }
+        await processUserMessage(decodedText);
+      }
+
+      resumeRealtimeAfterNote();
+      return result;
+    },
+    [noteDurationSec, cleanupNoteAudioNodes, processUserMessage, resumeRealtimeAfterNote]
   );
 
   const flushSpeech = useCallback(() => {
@@ -1660,6 +2108,15 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         dismissPhraseGate,
         listen247,
         aiMode,
+        isRecordingNote,
+        isDecodingNote,
+        noteDurationSec,
+        noteError,
+        lastDecodedNote,
+        clearNoteFeedback,
+        startNoteRecording,
+        stopNoteRecording,
+        cancelNoteRecording,
       }}
     >
       {children}

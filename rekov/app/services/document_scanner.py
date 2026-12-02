@@ -535,6 +535,48 @@ def _clean_name_candidate(raw: str, allow_doctor_line: bool = False) -> str:
     return candidate
 
 
+def _extract_medications_from_text(lines: List[str], vlm_meds: Any = None) -> List[str]:
+    """Extract probable prescribed medications/dosage instructions from OCR lines and VLM fields."""
+    meds: List[str] = []
+    seen: set[str] = set()
+
+    def _add(item: str) -> None:
+        cleaned = re.sub(r"\s+", " ", str(item or "")).strip(" -:;•*")
+        if len(cleaned) < 3 or len(cleaned) > 90:
+            return
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            meds.append(cleaned)
+
+    if isinstance(vlm_meds, list):
+        for m in vlm_meds:
+            _add(str(m))
+    elif isinstance(vlm_meds, str):
+        for part in re.split(r"[\n,;]+", vlm_meds):
+            _add(part)
+
+    med_prefix_re = re.compile(
+        r"^(?:\d+[\.\)]\s*)?(?:Tab\.?|Cap\.?|Syr\.?|Syrup|Inj\.?|Drop[s]?|Oint\.?|Cream|Gel|Inhaler|Neb\.?|Tablet|Capsule|Rx\b)",
+        re.IGNORECASE,
+    )
+    med_dose_re = re.compile(
+        r"(?:\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu)\b|\b(?:OD|BD|TDS|TID|QID|HS|SOS|PRN)\b|\b[01]-[01]-[01]\b)",
+        re.IGNORECASE,
+    )
+    skip_re = re.compile(r"clinic|hospital|pharmacy|timing|monday|sunday|phone|mob|address|reg\.?\s*no", re.IGNORECASE)
+
+    for ln in lines:
+        if skip_re.search(ln):
+            continue
+        if med_prefix_re.search(ln) or med_dose_re.search(ln):
+            _add(ln)
+            if len(meds) >= 12:
+                break
+
+    return meds[:12]
+
+
 def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fields: Optional[dict] = None) -> Dict[str, Any]:
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
     vlm = vlm_fields or {}
@@ -802,6 +844,8 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
             raw_sym = m_sym.group(1).strip()
             symptoms = [s.strip() for s in re.split(r"[,;]", raw_sym) if s.strip()][:5]
 
+    medications = _extract_medications_from_text(lines, vlm.get("medications"))
+
     department_id = ""
     department_name = ""
     doctor_id = ""
@@ -886,6 +930,8 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
         classified_fields.append({"label": "SpO2", "value": f"{vitals['spo2']}%", "group": "clinical"})
     if symptoms:
         classified_fields.append({"label": "Symptoms", "value": ", ".join(symptoms[:3]), "group": "clinical"})
+    if medications:
+        classified_fields.append({"label": "Medications", "value": ", ".join(medications[:3]), "group": "clinical"})
 
     needs_handwriting_review = bool(is_clinical and not patient_name)
 
@@ -910,6 +956,7 @@ def _extract_fields(text: str, qr_fields: Dict[str, Any], doc_type: str, vlm_fie
         "matched_department_db": matched_department_db,
         "vitals": vitals or None,
         "symptoms": symptoms,
+        "medications": medications,
         "needs_review": needs_handwriting_review,
         "classified_fields": classified_fields,
     }
@@ -930,8 +977,12 @@ def scan_document_bytes(
     img = None
 
     is_pdf = filename.lower().endswith(".pdf") or content_type == "application/pdf"
+    is_text = filename.lower().endswith((".txt", ".md", ".csv", ".log")) or content_type.startswith("text/")
     if is_pdf:
         raw_text, qr_text, engine = _extract_from_pdf(file_bytes)
+    elif is_text:
+        raw_text = file_bytes.decode("utf-8", errors="ignore").strip()
+        engine = "plain_text"
     else:
         arr = np.frombuffer(file_bytes, np.uint8)
         img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
@@ -976,7 +1027,7 @@ def build_compact_scan_summary(scan: Optional[Dict[str, Any]]) -> Dict[str, Any]
     """Return a JSON-safe compact metadata summary of a scanned document for ticket/session persistence."""
     if not isinstance(scan, dict) or not scan:
         return {}
-    raw_excerpt = re.sub(r"\s+", " ", str(scan.get("raw_text") or "")).strip()[:280]
+    raw_excerpt = re.sub(r"\s+", " ", str(scan.get("raw_text") or "")).strip()[:800]
     summary = {
         "document_type": scan.get("document_type"),
         "category": scan.get("category"),
@@ -990,6 +1041,7 @@ def build_compact_scan_summary(scan: Optional[Dict[str, Any]]) -> Dict[str, Any]
         "doc_gender": scan.get("gender"),
         "vitals": scan.get("vitals"),
         "symptoms": scan.get("symptoms") or [],
+        "medications": scan.get("medications") or [],
         "needs_review": bool(scan.get("needs_review")),
         "ocr_excerpt": raw_excerpt or None,
     }

@@ -22,6 +22,7 @@ from tgbot.client import TelegramBotClient
 from tgbot.config import get_telegram_config
 from tgbot.handler import handle_telegram_update
 from tgbot.storage import get_telegram_outbox, list_user_profiles
+from rekovbot.brand_assets import sync_telegram_profile_photo_if_needed
 
 BOT_COMMANDS: List[Dict[str, str]] = [
     {"command": "start", "description": "Start MediVERSE patient registration"},
@@ -57,8 +58,22 @@ class TelegramBotRunner:
         # Clear any old webhook cleanly so getUpdates never hits 409 Conflict
         tg.delete_webhook(drop_pending_updates=False)
         tg.set_my_commands(BOT_COMMANDS)
+        try:
+            sync_telegram_profile_photo_if_needed(tg)
+        except Exception:
+            pass
 
         while not self._stop_event.is_set():
+            if not self._bot_info:
+                me = tg.get_me()
+                if me.get("ok"):
+                    self._bot_info = me.get("result") or {}
+                    tg.delete_webhook(drop_pending_updates=False)
+                    tg.set_my_commands(BOT_COMMANDS)
+                    try:
+                        sync_telegram_profile_photo_if_needed(tg)
+                    except Exception:
+                        pass
             res = tg.get_updates(offset=self._offset, timeout=poll_timeout)
             if not res.get("ok"):
                 err_code = res.get("error_code")
@@ -108,18 +123,30 @@ class TelegramBotRunner:
                 return {"ok": True, "already_running": True, "status": self.status()}
 
             tg = TelegramBotClient(token=token)
-            me = tg.get_me()
+            me: Dict[str, Any] = {}
+            for attempt in range(3):
+                me = tg.get_me()
+                if me.get("ok") or me.get("error_code") in (401, 404):
+                    break
+                if attempt < 2:
+                    time.sleep(1.0 * (attempt + 1))
+
             if not me.get("ok"):
                 err = str(me.get("description") or me.get("reason") or "Failed Telegram getMe")
                 self._last_error = err
-                return {"ok": False, "reason": err, "status": self.status()}
+                if me.get("error_code") in (401, 404):
+                    return {"ok": False, "reason": err, "status": self.status()}
+                print(f"[TGBOT] Transient getMe error at startup ({err}); starting poller with lazy retry...")
+                self._bot_info = {}
+            else:
+                self._bot_info = me.get("result") or {}
 
-            self._bot_info = me.get("result") or {}
             self._stop_event.clear()
             self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tgbot-worker")
             self._running = True
             self._started_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            self._last_error = ""
+            if me.get("ok"):
+                self._last_error = ""
             self._thread = threading.Thread(
                 target=self._run_loop,
                 args=(token, int(cfg.get("poll_timeout") or 25)),
@@ -213,6 +240,10 @@ def start_telegram_bot_if_configured() -> Dict[str, Any]:
     if cfg["effective_mode"] == "webhook" and cfg["public_url"].startswith("https://"):
         tg = TelegramBotClient(token=cfg["bot_token"])
         tg.set_my_commands(BOT_COMMANDS)
+        try:
+            sync_telegram_profile_photo_if_needed(tg)
+        except Exception:
+            pass
         wh_url = f"{cfg['public_url']}/api/v1/bot/telegram/webhook"
         res = tg.set_webhook(wh_url, secret_token=cfg.get("webhook_secret") or None)
         print(f"[TGBOT] Webhook registration ({wh_url}): ok={res.get('ok')}")

@@ -2,7 +2,7 @@
 rekov/app/services/receptionist_ai.py
 ====================================
 Resilient AI Helper & Qwen Whole-Database Engine for the Receptionist Control Desk.
-Reads SQLite TicketModel, offline JSON backups, receipts.csv, doctors.csv,
+Reads Pure-CSV tickets.csv, consolidated CSV backups, receipts.csv, doctors.csv,
 departments.csv, combos.csv, non-sensitive receptionists.csv metadata, and
 session_events.csv to answer receptionist questions accurately per database records.
 """
@@ -45,9 +45,11 @@ def _strip_emojis(text: str) -> str:
 
 
 def _load_all_tickets_resilient() -> Tuple[List[dict], str]:
-    """Collect ALL tickets from SQLite first, then offline JSON archives & receipts.csv."""
+    """Collect ALL tickets from primary tickets.csv store, CSV archives/backups, and receipts.csv."""
+    from app.services.csv_backup_service import get_backup_dir, get_tickets_archive_csv, read_csv_rows
+
     by_key: Dict[str, dict] = {}
-    source_used = "sqlite"
+    source_used = "csv"
 
     db = SessionLocal()
     try:
@@ -59,32 +61,25 @@ def _load_all_tickets_resilient() -> Tuple[List[dict], str]:
             if key:
                 by_key[key] = item
     except Exception:
-        source_used = "json_archive_fallback"
+        source_used = "csv_archive_fallback"
     finally:
         try:
             db.close()
         except Exception:
             pass
 
-    for folder, tag in ((TICKETS_DIR, "receptionist_json"), (BACKUP_OFFLINE_DIR, "offline_backup_json")):
-        if not os.path.isdir(folder):
-            continue
-        for fp in glob.glob(os.path.join(folder, "*.json")):
-            try:
-                data = json.loads(open(fp, encoding="utf-8").read())
-                if isinstance(data, dict) and (data.get("ticket_id") or data.get("token_number")):
-                    key = data.get("ticket_id") or data.get("token_number")
-                    if key not in by_key:
-                        by_key[key] = data
-                        if source_used == "sqlite" and not by_key:
-                            source_used = tag
-                elif isinstance(data, list):
-                    for row in data:
-                        if isinstance(row, dict) and (row.get("ticket_id") or row.get("token_number")):
-                            key = row.get("ticket_id") or row.get("token_number")
-                            by_key.setdefault(key, row)
-            except Exception:
-                continue
+    for csv_fp, tag in (
+        (str(get_tickets_archive_csv()), "tickets_archive_csv"),
+        (str(get_backup_dir() / "tickets_backup.csv"), "tickets_backup_csv"),
+    ):
+        if os.path.isfile(csv_fp):
+            _, csv_rows = read_csv_rows(csv_fp)
+            for row in csv_rows:
+                key = row.get("ticket_id") or row.get("token_number")
+                if key and key not in by_key:
+                    by_key[key] = dict(row)
+                    if source_used != "csv":
+                        source_used = tag
 
     receipts_csv = os.path.join(DATA_DIR, "receipts.csv")
     if os.path.isfile(receipts_csv):
@@ -104,9 +99,9 @@ def _load_all_tickets_resilient() -> Tuple[List[dict], str]:
                             "status": row.get("status", "ARCHIVED"),
                             "total_fee": float(row.get("total_fee", 0) or 0),
                             "created_at": row.get("created_at", ""),
-                            "synced": str(row.get("synced", "")).lower() == "true",
+                            "synced": str(row.get("synced", "")).lower() in ("1", "true", "yes"),
                         }
-            if source_used != "sqlite" and not by_key:
+            if source_used != "csv" and not by_key:
                 source_used = "receipts_csv_fallback"
         except Exception:
             pass
@@ -210,8 +205,8 @@ def _load_extra_db_snapshot() -> dict:
         except Exception:
             pass
 
-    backup_files = len(glob.glob(os.path.join(BACKUP_OFFLINE_DIR, "*.json"))) if os.path.isdir(BACKUP_OFFLINE_DIR) else 0
-    rec_ticket_files = len(glob.glob(os.path.join(TICKETS_DIR, "*.json"))) if os.path.isdir(TICKETS_DIR) else 0
+    backup_files = len(glob.glob(os.path.join(BACKUP_OFFLINE_DIR, "*.csv"))) if os.path.isdir(BACKUP_OFFLINE_DIR) else 0
+    rec_ticket_files = len(glob.glob(os.path.join(TICKETS_DIR, "*.csv"))) if os.path.isdir(TICKETS_DIR) else 0
     reports_dir = os.path.join(RECEPTIONIST_DIR, "reports")
     receipts_dir = os.path.join(RECEPTIONIST_DIR, "receipts")
     report_files = len(os.listdir(reports_dir)) if os.path.isdir(reports_dir) else 0
@@ -220,8 +215,8 @@ def _load_extra_db_snapshot() -> dict:
     return {
         "receptionists": staff_names,
         "session_event_count": session_event_count,
-        "backup_json_files": backup_files,
-        "archived_ticket_json_files": rec_ticket_files,
+        "backup_csv_files": backup_files,
+        "archived_ticket_csv_files": rec_ticket_files,
         "report_files": report_files,
         "receipt_files": receipt_files,
     }
@@ -296,25 +291,20 @@ def _build_full_db_context(
         "=== HOSPITAL DB FACTS ===",
         (
             f"Tickets: {metrics['total_tickets']} total | synced={metrics['synced_count']} | unsynced={metrics['unsynced_count']} | "
-            f"Revenue: total=Rs.{metrics['total_revenue']:.2f}, completed=Rs.{metrics['completed_revenue']:.2f}, active=Rs.{metrics['waiting_revenue']:.2f}"
+            f"Revenue: Rs.{metrics['total_revenue']:.0f} total, Rs.{metrics['completed_revenue']:.0f} completed, Rs.{metrics['waiting_revenue']:.0f} active"
         ),
-        f"Status counts: {json.dumps(metrics['status_counts'], ensure_ascii=False)}",
-        f"Dept ticket counts: {json.dumps(metrics['dept_counts'], ensure_ascii=False)}",
+        f"Status: {json.dumps(metrics['status_counts'], ensure_ascii=False)}",
         (
-            f"Backups/Events: {metrics['backup_json_files']} offline JSON, {metrics['archived_ticket_json_files']} archived tickets, "
-            f"{metrics['report_files']} reports, {metrics['receipt_files']} receipts, {metrics['session_event_count']} session events."
-        ),
-        f"Departments ({len(departments)}): " + ", ".join(
-            f"{d.get('name')} ({d.get('active_doctors_count', 0)} docs, {d.get('wait_time_minutes', 0)}m)"
-            for d in departments
+            f"Catalog: {len(departments)} depts, {len(combos)} combos, "
+            f"{metrics.get('backup_csv_files', 0)} backup tables, {metrics['session_event_count']} events."
         ),
     ]
 
     if combos:
         lines.append(
-            f"Health Combos ({len(combos)}): " + ", ".join(
+            "Combos: " + ", ".join(
                 f"{c.get('title', c.get('name', '?'))}=Rs.{c.get('price', '?')}"
-                for c in combos
+                for c in combos[:4]
             )
         )
 
@@ -327,9 +317,9 @@ def _build_full_db_context(
             if did and did not in seen_docs:
                 seen_docs.add(did)
                 sel_docs.append(d)
-                if len(sel_docs) >= 14:
+                if len(sel_docs) >= 5:
                     break
-        if len(sel_docs) >= 14:
+        if len(sel_docs) >= 5:
             break
 
     lines.append(f"Doctors ({metrics['available_doctors']} avail, {metrics['absent_doctors']} absent of {len(doctors)}):")
@@ -347,9 +337,9 @@ def _build_full_db_context(
             if tid and tid not in seen_ids:
                 seen_ids.add(tid)
                 selected_tickets.append(t)
-                if len(selected_tickets) >= 12:
+                if len(selected_tickets) >= 4:
                     break
-        if len(selected_tickets) >= 12:
+        if len(selected_tickets) >= 4:
             break
 
     lines.append(f"Key Tickets ({len(selected_tickets)} shown of {len(tickets)}):")
@@ -357,7 +347,7 @@ def _build_full_db_context(
         lines.append(
             f"- {t.get('token_number', '?')} | {t.get('patient_name', 'Walk-in')} | "
             f"{t.get('department_name', t.get('department_id', '?'))} | {t.get('doctor_name', '?')} | "
-            f"{t.get('status', '?')} | Rs.{t.get('total_fee', 0)} | synced={'yes' if t.get('synced') else 'no'}"
+            f"{t.get('status', '?')} | Rs.{t.get('total_fee', 0)}"
         )
 
     return "\n".join(lines)
@@ -445,6 +435,129 @@ def _match_doctors(doctors: List[dict], departments: List[dict], query: str) -> 
     return [pair[1] for pair in scored[:12]]
 
 
+def handle_doctor_db_copilot_query(
+    query: str,
+    doctor_id: Optional[str] = None,
+    doctor_name: Optional[str] = None,
+    waiting_summary: Optional[List[dict]] = None,
+    active_ticket_summary: str = "",
+    history: Optional[List[dict]] = None,
+) -> dict:
+    """Answer Doctor Desk queue/database/file-lookup queries via the shared Qwen engine."""
+    raw = (query or "").strip()
+    q = raw.lower()
+    tickets, ticket_source = _load_all_tickets_resilient()
+    doctors, doctor_source = _load_doctors_resilient()
+    departments = _load_departments_resilient()
+    combos = _load_combos_resilient()
+    extra_snapshot = _load_extra_db_snapshot()
+    metrics = _compute_db_metrics(tickets, doctors, departments, combos, extra_snapshot)
+
+    matched_tickets = _match_tickets(tickets, raw) if raw else []
+    if doctor_id and not matched_tickets:
+        matched_tickets = [
+            t for t in tickets
+            if str(t.get("doctor_id") or "").strip() == str(doctor_id).strip()
+            and str(t.get("status") or "").upper() in ("NOW_CALLING", "IN_CONSULTATION", "WAITING")
+        ][:8]
+    matched_doctors = _match_doctors(doctors, departments, raw) if raw else []
+    if not matched_doctors and any(w in q for w in ("doctor", "doctors", "absent", "available", "present", "room", "fee")):
+        matched_doctors = doctors[:8]
+
+    full_db_ctx = _build_full_db_context(
+        tickets=tickets,
+        doctors=doctors,
+        departments=departments,
+        combos=combos,
+        metrics=metrics,
+        matched_tickets=matched_tickets,
+        matched_doctors=matched_doctors,
+    )
+
+    waiting_lines: List[str] = []
+    for idx, w in enumerate((waiting_summary or [])[:5], start=1):
+        dnames = [str(x) for x in (w.get("doc_names") or []) if x]
+        doc_txt = f", files={len(dnames)} ({', '.join(dnames)})" if dnames else (
+            f", files={w.get('docs_count', 0)}" if w.get("docs_count") else ", no files"
+        )
+        waiting_lines.append(
+            f"{idx}. {w.get('token_number', '?')} | {w.get('patient_name', 'Patient')} | "
+            f"{w.get('priority_level', 'STANDARD')} ({w.get('triage_score', 1)}/10){doc_txt}"
+        )
+
+    extra_blocks: List[str] = [full_db_ctx]
+    if doctor_name or doctor_id:
+        extra_blocks.append(f"DOCTOR: {doctor_name or doctor_id}")
+    if active_ticket_summary and any(k in q for k in ("current", "active", "patient", "this", "vital", "med", "brief")):
+        extra_blocks.append(f"ACTIVE PATIENT:\n{active_ticket_summary}")
+    if waiting_lines:
+        extra_blocks.append("WAITING QUEUE:\n" + "\n".join(waiting_lines))
+
+    sys_p = (
+        "You are Qwen, the shared MediVERSE hospital AI assistant for Receptionist & Doctor Desk. "
+        "Answer accurately in 1-3 short sentences using ONLY the records below (zero emojis, never invent records).\n\n"
+        + "\n\n".join(extra_blocks)
+    )
+    ans, backend_lbl = run_qwen_chat(
+        system_prompt=sys_p,
+        user_message=raw or "Summarize my waiting queue and hospital database status.",
+        history=history,
+        max_new_tokens=96,
+        max_history=3,
+    )
+    if ans:
+        return {
+            "reply": ans,
+            "source": backend_lbl,
+            "tickets": matched_tickets[:8],
+            "doctors": matched_doctors[:8],
+            "metrics": metrics,
+        }
+
+    # Deterministic waiting-queue + DB fallback when Qwen is warming or offline
+    wants_files_lookup = bool(re.search(r"\b(?:file|files|doc|docs|document|documents|attach|attached|report|reports)\b", q))
+    if waiting_summary and wants_files_lookup:
+        with_files = [w for w in waiting_summary if (w.get("docs_count") or 0) > 0]
+        if with_files:
+            file_lines = [
+                f"- {w.get('token_number')} | {w.get('patient_name')} ({w.get('docs_count')} file(s): {', '.join(w.get('doc_names') or [])})"
+                for w in with_files
+            ]
+            return {
+                "reply": "WAITING PATIENTS WITH ATTACHED FILES:\n" + "\n".join(file_lines),
+                "source": f"{ticket_source}+{doctor_source}",
+                "tickets": matched_tickets[:8],
+                "doctors": matched_doctors[:8],
+                "metrics": metrics,
+            }
+        return {
+            "reply": f"None of the {len(waiting_summary)} waiting patient(s) in your queue currently have attached files.",
+            "source": f"{ticket_source}+{doctor_source}",
+            "tickets": matched_tickets[:8],
+            "doctors": matched_doctors[:8],
+            "metrics": metrics,
+        }
+
+    det_reply = _deterministic_db_answer(
+        q=q,
+        raw=raw,
+        tickets=tickets,
+        doctors=doctors,
+        departments=departments,
+        combos=combos,
+        metrics=metrics,
+        matched_tickets=matched_tickets,
+        matched_doctors=matched_doctors,
+    )
+    return {
+        "reply": det_reply,
+        "source": f"{ticket_source}+{doctor_source}",
+        "tickets": matched_tickets[:8],
+        "doctors": matched_doctors[:8],
+        "metrics": metrics,
+    }
+
+
 def _deterministic_db_answer(
     q: str,
     raw: str,
@@ -496,8 +609,78 @@ def _deterministic_db_answer(
         f"(Active waiting: {sum(metrics['status_counts'].get(s, 0) for s in ('WAITING', 'NOW_CALLING', 'IN_CONSULTATION'))}, "
         f"Unsynced: {metrics['unsynced_count']}), {metrics['available_doctors']}/{metrics['total_doctors']} doctors available across "
         f"{metrics['total_departments']} departments, total fees Rs.{metrics['total_revenue']:.2f}, "
-        f"{metrics['backup_json_files']} offline backup snapshots."
+        f"{metrics.get('backup_csv_files', 0)} consolidated CSV backup tables."
     )
+
+
+def resolve_hf_token() -> str:
+    """Resolve configured Hugging Face token from settings or environment."""
+    tok = (
+        settings.CONFIG.get("hf_token")
+        or settings.CONFIG.get("HF_TOKEN")
+        or getattr(settings, "HF_TOKEN", "")
+        or os.getenv("HF_TOKEN")
+        or os.getenv("HF_API_TOKEN")
+        or os.getenv("HUGGINGFACE_API_KEY")
+        or ""
+    ).strip()
+    return "" if tok.startswith("YOUR_") else tok
+
+
+def run_qwen_chat(
+    system_prompt: str,
+    user_message: str,
+    history: Optional[List[dict]] = None,
+    max_new_tokens: int = 120,
+    max_history: int = 3,
+    mask_patient_name: str = "",
+    mask_patient_phone: str = "",
+    extra_pii_names: Optional[List[str]] = None,
+    offline_only: Optional[bool] = None,
+) -> Tuple[Optional[str], str]:
+    """Shared Qwen chat invocation used by both Receptionist Qwen DB Chat and Doctor AI Copilot."""
+    masked_user = str(user_message or "")
+    if mask_patient_name:
+        masked_user = masked_user.replace(mask_patient_name, "[PATIENT]")
+    if mask_patient_phone:
+        masked_user = masked_user.replace(mask_patient_phone, "[PHONE]")
+
+    clean_history: List[dict] = []
+    for item in (history or [])[-(max_history * 2):]:
+        role = item.get("role")
+        content = (item.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            if mask_patient_name:
+                content = content.replace(mask_patient_name, "[PATIENT]")
+            if mask_patient_phone:
+                content = content.replace(mask_patient_phone, "[PHONE]")
+            clean_history.append({"role": role, "content": content})
+
+    hf_token = resolve_hf_token()
+    try:
+        from app.services.ai_voice.llm_brain import generate_llm_reply
+
+        ans, backend_lbl = generate_llm_reply(
+            system_prompt=system_prompt,
+            history=clean_history,
+            user_message=masked_user,
+            hf_token=hf_token,
+            offline_only=offline_only,
+            max_new_tokens=max_new_tokens,
+            max_history=max_history,
+            force_qwen=True,
+            extra_pii_names=extra_pii_names,
+        )
+        if ans:
+            restored = _strip_emojis(ans)
+            if mask_patient_name:
+                restored = restored.replace("[PATIENT]", mask_patient_name)
+            if len(restored.strip()) < 15:
+                return None, f"qwen+{backend_lbl}:incomplete"
+            return restored, f"qwen+{backend_lbl}"
+        return None, f"qwen+{backend_lbl}"
+    except Exception:
+        return None, "qwen+error"
 
 
 def handle_receptionist_ai_query(
@@ -551,14 +734,14 @@ def handle_receptionist_ai_query(
             return {
                 "reply": f"Updated {item.get('token_number', ref)} ({item.get('patient_name', 'Patient')}) to {new_status}.",
                 "intent": "UPDATE_TICKET_STATUS",
-                "source": "sqlite",
+                "source": "csv",
                 "fallback_used": False,
                 "tickets": [item],
                 "doctors": [],
                 "mutated": True,
             }
         return {
-            "reply": f"Could not find ticket {ref} in SQLite queue to update.",
+            "reply": f"Could not find ticket {ref} in CSV queue to update.",
             "intent": "UPDATE_TICKET_STATUS",
             "source": ticket_source,
             "fallback_used": True,
@@ -644,36 +827,26 @@ def handle_receptionist_ai_query(
             matched_tickets=matched_tickets,
             matched_doctors=matched_doctors,
         )
-        hf_token = (
-            settings.CONFIG.get("hf_token")
-            or settings.CONFIG.get("HF_TOKEN")
-            or getattr(settings, "HF_TOKEN", "")
-            or os.getenv("HF_TOKEN")
-            or os.getenv("HUGGINGFACE_API_KEY")
-            or ""
-        ).strip()
         try:
-            from app.services.ai_voice.llm_brain import generate_llm_reply
             sys_p = (
                 "You are Qwen, the receptionist's hospital database assistant. "
-                "You have read the ENTIRE live database below (SQLite tickets, doctors, departments, health combos, receipts, offline backups, session events). "
+                "You have read the ENTIRE live Pure-CSV database below (tickets CSV, doctors CSV, departments CSV, health combos CSV, receipts CSV, offline CSV backups, session events CSV). "
                 "Rules: Use ZERO emojis. Answer accurately and strictly from the database records below — cite exact counts, token numbers, patient names, doctor names, rooms, statuses, and Rs. fees. "
                 "Do NOT invent records. Keep the answer clear and concise (under 110 words).\n\n"
                 f"{full_db_ctx}"
             )
-            ans, backend_lbl = generate_llm_reply(
+            ans, source_lbl = run_qwen_chat(
                 system_prompt=sys_p,
-                history=history or [],
                 user_message=raw,
-                hf_token=hf_token,
-                max_new_tokens=48,
+                history=history or [],
+                max_new_tokens=80,
                 max_history=3,
             )
             if ans:
                 return {
-                    "reply": _strip_emojis(ans),
+                    "reply": ans,
                     "intent": "QWEN_DB_QA",
-                    "source": f"qwen+{backend_lbl}",
+                    "source": source_lbl,
                     "fallback_used": False,
                     "tickets": matched_tickets[:8],
                     "doctors": matched_doctors[:8],
@@ -698,7 +871,7 @@ def handle_receptionist_ai_query(
         "reply": det_reply,
         "intent": "SEARCH" if (matched_tickets or matched_doctors) else "DB_SUMMARY",
         "source": f"{ticket_source}+{doctor_source}",
-        "fallback_used": ticket_source != "sqlite" or doctor_source != "live_queue_service",
+        "fallback_used": ticket_source != "csv" or doctor_source != "live_queue_service",
         "tickets": matched_tickets[:10],
         "doctors": matched_doctors[:10],
         "metrics": metrics,

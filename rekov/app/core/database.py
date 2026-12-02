@@ -1,121 +1,133 @@
-import os
-from sqlalchemy import create_engine, event, Column, Integer, String, Float, Boolean, DateTime
-from sqlalchemy.orm import declarative_base, sessionmaker
-from datetime import datetime, timedelta
-import json
+"""
+rekov/app/core/database.py
+==========================
+Pure-CSV Database Layer for MediVERSE / Rekov.
+All structured runtime tables live as atomic UTF-8 `.csv` files inside DATA_DIR
+(`tickets.csv`, `mobile_sessions.csv`, `bot_sessions.csv`, `whatsapp_sessions.csv`,
+`doctor_credentials.csv`) alongside catalog CSVs (`doctors.csv`, `departments.csv`,
+`combos.csv`, `receipts.csv`, `upgraded_receipts.csv`, `ai_sessions.csv`, `session_events.csv`).
+"""
 
-# Canonical database directory: always rekov/data/database
+from __future__ import annotations
+
+import csv
+import json
+import os
+import sqlite3
+from datetime import datetime, timedelta
+from typing import Any, Dict, List
+
+from app.core.csv_store import (
+    CsvColumn,
+    CsvEngine,
+    CsvModelBase,
+    CsvSession,
+    _parse_dt,
+    asc,
+    desc,
+)
+
+# Canonical database directory: always rekov/data/database unless overridden by env DATA_DIR
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DATA_DIR = os.getenv("DATA_DIR") or os.path.join(BACKEND_DIR, "data", "database")
 os.makedirs(DATA_DIR, exist_ok=True)
 
-DB_PATH = os.path.join(DATA_DIR, "local.db")
-SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
-
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL,
-    connect_args={"check_same_thread": False, "timeout": 15},
-    pool_pre_ping=True,
-)
+# CSV-first engine (zero SQLite .db creation at runtime)
+DB_PATH = os.path.join(DATA_DIR, "tickets.csv")
+engine = CsvEngine(lambda: DATA_DIR)
 
 
-@event.listens_for(engine, "connect")
-def _set_sqlite_pragmas(dbapi_connection, connection_record):
-    try:
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA synchronous=NORMAL")
-        cursor.execute("PRAGMA busy_timeout=15000")
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-    except Exception:
-        pass
+def SessionLocal() -> CsvSession:
+    return CsvSession(engine)
 
 
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = CsvModelBase
 
-Base = declarative_base()
 
-class TicketModel(Base):
+class TicketModel(CsvModelBase):
     __tablename__ = "tickets"
 
-    id = Column(Integer, primary_key=True, index=True)
-    ticket_id = Column(String, unique=True, index=True)
-    token_number = Column(String, index=True)
-    department_id = Column(String)
-    department_name = Column(String)
-    doctor_id = Column(String, nullable=True)
-    doctor_name = Column(String)
-    room_number = Column(String)
-    patient_name = Column(String)
-    patient_phone = Column(String, nullable=True)
-    patient_age = Column(Integer, nullable=True)
-    patient_gender = Column(String, nullable=True)
-    session_id = Column(String, nullable=True)
-    attached_docs = Column(String, default="[]")
-    status = Column(String, default="WAITING") # WAITING, IN_CONSULTATION, COMPLETED, CANCELLED
-    priority_level = Column(String, default="STANDARD")
-    triage_score = Column(Integer, default=1)
-    combos_selected = Column(String, default="[]") # JSON string
-    total_fee = Column(Float, default=0.0)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    expires_at = Column(DateTime, default=lambda: datetime.utcnow() + timedelta(hours=24))
-    estimated_call_time = Column(String)
-    synced = Column(Boolean, default=False) # For offline -> Supabase sync
-    receipt_pdf_url = Column(String, nullable=True) # Public URL to Supabase PDF receipt
-    call_attempts = Column(Integer, default=0)
-    last_called_at = Column(DateTime, nullable=True)
-    next_call_at = Column(DateTime, nullable=True)
-    rss_score = Column(Float, default=0.0)
-    rss_rank = Column(Integer, default=0)
-    no_show_count = Column(Integer, default=0)
-    promotion_note = Column(String, nullable=True)
+    id = CsvColumn(int, primary_key=True)
+    ticket_id = CsvColumn(str, unique=True, nullable=False, default="")
+    token_number = CsvColumn(str, nullable=False, default="")
+    department_id = CsvColumn(str, nullable=False, default="")
+    department_name = CsvColumn(str, nullable=False, default="")
+    doctor_id = CsvColumn(str, nullable=True)
+    doctor_name = CsvColumn(str, nullable=False, default="")
+    room_number = CsvColumn(str, nullable=False, default="")
+    patient_name = CsvColumn(str, nullable=False, default="")
+    patient_phone = CsvColumn(str, nullable=True)
+    patient_age = CsvColumn(int, nullable=True)
+    patient_gender = CsvColumn(str, nullable=True)
+    session_id = CsvColumn(str, nullable=True)
+    attached_docs = CsvColumn(str, nullable=False, default="[]")
+    status = CsvColumn(str, nullable=False, default="WAITING")
+    priority_level = CsvColumn(str, nullable=False, default="STANDARD")
+    triage_score = CsvColumn(int, nullable=False, default=1)
+    combos_selected = CsvColumn(str, nullable=False, default="[]")
+    total_fee = CsvColumn(float, nullable=False, default=0.0)
+    created_at = CsvColumn(datetime, nullable=False, default=datetime.utcnow)
+    expires_at = CsvColumn(datetime, nullable=True, default=lambda: datetime.utcnow() + timedelta(hours=24))
+    estimated_call_time = CsvColumn(str, nullable=True)
+    synced = CsvColumn(bool, nullable=False, default=False)
+    receipt_pdf_url = CsvColumn(str, nullable=True)
+    call_attempts = CsvColumn(int, nullable=False, default=0)
+    last_called_at = CsvColumn(datetime, nullable=True)
+    next_call_at = CsvColumn(datetime, nullable=True)
+    rss_score = CsvColumn(float, nullable=False, default=0.0)
+    rss_rank = CsvColumn(int, nullable=False, default=0)
+    no_show_count = CsvColumn(int, nullable=False, default=0)
+    promotion_note = CsvColumn(str, nullable=True)
 
-class WhatsappSession(Base):
+
+class WhatsappSession(CsvModelBase):
     __tablename__ = "whatsapp_sessions"
 
-    id = Column(Integer, primary_key=True, index=True)
-    phone_number = Column(String, index=True)
-    status = Column(String, default="pending") # pending, consumed
-    created_at = Column(DateTime, default=datetime.utcnow)
+    id = CsvColumn(int, primary_key=True)
+    phone_number = CsvColumn(str, nullable=False, default="")
+    status = CsvColumn(str, nullable=False, default="pending")
+    created_at = CsvColumn(datetime, nullable=False, default=datetime.utcnow)
 
-class BotSession(Base):
+
+class BotSession(CsvModelBase):
     __tablename__ = "bot_sessions"
 
-    id = Column(Integer, primary_key=True, index=True)
-    session_id = Column(String, unique=True, index=True)
-    platform = Column(String)  # 'telegram' or 'whatsapp'
-    chat_id = Column(String, index=True)
-    state = Column(String, default="{}")  # JSON encoded state dict
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    id = CsvColumn(int, primary_key=True)
+    session_id = CsvColumn(str, unique=True, nullable=False, default="")
+    platform = CsvColumn(str, nullable=False, default="")
+    chat_id = CsvColumn(str, nullable=False, default="")
+    state = CsvColumn(str, nullable=False, default="{}")
+    created_at = CsvColumn(datetime, nullable=False, default=datetime.utcnow)
+    updated_at = CsvColumn(datetime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
-class DoctorCredentials(Base):
+
+class DoctorCredentials(CsvModelBase):
     __tablename__ = "doctor_credentials"
 
-    id = Column(Integer, primary_key=True, index=True)
-    doctor_id = Column(String, unique=True, index=True)
-    username = Column(String)
-    password_hash = Column(String)
-    role = Column(String, default="doctor")
-    created_at = Column(DateTime, default=datetime.utcnow)
+    id = CsvColumn(int, primary_key=True)
+    doctor_id = CsvColumn(str, unique=True, nullable=False, default="")
+    username = CsvColumn(str, nullable=False, default="")
+    password_hash = CsvColumn(str, nullable=False, default="")
+    role = CsvColumn(str, nullable=False, default="doctor")
+    created_at = CsvColumn(datetime, nullable=False, default=datetime.utcnow)
 
 
-class MobileSession(Base):
+class MobileSession(CsvModelBase):
     """Pairs a kiosk session to a phone-submitted form via rotating QR code."""
     __tablename__ = "mobile_sessions"
 
-    id = Column(Integer, primary_key=True, index=True)
-    session_id = Column(String, unique=True, index=True)   # UUID shown in QR
-    status = Column(String, default="PENDING")              # PENDING | SUBMITTED | EXPIRED
-    patient_name = Column(String, nullable=True)
-    patient_phone = Column(String, nullable=True)
-    patient_dob = Column(String, nullable=True)
-    department_id = Column(String, nullable=True)
-    chief_complaint = Column(String, nullable=True)
-    documents = Column(String, default="[]")               # JSON list of {name, url, type}
-    created_at = Column(DateTime, default=datetime.utcnow)
-    expires_at = Column(DateTime, default=lambda: datetime.utcnow() + timedelta(minutes=5))
+    id = CsvColumn(int, primary_key=True)
+    session_id = CsvColumn(str, unique=True, nullable=False, default="")
+    status = CsvColumn(str, nullable=False, default="PENDING")
+    patient_name = CsvColumn(str, nullable=True)
+    patient_phone = CsvColumn(str, nullable=True)
+    patient_dob = CsvColumn(str, nullable=True)
+    department_id = CsvColumn(str, nullable=True)
+    chief_complaint = CsvColumn(str, nullable=True)
+    documents = CsvColumn(str, nullable=False, default="[]")
+    meta_json = CsvColumn(str, nullable=False, default="{}")
+    created_at = CsvColumn(datetime, nullable=False, default=datetime.utcnow)
+    expires_at = CsvColumn(datetime, nullable=True, default=lambda: datetime.utcnow() + timedelta(minutes=5))
 
 
 def _hash_password(password: str) -> str:
@@ -123,10 +135,9 @@ def _hash_password(password: str) -> str:
     return hashlib.sha256(password.encode()).hexdigest()
 
 
-def seed_doctors(db):
-    """Seed default doctor credentials if table is empty."""
-    existing = db.query(DoctorCredentials).first()
-    if existing:
+def seed_doctors(db: CsvSession) -> None:
+    """Seed default doctor credentials if credentials CSV is empty."""
+    if db.query(DoctorCredentials).first():
         return
 
     defaults = [
@@ -137,24 +148,25 @@ def seed_doctors(db):
     ]
 
     for d in defaults:
-        cred = DoctorCredentials(
-            doctor_id=d["doctor_id"],
-            username=d["username"],
-            password_hash=_hash_password(d["password"]),
+        db.add(
+            DoctorCredentials(
+                doctor_id=d["doctor_id"],
+                username=d["username"],
+                password_hash=_hash_password(d["password"]),
+            )
         )
-        db.add(cred)
     db.commit()
 
 
-def _parse_archive_dt(raw_val, fallback_mtime: float) -> datetime:
+def _parse_archive_dt(raw_val: Any, fallback_mtime: float) -> datetime:
+    if isinstance(raw_val, datetime):
+        return raw_val.replace(tzinfo=None) if raw_val.tzinfo else raw_val
     if isinstance(raw_val, str) and raw_val.strip():
-        txt = raw_val.strip()
+        parsed = _parse_dt(raw_val.strip())
+        if parsed:
+            return parsed
         try:
-            return datetime.fromisoformat(txt.replace("Z", "+00:00")).replace(tzinfo=None)
-        except Exception:
-            pass
-        try:
-            t_part = datetime.strptime(txt, "%H:%M:%S").time()
+            t_part = datetime.strptime(raw_val.strip(), "%H:%M:%S").time()
             base_date = datetime.utcfromtimestamp(fallback_mtime).date()
             return datetime.combine(base_date, t_part)
         except Exception:
@@ -169,10 +181,79 @@ def _resolve_storage_root(data_dir: str) -> str:
     return abs_dir
 
 
-def _rehydrate_tickets_from_archives(db) -> int:
-    """Restore any tickets missing from local.db using atomic disk archives (receptionist + offline backups)."""
+def _import_legacy_sqlite_if_needed(db: CsvSession) -> int:
+    """One-time lossless import from legacy local.db into Pure CSV tables when CSVs are empty."""
+    tickets_csv = os.path.join(DATA_DIR, "tickets.csv")
+    if os.path.isfile(tickets_csv) and db.query(TicketModel).first() is not None:
+        return 0
+
+    candidates = [os.path.join(DATA_DIR, "local.db")]
+    if os.path.basename(os.path.abspath(DATA_DIR)).lower() == "database":
+        parent = os.path.dirname(os.path.abspath(DATA_DIR))
+        candidates.append(os.path.join(parent, "local.db"))
+
+    sqlite_path = next((p for p in candidates if os.path.isfile(p) and os.path.getsize(p) > 0), None)
+    if not sqlite_path:
+        return 0
+
+    imported = 0
+    try:
+        conn = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        table_models = [
+            ("tickets", TicketModel, "ticket_id"),
+            ("mobile_sessions", MobileSession, "session_id"),
+            ("bot_sessions", BotSession, "session_id"),
+            ("whatsapp_sessions", WhatsappSession, "id"),
+            ("doctor_credentials", DoctorCredentials, "doctor_id"),
+        ]
+        existing_tables = {
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        for tbl_name, model_cls, uniq_key in table_models:
+            if tbl_name not in existing_tables:
+                continue
+            existing_vals = {
+                getattr(obj, uniq_key) for obj in db.query(model_cls).all() if getattr(obj, uniq_key, None) is not None
+            }
+            for row in conn.execute(f"SELECT * FROM {tbl_name}").fetchall():
+                d = dict(row)
+                uval = d.get(uniq_key)
+                if uniq_key != "id" and uval in existing_vals:
+                    continue
+                if uniq_key == "id" and uval in existing_vals:
+                    continue
+                clean_kwargs: Dict[str, Any] = {}
+                for cname, col in model_cls._csv_columns.items():
+                    if cname in d:
+                        val = d[cname]
+                        if col.col_type is datetime and isinstance(val, str):
+                            val = _parse_dt(val)
+                        elif col.col_type is bool and val is not None:
+                            val = bool(int(val)) if str(val).isdigit() else bool(val)
+                        clean_kwargs[cname] = val
+                db.add(model_cls(**clean_kwargs))
+                if uval is not None:
+                    existing_vals.add(uval)
+                imported += 1
+        conn.close()
+        if imported:
+            db.commit()
+            print(f"[CSV MIGRATE] Imported {imported} legacy row(s) from {os.path.basename(sqlite_path)} into Pure CSV store.")
+    except Exception as exc:
+        print(f"[CSV MIGRATE] SQLite import warning: {exc}")
+    return imported
+
+
+def _rehydrate_tickets_from_archives(db: CsvSession) -> int:
+    """Restore any tickets missing from tickets.csv using CSV/legacy disk archives."""
     data_parent = _resolve_storage_root(DATA_DIR)
-    archive_dirs = [
+    csv_archives = [
+        os.path.join(data_parent, "receptionist", "tickets", "tickets_archive.csv"),
+        os.path.join(os.path.dirname(data_parent), "data", "backup_offline", "tickets_backup.csv"),
+        os.path.join(data_parent, "backup_offline", "tickets_backup.csv"),
+    ]
+    json_dirs = [
         os.path.join(data_parent, "receptionist", "tickets"),
         os.path.join(data_parent, "backup_offline"),
     ]
@@ -184,7 +265,71 @@ def _rehydrate_tickets_from_archives(db) -> int:
         1: "STANDARD", "1": "STANDARD", "STANDARD": "STANDARD",
     }
 
-    for adir in archive_dirs:
+    def _absorb_record(data: Dict[str, Any], mtime: float) -> None:
+        nonlocal restored
+        tid = str(data.get("ticket_id") or "").strip()
+        tok = str(data.get("token_number") or "").strip()
+        if not tid or not tok or tid in existing_ids:
+            return
+        created_dt = _parse_archive_dt(data.get("created_at"), mtime)
+        last_called_dt = _parse_archive_dt(data.get("last_called_at"), mtime) if data.get("last_called_at") else None
+        pri_raw = data.get("priority_level", "STANDARD")
+        pri_str = pri_map.get(pri_raw, pri_map.get(str(pri_raw).upper(), "STANDARD"))
+
+        docs_val = data.get("attached_docs") or "[]"
+        combos_val = data.get("combos_selected") or "[]"
+        age_raw = data.get("patient_age")
+        age_val = int(float(age_raw)) if age_raw not in (None, "") else None
+        db.add(
+            TicketModel(
+                ticket_id=tid,
+                token_number=tok,
+                department_id=str(data.get("department_id") or "dep_gen"),
+                department_name=str(data.get("department_name") or "General Medicine"),
+                doctor_id=data.get("doctor_id") or None,
+                doctor_name=str(data.get("doctor_name") or "Duty Specialist"),
+                room_number=str(data.get("room_number") or "Desk A"),
+                patient_name=str(data.get("patient_name") or "Patient"),
+                patient_phone=data.get("patient_phone") or None,
+                patient_age=age_val,
+                patient_gender=data.get("patient_gender") or None,
+                session_id=data.get("session_id") or None,
+                attached_docs=docs_val if isinstance(docs_val, str) else json.dumps(docs_val),
+                status=str(data.get("status") or "WAITING"),
+                priority_level=pri_str,
+                triage_score=int(float(data.get("triage_score") or 1)),
+                combos_selected=combos_val if isinstance(combos_val, str) else json.dumps(combos_val),
+                total_fee=float(data.get("total_fee") or 0.0),
+                created_at=created_dt,
+                expires_at=created_dt + timedelta(hours=24),
+                estimated_call_time=data.get("estimated_call_time") or "~5-10 mins",
+                synced=str(data.get("synced", "")).lower() in ("1", "true", "yes"),
+                receipt_pdf_url=data.get("receipt_pdf_url") or None,
+                call_attempts=int(float(data.get("call_attempts") or 0)),
+                last_called_at=last_called_dt,
+                rss_score=float(data.get("rss_score") or 0.0),
+                rss_rank=int(float(data.get("rss_rank") or 0)),
+                no_show_count=int(float(data.get("no_show_count") or 0)),
+                promotion_note=data.get("promotion_note") or None,
+            )
+        )
+        existing_ids.add(tid)
+        restored += 1
+
+    # 1. Preferred consolidated CSV archives
+    for csv_fp in csv_archives:
+        if not os.path.isfile(csv_fp):
+            continue
+        try:
+            mtime = os.path.getmtime(csv_fp)
+            with open(csv_fp, "r", encoding="utf-8", errors="replace", newline="") as cf:
+                for row in csv.DictReader(cf):
+                    _absorb_record(dict(row), mtime)
+        except Exception as exc:
+            print(f"CSV archive rehydrate warning for {csv_fp}: {exc}")
+
+    # 2. Legacy per-ticket JSON archives (import only if not already in CSV)
+    for adir in json_dirs:
         if not os.path.isdir(adir):
             continue
         try:
@@ -200,125 +345,42 @@ def _rehydrate_tickets_from_archives(db) -> int:
             try:
                 with open(fpath, "r", encoding="utf-8") as rf:
                     data = json.load(rf)
-                if not isinstance(data, dict):
-                    continue
-                tid = str(data.get("ticket_id") or "").strip()
-                tok = str(data.get("token_number") or "").strip()
-                if not tid or not tok or tid in existing_ids:
-                    continue
-                mtime = os.path.getmtime(fpath)
-                created_dt = _parse_archive_dt(data.get("created_at"), mtime)
-                last_called_dt = (
-                    _parse_archive_dt(data.get("last_called_at"), mtime)
-                    if data.get("last_called_at")
-                    else None
-                )
-                pri_raw = data.get("priority_level", "STANDARD")
-                pri_str = pri_map.get(pri_raw, pri_map.get(str(pri_raw).upper(), "STANDARD"))
-
-                docs_val = data.get("attached_docs") or []
-                combos_val = data.get("combos_selected") or []
-                row = TicketModel(
-                    ticket_id=tid,
-                    token_number=tok,
-                    department_id=data.get("department_id") or "dep_gen",
-                    department_name=data.get("department_name") or "General Medicine",
-                    doctor_id=data.get("doctor_id"),
-                    doctor_name=data.get("doctor_name") or "Duty Specialist",
-                    room_number=data.get("room_number") or "Desk A",
-                    patient_name=data.get("patient_name") or "Patient",
-                    patient_phone=data.get("patient_phone"),
-                    patient_age=data.get("patient_age"),
-                    patient_gender=data.get("patient_gender"),
-                    session_id=data.get("session_id"),
-                    attached_docs=docs_val if isinstance(docs_val, str) else json.dumps(docs_val),
-                    status=data.get("status") or "WAITING",
-                    priority_level=pri_str,
-                    triage_score=int(data.get("triage_score") or 1),
-                    combos_selected=combos_val if isinstance(combos_val, str) else json.dumps(combos_val),
-                    total_fee=float(data.get("total_fee") or 0.0),
-                    created_at=created_dt,
-                    expires_at=created_dt + timedelta(hours=24),
-                    estimated_call_time=data.get("estimated_call_time") or "~5-10 mins",
-                    synced=bool(data.get("synced", False)),
-                    receipt_pdf_url=data.get("receipt_pdf_url"),
-                    call_attempts=int(data.get("call_attempts") or 0),
-                    last_called_at=last_called_dt,
-                    rss_score=float(data.get("rss_score") or 0.0),
-                    rss_rank=int(data.get("rss_rank") or 0),
-                    no_show_count=int(data.get("no_show_count") or 0),
-                    promotion_note=data.get("promotion_note"),
-                )
-                db.add(row)
-                existing_ids.add(tid)
-                restored += 1
+                if isinstance(data, dict):
+                    _absorb_record(data, os.path.getmtime(fpath))
             except Exception as exc:
                 print(f"Rehydrate warning for {fname}: {exc}")
+
     if restored:
         db.commit()
-        print(f"[DB REHYDRATE] Restored {restored} ticket(s) from disk archives into local.db")
+        print(f"[CSV REHYDRATE] Restored {restored} ticket(s) from archives into tickets.csv")
     return restored
 
 
-def init_db():
-    Base.metadata.create_all(bind=engine)
-    from sqlalchemy import inspect, text
-    try:
-        inspector = inspect(engine)
-        if "tickets" in inspector.get_table_names():
-            columns = [c["name"] for c in inspector.get_columns("tickets")]
-            with engine.connect() as conn:
-                if "patient_phone" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN patient_phone VARCHAR"))
-                if "expires_at" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN expires_at DATETIME"))
-                if "receipt_pdf_url" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN receipt_pdf_url VARCHAR"))
-                if "call_attempts" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN call_attempts INTEGER DEFAULT 0"))
-                if "last_called_at" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN last_called_at DATETIME"))
-                if "next_call_at" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN next_call_at DATETIME"))
-                if "rss_score" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN rss_score FLOAT DEFAULT 0.0"))
-                if "rss_rank" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN rss_rank INTEGER DEFAULT 0"))
-                if "no_show_count" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN no_show_count INTEGER DEFAULT 0"))
-                if "promotion_note" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN promotion_note VARCHAR"))
-                if "patient_age" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN patient_age INTEGER"))
-                if "patient_gender" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN patient_gender VARCHAR"))
-                if "session_id" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN session_id VARCHAR"))
-                if "attached_docs" not in columns:
-                    conn.execute(text("ALTER TABLE tickets ADD COLUMN attached_docs VARCHAR DEFAULT '[]'"))
-                conn.commit()
-            
-            # Clean up ONLY finished expired receipts older than 24h (never wipe active waiting/calling tickets on restart)
-            now_iso = datetime.utcnow().isoformat()
-            with engine.connect() as conn:
-                conn.execute(
-                    text(
-                        "DELETE FROM tickets "
-                        "WHERE status IN ('COMPLETED', 'CANCELLED', 'SKIPPED') "
-                        "AND expires_at IS NOT NULL AND expires_at < :now"
-                    ),
-                    {"now": now_iso},
-                )
-                conn.commit()
-    except Exception as e:
-        print(f"Migration check warning: {e}")
+def _ensure_empty_table_headers() -> None:
+    from app.core.csv_store import _ensure_csv_header, _csv_path_for
 
+    for cls in (TicketModel, WhatsappSession, BotSession, DoctorCredentials, MobileSession):
+        _ensure_csv_header(_csv_path_for(engine, cls), cls._csv_fieldnames)
+
+
+def init_db() -> None:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    _ensure_empty_table_headers()
     db = SessionLocal()
     try:
+        _import_legacy_sqlite_if_needed(db)
+        # Purge expired finished tickets (>24h old)
+        now = datetime.utcnow()
+        finished = db.query(TicketModel).filter(TicketModel.status.in_(["COMPLETED", "CANCELLED", "SKIPPED"])).all()
+        expired_ids = [t.ticket_id for t in finished if t.expires_at and t.expires_at < now]
+        if expired_ids:
+            db.query(TicketModel).filter(TicketModel.ticket_id.in_(expired_ids)).delete(synchronize_session=False)
+
         seed_doctors(db)
         _rehydrate_tickets_from_archives(db)
     finally:
         db.close()
+
 
 def get_db():
     db = SessionLocal()
@@ -326,6 +388,7 @@ def get_db():
         yield db
     finally:
         db.close()
+
 
 def purge_stale_sessions(max_age_hours: int = 24):
     """Purges BotSession rows that haven't been updated in max_age_hours."""
@@ -339,7 +402,8 @@ def purge_stale_sessions(max_age_hours: int = 24):
     finally:
         db.close()
 
-# Auto-initialize and migrate schema on module import
+
+# Auto-initialize CSV tables & migrate any legacy state on import
 try:
     init_db()
 except Exception as e:

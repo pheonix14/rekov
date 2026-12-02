@@ -97,6 +97,7 @@ def build_reply_markup(
     base_https = (public_url or "").strip().rstrip("/")
     has_https_origin = base_https.startswith("https://")
 
+    hi = str(lang or "").lower().startswith("hi")
     if stage == "ASK_PHONE":
         nav_row: List[Dict[str, str]] = []
         if isinstance(quick_replies, list):
@@ -106,10 +107,10 @@ def build_reply_markup(
                     if lbl:
                         nav_row.append({"text": lbl[:32]})
         if not nav_row:
-            nav_row = [{"text": "Main Menu"}]
+            nav_row = [{"text": "मुख्य मेनू" if hi else "Main Menu"}]
         return {
             "keyboard": [
-                [{"text": "Share My Phone Number", "request_contact": True}],
+                [{"text": "मेरा फ़ोन नंबर साझा करें" if hi else "Share My Phone Number", "request_contact": True}],
                 nav_row[:2],
             ],
             "resize_keyboard": True,
@@ -128,8 +129,8 @@ def build_reply_markup(
             rows.append([{"text": label[:52], "callback_data": f"intake:pick:{idx}"}])
         if stage == "CHECK_DOCTORS_AI":
             rows.append([
-                {"text": "Book Appointment", "callback_data": "intake:val:1"},
-                {"text": "See Existing Status", "callback_data": "intake:val:2"},
+                {"text": "अपॉइंटमेंट बुक करें" if hi else "Book Appointment", "callback_data": "intake:val:1"},
+                {"text": "मौजूदा स्टेटस देखें" if hi else "See Existing Status", "callback_data": "intake:val:2"},
             ])
         nav_btns: List[Dict[str, str]] = []
         if isinstance(quick_replies, list):

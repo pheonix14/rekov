@@ -21,6 +21,17 @@ export default function VoiceSplashScreen() {
         }} />
 
         <div style={{ position: 'relative', zIndex: 1, maxWidth: 800 }}>
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 22 }}>
+            <img
+              src="/ai-avatar.jpg"
+              alt="MediVERSE AI"
+              style={{
+                width: 104, height: 104, borderRadius: '50%', objectFit: 'cover',
+                border: '2.5px solid rgba(100, 210, 255, 0.7)',
+                boxShadow: '0 0 36px rgba(100, 210, 255, 0.35)'
+              }}
+            />
+          </div>
           <h1 style={{
             fontFamily: "'Space Grotesk'", fontSize: 'clamp(2rem, 4vw, 3rem)', fontWeight: 800,
             color: 'var(--text-primary)', marginBottom: '1rem', textTransform: 'uppercase', letterSpacing: '-0.02em'

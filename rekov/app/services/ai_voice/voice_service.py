@@ -137,12 +137,13 @@ CRITICAL RULES:
 {base_db}{recent_tickets_context}
 """
 
-# ---- Disk-Backed Persistent Session Storage (survives server restarts & page navigation) ----
+# ---- Disk-Backed Persistent CSV Session Storage (survives restarts & page navigation) ----
 AI_SESSIONS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "data" / "ai_sessions"
 if not AI_SESSIONS_DIR.parent.exists():
     AI_SESSIONS_DIR = Path.cwd() / "data" / "ai_sessions"
 AI_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
+_AI_SESSIONS_CSV_HEADERS = ["session_id", "updated_at", "state_json"]
 _sessions: Dict[str, dict] = {}
 _sessions_lock = threading.RLock()
 
@@ -151,30 +152,52 @@ def _safe_sid(session_id: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_\-]", "_", session_id)[:80] or "default"
 
 
+def _ai_sessions_csv_path() -> Path:
+    AI_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    return AI_SESSIONS_DIR / "ai_sessions.csv"
+
+
 def _load_session_disk(session_id: str) -> Optional[dict]:
+    from app.services.csv_backup_service import read_csv_rows
+
+    sid_key = str(session_id or "").strip()
+    csv_fp = _ai_sessions_csv_path()
+    _, rows = read_csv_rows(csv_fp)
+    for row in rows:
+        if row.get("session_id") in (sid_key, _safe_sid(sid_key)):
+            try:
+                data = json.loads(row.get("state_json") or "{}")
+                if isinstance(data, dict):
+                    data.setdefault("history", [])
+                    data.setdefault("pending_action", None)
+                    data.setdefault("last_suggestion", None)
+                    return data
+            except Exception:
+                pass
+
+    # One-time fallback for legacy JSON session files if present
     fp = AI_SESSIONS_DIR / f"{_safe_sid(session_id)}.json"
-    if not fp.is_file():
-        return None
-    try:
-        data = json.loads(fp.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            data.setdefault("history", [])
-            data.setdefault("pending_action", None)
-            data.setdefault("last_suggestion", None)
-            return data
-    except Exception:
-        pass
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data.setdefault("history", [])
+                data.setdefault("pending_action", None)
+                data.setdefault("last_suggestion", None)
+                return data
+        except Exception:
+            pass
     return None
 
 
 def _save_session_disk(session_id: str) -> None:
+    from app.services.csv_backup_service import upsert_csv_row
+
     with _sessions_lock:
         sess = _sessions.get(session_id)
         if not isinstance(sess, dict):
             return
-        fp = AI_SESSIONS_DIR / f"{_safe_sid(session_id)}.json"
         try:
-            AI_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
             snapshot = {
                 "history": list(sess.get("history") or [])[-40:],
                 "pending_action": sess.get("pending_action"),
@@ -194,10 +217,17 @@ def _save_session_disk(session_id: str) -> None:
                 "intake": sess.get("intake"),
                 "booked_tickets": list(sess.get("booked_tickets") or [])[-10:],
             }
-            payload = json.dumps(snapshot, ensure_ascii=False, indent=2)
-            tmp_fp = fp.with_name(f".{fp.name}.tmp.{os.getpid()}.{threading.get_ident()}")
-            tmp_fp.write_text(payload, encoding="utf-8")
-            tmp_fp.replace(fp)
+            payload = json.dumps(snapshot, ensure_ascii=False)
+            upsert_csv_row(
+                _ai_sessions_csv_path(),
+                _AI_SESSIONS_CSV_HEADERS,
+                "session_id",
+                {
+                    "session_id": str(session_id),
+                    "updated_at": datetime.utcnow().isoformat() + "Z",
+                    "state_json": payload,
+                },
+            )
             try:
                 from app.services.session_sync import sync_ai_session_async
                 sync_ai_session_async(session_id, snapshot)
@@ -868,23 +898,23 @@ def start_guided_greeting(
     lang: str = "en-IN",
     reset: bool = False,
 ) -> dict:
-    """Start at the interactive Main Menu (1. Booking, 2. See Existing Status, 3. Check Doctors) with clickable options."""
-    from app.services.ai_voice.intake_flow import MENU_QUICK_REPLIES, _menu_reply_text
+    """Start at Question 0 (Language: English / Hindi) with clickable options."""
+    from app.services.ai_voice.intake_flow import LANGUAGE_QUICK_REPLIES, _language_prompt_text
 
     sid, history = get_or_create_session(session_id)
     sess_data = get_session_data(sid)
     norm_lang = "hi" if (lang or "").lower().startswith("hi") else "en"
     if reset or not (sess_data.get("intake") or {}).get("stage"):
-        sess_data["intake"] = {"stage": "MAIN_MENU", "lang": norm_lang}
+        sess_data["intake"] = {"stage": "ASK_LANGUAGE", "lang": norm_lang}
         sess_data["preferred_lang"] = lang or "en-IN"
-    cur_stage = (sess_data.get("intake") or {}).get("stage") or "MAIN_MENU"
-    greet_msg = _menu_reply_text(norm_lang)
+    cur_stage = (sess_data.get("intake") or {}).get("stage") or "ASK_LANGUAGE"
+    greet_msg = _language_prompt_text()
     return _reply_and_save(
         sid,
         history,
         greet_msg,
-        quick_replies=MENU_QUICK_REPLIES,
-        backend="scripted:main-menu",
+        quick_replies=LANGUAGE_QUICK_REPLIES,
+        backend="scripted:ask-language",
         intake_stage=cur_stage,
     )
 
@@ -1372,7 +1402,7 @@ def generate_voice_response(
 
     # Run guided omnichannel state machine when active or triggered from menu/booking/status/doctors
     active_guided_stages = {
-        "MAIN_MENU", "ASK_NAME", "CONFIRM_NAME", "ASK_AGE", "CONFIRM_AGE",
+        "ASK_LANGUAGE", "MAIN_MENU", "ASK_NAME", "CONFIRM_NAME", "ASK_AGE", "CONFIRM_AGE",
         "ASK_PHONE", "WA_PHONE_CHOICE", "CONFIRM_PHONE", "ASK_GENDER", "CONFIRM_GENDER",
         "CHOOSE_DOCTOR", "ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR", "REVIEW_DETAILS",
         "CHANGE_FIELD_PICK", "CONFIRM_REGISTRATION", "STATUS_WAIT_RECEIPT",
@@ -1381,9 +1411,9 @@ def generate_voice_response(
     if intake_stage in active_guided_stages or any(
         p in raw_user_lower for p in (
             "guided registration", "step by step register", "register step by step",
-            "main menu", "see existing status", "check doctors",
+            "main menu", "see existing status", "check doctors", "change language", "language",
         )
-    ):
+    ) or "भाषा" in core_message:
         try:
             from app.services.ai_voice.intake_flow import handle_guided_intake
             depts_live, docs_live, _ = _get_live_catalog()
@@ -1424,16 +1454,23 @@ def generate_voice_response(
     # Fast-path clean greetings ("hi", "hello", "namaste") OR bare menu picks ("1", "2", "3"): launch Main Menu / selected flow
     greet_tokens = re.findall(r"[a-zA-Z\u0900-\u097F]+", user_lower)
     pure_greet_words = {
-        "hi", "hello", "hey", "hii", "hiii", "helo", "namaste", "namaskar",
-        "good", "morning", "afternoon", "evening", "there", "assistant", "ritmo", "mediverse",
+        "hi", "hello", "hey", "hii", "hiii", "hiiii", "helo", "hlo", "hlw", "heyy", "heyyy",
+        "hy", "yo", "sup", "namaste", "namaskar", "namaskaram", "pranam", "salam", "salaam",
+        "assalamualaikum", "adaab", "vanakkam", "hola", "bonjour", "greetings", "welcome",
+        "good", "morning", "afternoon", "evening", "night", "day", "there", "assistant",
+        "ritmo", "mediverse", "ji", "sir", "madam", "bro",
+        "नमस्ते", "नमस्कार", "हेलो", "हाय", "प्रणाम",
     }
     if pending_stage != "COLLECT_NAME" and (
         user_lower in ("1", "2", "3")
         or (greet_tokens and all(t in pure_greet_words for t in greet_tokens) and not _match_department(core_message, lang))
     ):
         from app.services.ai_voice.intake_flow import handle_guided_intake
-        hi_greet = lang in ("hi", "hinglish") or "namaste" in greet_tokens or "namaskar" in greet_tokens
-        sess_data.setdefault("intake", {})["stage"] = "MAIN_MENU"
+        hi_greet = lang in ("hi", "hinglish") or any(w in greet_tokens for w in ("namaste", "namaskar", "pranam", "नमस्ते", "नमस्कार", "प्रणाम"))
+        if user_lower in ("1", "2", "3"):
+            sess_data.setdefault("intake", {})["stage"] = "MAIN_MENU"
+        else:
+            sess_data.setdefault("intake", {})["stage"] = "ASK_LANGUAGE"
         sess_data["intake"]["lang"] = "hi" if hi_greet else "en"
         depts_live, docs_live, _ = _get_live_catalog()
         return handle_guided_intake(
