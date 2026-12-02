@@ -6,7 +6,7 @@ import { MediVERSENav } from '@/components/common/MediVERSENav';
 import { TicketModal } from '@/components/kiosk/TicketModal';
 import { DatabaseUploadModal } from '@/components/kiosk/DatabaseUploadModal';
 
-export type KioskStepId = 'identity' | 'service' | 'doctor' | 'vitals' | 'map';
+export type KioskStepId = 'identity' | 'details' | 'service' | 'doctor' | 'vitals' | 'map';
 
 interface KioskShellProps {
   activeStep: KioskStepId;
@@ -37,14 +37,17 @@ export function KioskShell({
     sessionId,
     loadingCatalog,
     patientName,
+    patientAge,
+    patientGender,
     selectedCombos,
     getSelectedDepartment,
     getSelectedDoctor,
     isIdentityComplete,
+    isDetailsComplete,
     isServiceComplete,
     isDoctorComplete,
     isVitalsComplete,
-    lastSyncedAt,
+    transition,
     navigateWithTransition,
     submitting,
     uploadState,
@@ -86,6 +89,7 @@ export function KioskShell({
 
   const selectedDept = getSelectedDepartment();
   const selectedDoc = getSelectedDoctor();
+  const isIdentity = activeStep === 'identity';
 
   const steps: Array<{
     id: KioskStepId;
@@ -106,17 +110,26 @@ export function KioskShell({
       preview: patientName ? patientName.split(' ')[0] : undefined,
     },
     {
-      id: 'service',
+      id: 'details',
       num: '2',
+      label: 'Details',
+      path: '/kiosk/details',
+      complete: isDetailsComplete,
+      unlocked: isIdentityComplete,
+      preview: isDetailsComplete && patientAge ? `${patientAge}y · ${patientGender}` : undefined,
+    },
+    {
+      id: 'service',
+      num: '3',
       label: 'Service',
       path: '/kiosk/service',
       complete: isServiceComplete,
-      unlocked: isIdentityComplete,
+      unlocked: isIdentityComplete && isDetailsComplete,
       preview: selectedDept ? selectedDept.code : undefined,
     },
     {
       id: 'doctor',
-      num: '3',
+      num: '4',
       label: 'Doctor',
       path: '/kiosk/doctor',
       complete: isDoctorComplete,
@@ -129,7 +142,7 @@ export function KioskShell({
     },
     {
       id: 'vitals',
-      num: '4',
+      num: '5',
       label: 'Vitals',
       path: '/kiosk/vitals',
       complete: isVitalsComplete,
@@ -138,62 +151,73 @@ export function KioskShell({
     },
   ];
 
-  if (loadingCatalog && activeStep === 'identity') {
-    return (
-      <main
-        style={{
-          position: 'relative',
-          zIndex: 10,
-          minHeight: '100vh',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <div
-          style={{
-            width: 48,
-            height: 48,
-            border: '3px solid var(--border-color)',
-            borderTopColor: '#D91636',
-            borderRadius: '50%',
-            animation: 'spin 1s linear infinite',
-          }}
-        />
-        <p
-          style={{
-            fontFamily: "'Space Grotesk'",
-            fontSize: 'clamp(16px, 1.7vw, 20px)',
-            color: 'var(--text-secondary)',
-            marginTop: 16,
-          }}
-        >
-          Loading Kiosk System...
-        </p>
-      </main>
-    );
-  }
+  const isBusy = submitting || transition.active;
+  const topBarPct = uploadState.isOpen
+    ? uploadState.progress
+    : transition.active
+    ? transition.progress
+    : 0;
 
   return (
     <>
+      <style dangerouslySetInnerHTML={{ __html: `
+        .kiosk-step-wrap {
+          position: relative;
+        }
+        @media (min-width: 768px) {
+          .kiosk-session-pill {
+            position: absolute;
+            left: 0;
+            top: 2px;
+            z-index: 2;
+          }
+        }
+      ` }} />
+      {(transition.active || uploadState.isOpen) && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 4,
+            zIndex: 10050,
+            background: 'rgba(255,255,255,0.08)',
+            pointerEvents: 'none',
+          }}
+        >
+          <div
+            style={{
+              height: '100%',
+              width: `${Math.min(100, Math.max(10, topBarPct))}%`,
+              background: 'linear-gradient(90deg, #D91636, #ff4757)',
+              boxShadow: '0 0 12px rgba(217, 22, 54, 0.9)',
+              transition: 'width 0.12s ease-out',
+            }}
+          />
+        </div>
+      )}
       <MediVERSENav currentModule={activeStep === 'map' ? 'kiosk/map' : 'kiosk'} />
       <main
         style={{
           position: 'relative',
           zIndex: 10,
           height: '100vh',
+          overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
-          paddingTop: 80,
+          paddingTop: 52,
         }}
       >
         <div
           ref={scrollRef}
+          data-gesture-scroll="true"
           style={{
             flex: 1,
-            overflowY: (activeStep === 'vitals' || activeStep === 'identity') ? 'hidden' : 'auto',
-            padding: (activeStep === 'vitals' || activeStep === 'identity') ? '10px 32px' : '20px 32px',
+            minHeight: 0,
+            overflowY: 'auto',
+            padding: '0px 28px 4px',
             touchAction: 'pan-y pinch-zoom',
           }}
           onTouchStart={handleTouchStart}
@@ -202,10 +226,10 @@ export function KioskShell({
         >
           <div
             style={{
-              maxWidth: (activeStep === 'vitals' || activeStep === 'identity') ? '100%' : maxWidth,
+              maxWidth: (activeStep === 'vitals' || isIdentity || activeStep === 'details') ? '100%' : maxWidth,
               width: '100%',
               margin: '0 auto',
-              paddingBottom: (activeStep === 'vitals' || activeStep === 'identity') ? 8 : 40,
+              paddingBottom: activeStep === 'vitals' ? 4 : 8,
               transform: `scale(${scale})`,
               transformOrigin: 'top center',
               transition: pinchRef.current
@@ -213,63 +237,43 @@ export function KioskShell({
                 : 'transform 0.2s ease, max-width 0.3s ease',
             }}
           >
-            {/* Top Telemetry + Map Toggle Strip */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: 10,
-                marginBottom: (activeStep === 'vitals' || activeStep === 'identity') ? 10 : 18,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                {sessionId && (
-                  <div
-                    style={{
-                      fontFamily: "'Space Grotesk', monospace",
-                      fontSize: 11,
-                      color: 'rgba(255,255,255,0.75)',
-                      background: 'rgba(0,0,0,0.65)',
-                      border: '1px solid rgba(255,255,255,0.18)',
-                      borderRadius: 20,
-                      padding: '4px 12px',
-                      letterSpacing: '.04em',
-                    }}
-                  >
-                    SESSION: {sessionId.slice(0, 8).toUpperCase()}
-                  </div>
-                )}
-
-                {lastSyncedAt && (
-                  <span
-                    style={{
-                      fontFamily: "'Space Grotesk'",
-                      fontSize: 11,
-                      color: 'rgba(255,255,255,0.45)',
-                    }}
-                  >
-                    Synced
-                  </span>
-                )}
-              </div>
-            </div>
+            {/* Top Telemetry + Step Map Row (inline on desktop to eliminate empty top gap) */}
+            <div className="kiosk-step-wrap">
+              {sessionId && (
+                <div
+                  className="kiosk-session-pill"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    marginBottom: 4,
+                    fontFamily: "'Space Grotesk', monospace",
+                    fontSize: 10.5,
+                    color: 'rgba(255,255,255,0.75)',
+                    background: 'rgba(0,0,0,0.65)',
+                    border: '1px solid rgba(255,255,255,0.18)',
+                    borderRadius: 20,
+                    padding: '3px 10px',
+                    letterSpacing: '.04em',
+                  }}
+                >
+                  SESSION: {sessionId.slice(0, 8).toUpperCase()}
+                </div>
+              )}
 
             {/* Interactive Clickable Step Map */}
             <div
               style={{
                 display: 'flex',
                 justifyContent: 'center',
-                alignItems: 'flex-start',
-                gap: 6,
+                alignItems: 'center',
+                gap: 5,
                 flexWrap: 'wrap',
-                marginBottom: 32,
+                marginBottom: 7,
               }}
             >
               {steps.map((s, idx) => {
                 const isActive = activeStep === s.id;
-                const isClickable = s.unlocked && !isActive && !submitting;
+                const isClickable = s.unlocked && !isActive && !isBusy;
 
                 return (
                   <React.Fragment key={s.id}>
@@ -281,7 +285,6 @@ export function KioskShell({
                           subtitle: `Switching to ${s.path} with recorded data`,
                           fromStep: activeStep.toUpperCase(),
                           toStep: s.label,
-                          delayMs: 450,
                         });
                       }}
                       disabled={!isClickable && !isActive}
@@ -294,21 +297,22 @@ export function KioskShell({
                         background: isActive
                           ? 'rgba(217, 22, 54, 0.16)'
                           : s.complete
-                            ? 'rgba(48, 209, 88, 0.08)'
+                            ? 'rgba(217, 22, 54, 0.06)'
                             : 'rgba(255,255,255,0.03)',
                         border: `1.5px solid ${
                           isActive
                             ? '#D91636'
                             : s.complete
-                              ? 'rgba(48, 209, 88, 0.45)'
+                              ? 'rgba(217, 22, 54, 0.5)'
                               : 'rgba(255,255,255,0.12)'
                         }`,
-                        borderRadius: 14,
-                        padding: '8px 14px',
-                        minWidth: 108,
+                        borderRadius: 11,
+                        padding: '5px 11px',
+                        minWidth: 104,
                         display: 'flex',
-                        flexDirection: 'column',
+                        flexDirection: 'row',
                         alignItems: 'center',
+                        gap: 8,
                         cursor: isClickable ? 'pointer' : isActive ? 'default' : 'not-allowed',
                         opacity: s.unlocked || isActive ? 1 : 0.45,
                         transition: 'all 0.2s ease',
@@ -317,66 +321,69 @@ export function KioskShell({
                     >
                       <div
                         style={{
-                          width: 30,
-                          height: 30,
+                          width: 22,
+                          height: 22,
                           borderRadius: '50%',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
                           fontFamily: "'Space Grotesk'",
-                          fontSize: 14,
+                          fontSize: 11.5,
                           fontWeight: 700,
                           background: isActive
                             ? '#D91636'
                             : s.complete
-                              ? '#30d158'
+                              ? 'rgba(217, 22, 54, 0.78)'
                               : 'rgba(255,255,255,0.08)',
                           color: '#fff',
-                          marginBottom: 4,
+                          flexShrink: 0,
                         }}
                       >
                         {s.complete && !isActive ? '\u2713' : s.num}
                       </div>
-                      <span
-                        style={{
-                          fontFamily: "'Space Grotesk'",
-                          fontSize: 13,
-                          fontWeight: 700,
-                          color: isActive || s.complete ? '#ffffff' : 'var(--text-secondary)',
-                          letterSpacing: '.04em',
-                        }}
-                      >
-                        {s.label}
-                      </span>
-                      <span
-                        style={{
-                          fontFamily: "'Space Grotesk'",
-                          fontSize: 10,
-                          color: s.preview
-                            ? s.complete
-                              ? '#30d158'
-                              : '#ff8a9e'
-                            : 'rgba(255,255,255,0.4)',
-                          marginTop: 2,
-                          maxWidth: 96,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {s.preview || (isActive ? 'Current Page' : s.path.replace('/kiosk', ''))}
-                      </span>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', textAlign: 'left', minWidth: 0 }}>
+                        <span
+                          style={{
+                            fontFamily: "'Space Grotesk'",
+                            fontSize: 12,
+                            fontWeight: 700,
+                            lineHeight: 1.1,
+                            color: isActive || s.complete ? '#ffffff' : 'var(--text-secondary)',
+                            letterSpacing: '.04em',
+                          }}
+                        >
+                          {s.label}
+                        </span>
+                        <span
+                          style={{
+                            fontFamily: "'Space Grotesk'",
+                            fontSize: 9.5,
+                            lineHeight: 1.15,
+                            color: s.preview
+                              ? s.complete
+                                ? 'rgba(255,255,255,0.8)'
+                                : '#ff8a9e'
+                              : 'rgba(255,255,255,0.4)',
+                            marginTop: 1,
+                            maxWidth: 78,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {s.preview || (isActive ? 'Current' : s.path.replace('/kiosk', ''))}
+                        </span>
+                      </div>
                     </button>
 
                     {idx < steps.length - 1 && (
                       <div
                         className="mobile-hidden"
                         style={{
-                          width: 28,
+                          width: 14,
                           height: 2,
-                          marginTop: 26,
                           background: s.complete
-                            ? 'linear-gradient(90deg, #30d158, #D91636)'
+                            ? '#D91636'
                             : 'rgba(255,255,255,0.14)',
                         }}
                       />
@@ -384,6 +391,7 @@ export function KioskShell({
                   </React.Fragment>
                 );
               })}
+            </div>
             </div>
 
             {children}
@@ -394,7 +402,8 @@ export function KioskShell({
         {!hideFooter && !ticket && (
           <div
             style={{
-              padding: '16px 32px',
+              padding: '9px 28px',
+              marginTop: 0,
               borderTop: '1px solid var(--border-color)',
               display: 'flex',
               justifyContent: 'space-between',
@@ -406,23 +415,23 @@ export function KioskShell({
           >
             <button
               onClick={onBack}
-              disabled={submitting}
+              disabled={isBusy}
               style={{
-                padding: '12px 24px',
+                padding: '10px 22px',
                 background: 'none',
                 border: '1px solid var(--border-color)',
                 color: 'var(--text-primary)',
                 fontFamily: "'Space Grotesk'",
-                fontSize: 'clamp(14px, 1.4vw, 18px)',
+                fontSize: 'clamp(14px, 1.35vw, 17px)',
                 fontWeight: 700,
                 letterSpacing: '.1em',
                 textTransform: 'uppercase',
-                cursor: submitting ? 'not-allowed' : 'pointer',
-                opacity: submitting ? 0.4 : 1,
+                cursor: isBusy ? 'not-allowed' : 'pointer',
+                opacity: isBusy ? 0.4 : 1,
                 transition: 'all 0.2s',
               }}
               onMouseEnter={(e) => {
-                if (!submitting) {
+                if (!isBusy) {
                   e.currentTarget.style.borderColor = '#D91636';
                   e.currentTarget.style.color = '#D91636';
                 }
@@ -441,10 +450,10 @@ export function KioskShell({
               {onNext && (
                 <button
                   onClick={onNext}
-                  disabled={nextDisabled || submitting}
+                  disabled={nextDisabled || isBusy}
                   style={{
-                    padding: '14px 40px',
-                    background: submitting ? 'rgba(180,10,35,0.7)' : '#D91636',
+                    padding: '11px 32px',
+                    background: isBusy ? 'rgba(180,10,35,0.85)' : '#D91636',
                     border: 'none',
                     color: '#fff',
                     fontFamily: "'Space Grotesk'",
@@ -452,7 +461,7 @@ export function KioskShell({
                     fontWeight: 700,
                     letterSpacing: '.1em',
                     textTransform: 'uppercase',
-                    cursor: nextDisabled || submitting ? 'not-allowed' : 'pointer',
+                    cursor: nextDisabled || isBusy ? 'not-allowed' : 'pointer',
                     opacity: nextDisabled ? 0.4 : 1,
                     transition: 'all 0.15s',
                     display: 'flex',
@@ -462,7 +471,7 @@ export function KioskShell({
                     justifyContent: 'center',
                   }}
                 >
-                  {submitting ? (
+                  {isBusy ? (
                     <>
                       <span
                         style={{
@@ -476,7 +485,7 @@ export function KioskShell({
                           flexShrink: 0,
                         }}
                       />
-                      GENERATING TICKET...
+                      {submitting ? 'GENERATING TICKET...' : 'LOADING NEXT STEP...'}
                     </>
                   ) : (
                     nextLabel

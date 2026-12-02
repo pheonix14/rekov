@@ -8,12 +8,11 @@ export function GestureCursor() {
 
   if (!enabled || status === 'off') return null;
 
-  // --- Status Banner ---
-  const showBanner = status === 'loading' || status === 'no_face' || status === 'face_detected';
+  // Only show modal guidance if tracking explicitly requests face alignment
+  const showBanner = status === 'no_face' || status === 'face_detected';
   const bannerMap: Record<string, { text: string; color: string }> = {
-    loading:       { text: '[ ] Loading camera + AI models...', color: 'var(--text-secondary)' },
     no_face:       { text: '[!] Face not detected -- Show your face to the camera to enable hand tracking / कैमरे के सामने आएं', color: '#D91636' },
-    face_detected: { text: '[*] Face detected -- Now show your hand / अब हाथ दिखाएं', color: '#2d9bff' },
+    face_detected: { text: '[*] Face detected -- Now show your hand / अब हाथ दिखाएं', color: '#ff8a9e' },
   };
 
   const bannerInfo = bannerMap[status];

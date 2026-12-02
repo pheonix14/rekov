@@ -74,14 +74,15 @@ SUPABASE_KEY = settings.SUPABASE_KEY
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _is_online() -> bool:
-    """Quick TCP check to see if we can reach Supabase's host."""
+    """Quick TCP check to see if we can reach Supabase's host without leaking sockets."""
     try:
-        if not SUPABASE_URL:
+        if not SUPABASE_URL or "YOUR_PROJECT" in SUPABASE_URL.upper():
             return False
-        host = SUPABASE_URL.replace("https://", "").replace("http://", "").split("/")[0]
-        socket.setdefaulttimeout(3)
-        socket.create_connection((host, 443))
-        return True
+        host = SUPABASE_URL.replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+        if not host:
+            return False
+        with socket.create_connection((host, 443), timeout=3):
+            return True
     except Exception:
         return False
 
@@ -246,6 +247,7 @@ class BackupVerifier:
     # ── 4. Sync unsynced SQLite tickets -> Supabase ──────────────────────────
     def _sync_sqlite_tickets(self, client):
         """Push tickets from local SQLite that haven't been synced to Supabase yet."""
+        db = None
         try:
             from app.core.database import SessionLocal, TicketModel
             pri_map = {"EMERGENCY": 3, "URGENT": 2, "STANDARD": 1}
@@ -253,7 +255,6 @@ class BackupVerifier:
             unsynced = db.query(TicketModel).filter(TicketModel.synced == False).all()
 
             if not unsynced:
-                db.close()
                 return
 
             logger.info(f"[tickets] Found {len(unsynced)} unsynced SQLite tickets — pushing to Supabase")
@@ -292,10 +293,15 @@ class BackupVerifier:
                         logger.error(f"[tickets] Upsert failed for {record.ticket_id}: {e}")
 
             db.commit()
-            db.close()
             logger.info("[tickets] Unsynced SQLite tickets pushed to Supabase.")
         except Exception as e:
             logger.error(f"[tickets] SQLite sync error: {e}")
+        finally:
+            if db is not None:
+                try:
+                    db.close()
+                except Exception:
+                    pass
 
     # ── 5. Write offline JSON backup for all CSV tables ──────────────────────
     def _write_offline_backup(self, csv_file: str, table: str):

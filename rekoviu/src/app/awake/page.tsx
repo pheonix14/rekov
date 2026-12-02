@@ -191,7 +191,7 @@ export default function AwakePage() {
     try {
       const res  = await fetch(`${API_BASE}/awake/ping`);
       const data = await res.json();
-      const sb   = data.supabase?.ok ? `Supabase OK (${data.supabase.ms}ms)` : `Supabase FAIL`;
+      const sb   = data.supabase?.ok ? `Cloud DB OK (${data.supabase.ms}ms)` : `Cloud DB FAIL`;
       const rd   = data.render?.ok   ? `Render OK (${data.render.ms}ms)`     : `Render FAIL`;
       setPingRes(`${sb}  ·  ${rd}`);
       fetchStats();
@@ -242,7 +242,7 @@ export default function AwakePage() {
             <span className="text-white/60 font-normal text-xl ml-3">Keep-Alive Monitor</span>
           </h1>
           <p className="text-white/40 text-sm max-w-md mx-auto">
-            Keeps Supabase active and Render from sleeping.
+            Keeps Cloud DB active and Render from sleeping.
             Sends keep-alive packets every 5 minutes, automatically.
           </p>
 
@@ -315,7 +315,7 @@ export default function AwakePage() {
         {stats && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
             <PingCard
-              label="Supabase"
+              label="Cloud DB"
               icon="🟢"
               data={stats.supabase}
               accent="#3ecf8e"
@@ -372,7 +372,7 @@ export default function AwakePage() {
               infrastructure from entering idle/sleep/paused states.
             </p>
             <p>
-              <span className="text-emerald-400/80">Supabase</span> free projects pause after ~1 week of
+              <span className="text-emerald-400/80">Cloud Database</span> free projects pause after ~1 week of
               inactivity. REKOV Awake pings the REST API every 5 minutes to keep the project active.
             </p>
             <p>

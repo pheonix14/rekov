@@ -10,6 +10,7 @@ export default function KioskVitalsPage() {
     vitals,
     updateVitals,
     submitting,
+    transition,
     isServerReady,
     submitToServer,
     navigateWithTransition,
@@ -21,25 +22,24 @@ export default function KioskVitalsPage() {
       subtitle: 'Keeping your triage vitals saved',
       fromStep: 'Vitals',
       toStep: 'Doctor',
-      delayMs: 420,
     });
   };
 
   const skipButton = (
     <button
       onClick={() => submitToServer(true)}
-      disabled={submitting || !isServerReady}
+      disabled={submitting || transition.active || !isServerReady}
       style={{
-        padding: '12px 24px',
-        background: submitting ? 'rgba(255,255,255,0.03)' : 'transparent',
+        padding: '10px 20px',
+        background: submitting || transition.active ? 'rgba(255,255,255,0.03)' : 'transparent',
         border: '1px solid rgba(255,255,255,0.2)',
-        color: submitting ? 'rgba(255,255,255,0.25)' : 'rgba(255,255,255,0.65)',
+        color: submitting || transition.active ? 'rgba(255,255,255,0.25)' : 'rgba(255,255,255,0.65)',
         fontFamily: "'Space Grotesk'",
-        fontSize: 'clamp(12px, 1.2vw, 15px)',
+        fontSize: 'clamp(12px, 1.15vw, 14px)',
         fontWeight: 700,
         letterSpacing: '.08em',
         textTransform: 'uppercase',
-        cursor: submitting || !isServerReady ? 'not-allowed' : 'pointer',
+        cursor: submitting || transition.active || !isServerReady ? 'not-allowed' : 'pointer',
         transition: 'all 0.15s',
         display: 'flex',
         alignItems: 'center',
@@ -61,11 +61,11 @@ export default function KioskVitalsPage() {
       onNext={() => submitToServer(false)}
       extraFooterActions={skipButton}
     >
-      <div style={{ textAlign: 'center', marginBottom: 10 }}>
+      <div style={{ textAlign: 'center', marginBottom: 4 }}>
         <h1
           style={{
             fontFamily: "'Bebas Neue'",
-            fontSize: 30,
+            fontSize: 25,
             color: '#ffffff',
             letterSpacing: '.06em',
             margin: 0,
@@ -78,9 +78,9 @@ export default function KioskVitalsPage() {
         <p
           style={{
             fontFamily: "'Space Grotesk'",
-            fontSize: 12,
+            fontSize: 11.5,
             color: 'rgba(255, 255, 255, 0.75)',
-            margin: '3px 0 0',
+            margin: '1px 0 0',
           }}
         >
           Tap a vital on the left and enter values using the numpad.

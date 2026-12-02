@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 # Isolate SQLite DB before importing app modules
 _TMP_DIR = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 os.environ["DATA_DIR"] = _TMP_DIR.name
+os.environ["WP_CONFIG_FILE"] = str(Path(_TMP_DIR.name) / "wp.json")
 os.environ["WAHA_BASE_URL"] = "http://mock-waha:3000"
 os.environ["WAHA_API_KEY"] = "test-secret-key"
 os.environ["WAHA_SESSION"] = "default"
@@ -125,29 +126,84 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
         self.assertEqual(r1.json()["status"], "queued")
         self.assertIn("full name", mock_post.call_args[1]["json"]["text"].lower())
 
-        # Name -> asks phone
+        # Ensure clean session state via /start before guided registration flow
+        r_start = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "/start"}},
+        )
+        self.assertEqual(r_start.status_code, 200)
+
+        # Name -> asks confirmation
         r2 = self.client.post(
             "/api/v1/bot/whatsapp/webhook",
             json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "Aarav Sharma"}},
         )
         self.assertEqual(r2.status_code, 200)
+        self.assertIn("aarav sharma", mock_post.call_args[1]["json"]["text"].lower())
+
+        # Confirm name ('yes') -> asks 10-digit phone number
+        r2_confirm = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
+        )
+        self.assertEqual(r2_confirm.status_code, 200)
         self.assertIn("phone number", mock_post.call_args[1]["json"]["text"].lower())
 
-        # 'same' -> asks symptoms
+        # Phone -> asks symptoms
         r3 = self.client.post(
             "/api/v1/bot/whatsapp/webhook",
-            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "same"}},
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "9876543210"}},
         )
         self.assertEqual(r3.status_code, 200)
         self.assertIn("symptoms", mock_post.call_args[1]["json"]["text"].lower())
 
-        # Symptoms -> registration complete & creates WhatsappSession
+        # Symptoms -> clinical categorization confirmation
         r4 = self.client.post(
             "/api/v1/bot/whatsapp/webhook",
             json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "fever and cough"}},
         )
         self.assertEqual(r4.status_code, 200)
-        self.assertIn("registration is complete", mock_post.call_args[1]["json"]["text"].lower())
+        self.assertIn("yes", mock_post.call_args[1]["json"]["text"].lower())
+
+        # Confirm problem ('yes') -> asks about document upload
+        r5 = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
+        )
+        self.assertEqual(r5.status_code, 200)
+        self.assertIn("upload", mock_post.call_args[1]["json"]["text"].lower())
+
+        # Skip docs ('no') -> shows doctor roster
+        r6 = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "no"}},
+        )
+        self.assertEqual(r6.status_code, 200)
+        self.assertIn("doctor", mock_post.call_args[1]["json"]["text"].lower())
+
+        # Select first doctor ('1') -> asks doctor confirmation
+        r7 = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "1"}},
+        )
+        self.assertEqual(r7.status_code, 200)
+        self.assertIn("are you sure", mock_post.call_args[1]["json"]["text"].lower())
+
+        # Confirm doctor ('yes') -> asks final registration confirmation
+        r8 = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
+        )
+        self.assertEqual(r8.status_code, 200)
+        self.assertIn("confirm registration", mock_post.call_args[1]["json"]["text"].lower())
+
+        # Confirm registration ('yes') -> books ticket & creates WhatsappSession
+        r9 = self.client.post(
+            "/api/v1/bot/whatsapp/webhook",
+            json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "yes"}},
+        )
+        self.assertEqual(r9.status_code, 200)
+        self.assertIn("registration confirmed", mock_post.call_args[1]["json"]["text"].lower())
 
         latest = self.client.get("/api/v1/kiosk/whatsapp/latest")
         self.assertEqual(latest.status_code, 200)
@@ -211,6 +267,18 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
                 gender="M",
             ),
         )
+        req2 = TicketCreateRequest(
+            department_id="dep_gen",
+            doctor_id="doc_1",
+            combo_package_ids=[],
+            patient=PatientRegistration(
+                national_id="ID-999998",
+                full_name="Asha Verma",
+                phone="9876501234",
+                age=31,
+                gender="F",
+            ),
+        )
         with (
             patch.object(queue_service_module, "DATA_DIR", _TMP_DIR.name),
             patch.object(queue_service, "_append_receipt"),
@@ -230,17 +298,24 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             self.assertEqual(resend.status_code, 200)
             self.assertTrue(resend.json()["ok"])
 
+            # Create a second waiting ticket (RSS auto-promotes #1 when slot is free)
+            done_event.clear()
+            ticket2 = queue_service.create_ticket(req2)
+            self.assertTrue(done_event.wait(timeout=3.0))
+
         # Now-calling notification on call_next
         with patch.object(queue_service_module, "send_now_calling_dm_async") as mock_call_dm:
             called = queue_service.call_next(doctor_id="doc_1", room_number="Room 101")
             self.assertIsNotNone(called)
             mock_call_dm.assert_called_once()
-            self.assertEqual(mock_call_dm.call_args[0][0].ticket_id, ticket.ticket_id)
+            self.assertEqual(mock_call_dm.call_args[0][0].ticket_id, ticket2.ticket_id)
 
-        # Cleanup test ticket from isolated DB
+        # Cleanup test tickets from isolated DB
         db = SessionLocal()
         try:
-            db.query(TicketModel).filter(TicketModel.ticket_id == ticket.ticket_id).delete()
+            db.query(TicketModel).filter(
+                TicketModel.ticket_id.in_([ticket.ticket_id, ticket2.ticket_id])
+            ).delete(synchronize_session=False)
             db.commit()
         finally:
             db.close()
@@ -310,6 +385,70 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
         resp = unified_client.get("/api/v1/bot/whatsapp/status")
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.json()["reachable"])
+
+        waha_settings = unified_client.get("/api/v1/settings/waha")
+        self.assertEqual(waha_settings.status_code, 200)
+        self.assertTrue(waha_settings.json()["reachable"])
+
+        sess = unified_client.post("/api/v1/sessions/create")
+        self.assertEqual(sess.status_code, 200)
+        self.assertIn("session_id", sess.json())
+
+        connect_page = unified_client.get("/api/v1/bot/whatsapp/connect")
+        self.assertEqual(connect_page.status_code, 200)
+        self.assertIn("Rekov MediVERSE", connect_page.text)
+
+    @patch("app.services.whatsapp_service.requests.post", side_effect=_mock_waha_ok)
+    @patch("app.services.whatsapp_service.requests.get")
+    def test_waha_session_start_and_qr_endpoints(self, mock_get, mock_post):
+        qr_resp = MagicMock()
+        qr_resp.ok = True
+        qr_resp.status_code = 200
+        qr_resp.headers = {"content-type": "image/png"}
+        qr_resp.content = b"\x89PNG\r\n\x1a\nMOCKQR"
+        mock_get.return_value = qr_resp
+
+        started = self.client.post("/api/v1/bot/whatsapp/session/start")
+        self.assertEqual(started.status_code, 200)
+        self.assertTrue(started.json()["ok"])
+
+        qr = self.client.get("/api/v1/bot/whatsapp/qr")
+        self.assertEqual(qr.status_code, 200)
+        self.assertEqual(qr.headers["content-type"], "image/png")
+        self.assertTrue(qr.content.startswith(b"\x89PNG"))
+
+    @patch("app.services.whatsapp_service.requests.post", side_effect=_mock_waha_ok)
+    def test_wp_json_meta_cloud_and_send_test(self, mock_post):
+        import json as _json
+        wp_file = Path(os.environ["WP_CONFIG_FILE"])
+        try:
+            wp_file.write_text(
+                _json.dumps({
+                    "provider": "auto",
+                    "default_country_code": "91",
+                    "meta_cloud": {
+                        "enabled": True,
+                        "phone_number_id": "1234567890",
+                        "access_token": "EAATESTTOKEN",
+                        "api_version": "v21.0",
+                    },
+                    "test": {
+                        "phone_number": "7001687569",
+                        "message": "WP JSON Meta test",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            resp = self.client.post("/api/v1/bot/whatsapp/send-test")
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["provider"], "meta_cloud")
+            self.assertIn("graph.facebook.com/v21.0/1234567890/messages", mock_post.call_args[0][0])
+            self.assertEqual(mock_post.call_args[1]["json"]["to"], "917001687569")
+        finally:
+            if wp_file.exists():
+                wp_file.unlink()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,28 @@
+{
+  "provider": "auto",
+  "default_country_code": "91",
+  "waha": {
+    "enabled": true,
+    "base_url": "http://localhost:3001",
+    "api_key": "your-waha-api-key",
+    "session": "default",
+    "pairing_phone": ""
+  },
+  "meta_cloud": {
+    "enabled": false,
+    "phone_number_id": "YOUR_META_PHONE_NUMBER_ID",
+    "access_token": "YOUR_META_WHATSAPP_ACCESS_TOKEN",
+    "verify_token": "rekov_verify_123",
+    "api_version": "v21.0"
+  },
+  "twilio": {
+    "enabled": false,
+    "account_sid": "YOUR_TWILIO_ACCOUNT_SID",
+    "auth_token": "YOUR_TWILIO_AUTH_TOKEN",
+    "from_whatsapp": "whatsapp:+14155238886"
+  },
+  "test": {
+    "phone_number": "7001687569",
+    "message": "Hello from Rekov MediVERSE! WhatsApp integration is live."
+  }
+}

@@ -5,6 +5,7 @@ Central entry point. Ask the user how they want to run REKOV:
 
   1  CLI      - Terminal mode (Normal booking / RITMO AI / RITMO Voice)
   2  Web UI   - Next.js frontend + FastAPI backend on port 3000
+  3  Setup    - Download & install all resources (deps, Vosk STT, Qwen AI, Web UI build)
 
 Usage:
     python interface.py
@@ -70,6 +71,7 @@ def _print_banner():
     print()
     print("  " + _green("  1  ") + " ->  " + _white("CLI            ") + _dim("(terminal — Normal booking / RITMO AI / Voice)"))
     print("  " + _C.TEAL + "  2  " + _C.RESET + " ->  " + _white("Web UI         ") + _dim("(browser — Next.js + FastAPI on port 3000)"))
+    print("  " + _yellow("  3  ") + " ->  " + _white("Setup & Models ") + _dim("(download all resources — deps, Vosk STT, Qwen AI, UI build)"))
     print()
     print("  " + _dim("-" * 52))
     print()
@@ -104,6 +106,18 @@ def _load_env_from_config():
                 )
                 if hf:
                     os.environ["HF_TOKEN"] = os.environ["HF_API_TOKEN"] = os.environ["HUGGINGFACE_API_KEY"] = hf
+                waha = cfg.get("waha", {}) if isinstance(cfg.get("waha"), dict) else {}
+                if waha.get("base_url") or cfg.get("WAHA_BASE_URL"):
+                    os.environ.setdefault("WAHA_BASE_URL", str(waha.get("base_url") or cfg.get("WAHA_BASE_URL")))
+                if waha.get("api_key") or cfg.get("WAHA_API_KEY"):
+                    os.environ.setdefault("WAHA_API_KEY", str(waha.get("api_key") or cfg.get("WAHA_API_KEY")))
+                if waha.get("session") or cfg.get("WAHA_SESSION"):
+                    os.environ.setdefault("WAHA_SESSION", str(waha.get("session") or cfg.get("WAHA_SESSION")))
+                if waha.get("default_country_code") or cfg.get("WAHA_DEFAULT_COUNTRY_CODE"):
+                    os.environ.setdefault("WAHA_DEFAULT_COUNTRY_CODE", str(waha.get("default_country_code") or cfg.get("WAHA_DEFAULT_COUNTRY_CODE")))
+                if "enabled" in waha or "WAHA_ENABLED" in cfg:
+                    en = waha.get("enabled", cfg.get("WAHA_ENABLED", True))
+                    os.environ.setdefault("WAHA_ENABLED", "true" if en else "false")
                 print(_green(f"  [OK]  Config loaded from {os.path.basename(path)}"))
                 return
             except Exception as e:
@@ -285,7 +299,7 @@ def launch_cli():
                         reply, ms, source, action, action_data = rp.send(text)
                         return reply, action, action_data
 
-                    print(_cyan("  [VOICE] Using HuggingFace AI backend."))
+                    print(_cyan("  [VOICE] Using REKOV Web UI AI Voice backend."))
                 except Exception as hf_err:
                     print(_yellow(f"  [VOICE] HF not available ({hf_err}) — using echo mode."))
                     def _ai_reply(text):
@@ -373,18 +387,18 @@ def launch_webui():
         backend_cmd = [sys.executable, conn_server]
         api_proc = _spawn(backend_cmd, CONN_DIR, "SERVER")
         
-        # If there's no static export, we must run the Next.js dev server on port 3001
+        # If there's no static export, we must run the Next.js dev server on port 3002 (3001 is reserved for WAHA)
         if not os.path.isdir(os.path.join(FRONTEND_DIR, "out")):
-            print(_yellow("  [INF] Clearing port 3001..."))
-            _kill_port(3001)
+            print(_yellow("  [INF] Clearing port 3002..."))
+            _kill_port(3002)
             time.sleep(1)
             _node  = shutil.which("node") or "node"
             _next  = os.path.join(FRONTEND_DIR, "node_modules", "next", "dist", "bin", "next")
             _npm   = shutil.which("npm.cmd") or shutil.which("npm") or "npm.cmd"
             frontend_cmd = (
-                [_node, _next, "dev", "-p", "3001"]
+                [_node, _next, "dev", "-p", "3002"]
                 if os.path.isfile(_next)
-                else [_npm, "run", "dev", "--", "-p", "3001"]
+                else [_npm, "run", "dev", "--", "-p", "3002"]
             )
             ui_proc = _spawn(frontend_cmd, FRONTEND_DIR, "UI")
         else:
@@ -433,8 +447,9 @@ def launch_webui():
     try:
         while True:
             if api_proc and api_proc.poll() is not None:
-                if api_proc.returncode != 0:
-                    print(_red("  [ERR] Server crashed - restarting in 3s..."))
+                rc = api_proc.returncode
+                if rc != 0:
+                    print(_red(f"  [ERR] Server crashed (code {rc} / 0x{rc & 0xFFFFFFFF:08X}) - check rekov/server_fault.log - restarting in 3s..."))
                     time.sleep(3)
                     if conn_server and os.path.isfile(conn_server):
                         _kill_port(3000)
@@ -448,7 +463,7 @@ def launch_webui():
             if ui_proc and ui_proc.poll() is not None:
                 code = ui_proc.returncode
                 ui_proc = None
-                ui_port = 3001 if conn_server and os.path.isfile(conn_server) else 3000
+                ui_port = 3002 if conn_server and os.path.isfile(conn_server) else 3000
                 if not _service_healthy(f"http://127.0.0.1:{ui_port}/"):
                     print(_red(f"  [ERR] [UI] Exited (code {code}) - restarting..."))
                     time.sleep(3)
@@ -477,6 +492,127 @@ def launch_webui():
 
 
 # =============================================================================
+#  MODE 3 - SETUP / DOWNLOAD ALL RESOURCES
+# =============================================================================
+def launch_setup_resources():
+    """Install all dependencies and download Vosk STT + Qwen local AI + UI build resources."""
+    import zipfile
+
+    print()
+    print(_yellow("  =========================================================="))
+    print(_white("    REKOV SETUP — Download & Prepare All Resources"))
+    print(_yellow("  =========================================================="))
+    print()
+
+    # 1. Config & Environment Templates
+    print(_cyan("  [1/5] Checking configuration files..."))
+    cfg_pairs = [
+        (os.path.join(ROOT_DIR, "config.example.json"), os.path.join(ROOT_DIR, "config.json")),
+        (os.path.join(ROOT_DIR, ".env.example"), os.path.join(ROOT_DIR, ".env")),
+    ]
+    for src, dst in cfg_pairs:
+        if not os.path.isfile(dst) and os.path.isfile(src):
+            shutil.copyfile(src, dst)
+            print(_green(f"    [OK] Created {os.path.basename(dst)} from template"))
+        elif os.path.isfile(dst):
+            print(_green(f"    [OK] Found {os.path.basename(dst)}"))
+
+    for d in [
+        os.path.join(ROOT_DIR, "data", "receptionist", "rdbmanager"),
+        os.path.join(ROOT_DIR, "data", "vosk-model"),
+        os.path.join(BACKEND_DIR, "data", "database"),
+    ]:
+        os.makedirs(d, exist_ok=True)
+    _load_env_from_config()
+
+    # 2. Python Backend, Voice STT/TTS & Local AI Dependencies
+    print()
+    print(_cyan("  [2/5] Installing Python backend, Voice & Neural AI packages..."))
+    req_file = os.path.join(BACKEND_DIR, "requirements.txt")
+    if os.path.isfile(req_file):
+        subprocess.run([sys.executable, "-m", "pip", "install", "-r", req_file], cwd=ROOT_DIR, check=False)
+    extra_pkgs = [
+        "vosk", "SpeechRecognition", "sounddevice", "numpy", "edge-tts", "pygame",
+        "transformers", "torch", "huggingface_hub", "accelerate", "python-dotenv",
+    ]
+    subprocess.run([sys.executable, "-m", "pip", "install", *extra_pkgs], cwd=ROOT_DIR, check=False)
+    print(_green("    [OK] Python packages checked/installed."))
+
+    # 3. Vosk Offline Speech-to-Text Model
+    print()
+    print(_cyan("  [3/5] Checking Vosk English Speech-to-Text model (data/vosk-model)..."))
+    vosk_dir = os.path.join(ROOT_DIR, "data", "vosk-model")
+    if os.path.isdir(os.path.join(vosk_dir, "am")) or os.path.isdir(os.path.join(vosk_dir, "conf")):
+        print(_green(f"    [OK] Vosk model already ready at {vosk_dir}"))
+    else:
+        vosk_url = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+        tmp_zip = os.path.join(ROOT_DIR, "data", "vosk-model-small-en-us-0.15.zip")
+        extract_tmp = os.path.join(ROOT_DIR, "data", "_vosk_extract")
+        try:
+            def _progress(block_num, block_size, total_size):
+                if total_size > 0:
+                    pct = min(100, int(block_num * block_size * 100 / total_size))
+                    print(f"\r    Downloading Vosk model: {pct}%", end="", flush=True)
+
+            urllib.request.urlretrieve(vosk_url, tmp_zip, reporthook=_progress)
+            print()
+            if os.path.isdir(extract_tmp):
+                shutil.rmtree(extract_tmp, ignore_errors=True)
+            with zipfile.ZipFile(tmp_zip, "r") as zf:
+                zf.extractall(extract_tmp)
+            sub = os.path.join(extract_tmp, "vosk-model-small-en-us-0.15")
+            src_root = sub if os.path.isdir(sub) else extract_tmp
+            if os.path.isdir(vosk_dir):
+                shutil.rmtree(vosk_dir, ignore_errors=True)
+            shutil.move(src_root, vosk_dir)
+            print(_green(f"    [OK] Vosk model installed to {vosk_dir}"))
+        except Exception as e:
+            print(_red(f"    [ERR] Vosk model download failed: {e}"))
+        finally:
+            if os.path.isfile(tmp_zip):
+                os.remove(tmp_zip)
+            if os.path.isdir(extract_tmp):
+                shutil.rmtree(extract_tmp, ignore_errors=True)
+
+    # 4. Local Neural AI Model (Qwen/Qwen2.5-0.5B-Instruct)
+    print()
+    print(_cyan("  [4/5] Downloading/verifying local Neural AI model (Qwen/Qwen2.5-0.5B-Instruct)..."))
+    try:
+        from huggingface_hub import snapshot_download
+        local_qwen_path = snapshot_download(repo_id="Qwen/Qwen2.5-0.5B-Instruct")
+        print(_green(f"    [OK] Qwen2.5-0.5B-Instruct cached at {local_qwen_path}"))
+    except Exception as e:
+        print(_red(f"    [ERR] Failed to download Qwen2.5-0.5B-Instruct: {e}"))
+
+    # 5. Frontend Dependencies & Static Export Build
+    print()
+    print(_cyan("  [5/5] Installing Frontend Node dependencies & building static Web UI..."))
+    npm = shutil.which("npm.cmd") or shutil.which("npm") or ("npm.cmd" if IS_WIN else "npm")
+    if npm and os.path.isdir(FRONTEND_DIR):
+        if not os.path.isdir(os.path.join(FRONTEND_DIR, "node_modules")):
+            subprocess.run([npm, "install"], cwd=FRONTEND_DIR, check=False, shell=IS_WIN)
+        else:
+            print(_green("    [OK] node_modules already present."))
+        res = subprocess.run([npm, "run", "build"], cwd=FRONTEND_DIR, check=False, shell=IS_WIN)
+        if res.returncode == 0:
+            print(_green("    [OK] Frontend static build ready (rekoviu/out)."))
+        else:
+            print(_yellow("    [WRN] Frontend build returned non-zero status; dev fallback will still work."))
+    else:
+        print(_yellow("    [WRN] npm not found on PATH — skipping frontend build."))
+
+    print()
+    print(_green("  =========================================================="))
+    print(_green("    ALL SETUP RESOURCES COMPLETE — REKOV IS READY TO RUN!"))
+    print(_green("  =========================================================="))
+    print()
+    try:
+        input(_dim("  Press Enter to return to main menu..."))
+    except (KeyboardInterrupt, EOFError):
+        pass
+
+
+# =============================================================================
 #  ENTRY POINT
 # =============================================================================
 def main():
@@ -484,7 +620,7 @@ def main():
 
     while True:
         try:
-            choice = input(_white("  Enter choice [1/2]: ")).strip()
+            choice = input(_white("  Enter choice [1/2/3]: ")).strip()
         except (KeyboardInterrupt, EOFError):
             print()
             print(_yellow("  Cancelled."))
@@ -497,8 +633,11 @@ def main():
         elif choice == "2":
             launch_webui()
             break
+        elif choice == "3":
+            launch_setup_resources()
+            _print_banner()
         else:
-            print(_red(f"  Invalid choice '{choice}'. Please enter 1 or 2."))
+            print(_red(f"  Invalid choice '{choice}'. Please enter 1, 2, or 3."))
             print()
 
 

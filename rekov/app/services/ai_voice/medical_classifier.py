@@ -1,158 +1,340 @@
 ﻿"""
-medical_classifier.py - HuggingFace zero-shot medical classifier for hospital kiosk.
-Handles English, Hindi, Hinglish, slang (e.g. 'naali me girgya madadad chahiye').
-Primary: facebook/bart-large-mnli (zero-shot)
-Fallback: keyword dict (offline, 100% reliable)
+rekov/app/services/ai_voice/medical_classifier.py
+=================================================
+Multi-tier Bilingual Clinical Symptom & Intent Classifier (English, Hindi Devanagari,
+Roman Hindi / Hinglish, & phonetic spelling rescue) mapped across all 16 MediVERSE departments.
 """
 
+from __future__ import annotations
+
+import difflib
 import os
 import re
-import json
-import requests
-from typing import Optional
+from typing import Dict, List, Optional, Tuple
 
-def _get_hf_token() -> str:
-    try:
-        from app.core.config import settings
-        return (
-            settings.CONFIG.get("hf_token")
-            or settings.CONFIG.get("HF_TOKEN")
-            or getattr(settings, "HF_TOKEN", "")
-            or os.getenv("HF_TOKEN", "")
-            or os.getenv("HF_API_TOKEN", "")
-        )
-    except Exception:
-        return os.getenv("HF_TOKEN", "") or os.getenv("HF_API_TOKEN", "")
-
-DEPT_LABELS = [
-    "Emergency", "Cardiology", "Orthopedics", "Pediatrics",
-    "Neurology", "Dermatology", "ENT", "Gastroenterology",
-    "General Medicine", "Pharmacy"
-]
-INTENT_LABELS = [
-    "book appointment", "confirm booking", "cancel or deny",
-    "ask question", "emergency help", "greeting", "unrelated or off-topic"
-]
-
-LANG_HI = ["mujhe","mera","mere","hai","hain","ho","chahiye","dard","bukhar","khoon","pet",
-           "seena","naak","kaan","hath","pair","peeth","khansi","naali","girgya","gir",
-           "gaya","madad","takleef","bechaini","kamzori","chakkar","ulta"]
-LANG_HINGLISH = ["mujhe","doctor","help","please","problem","feeling","pain","booking",
-                 "appointment","token","book","chahiye","karo","gaya","bahut","nahi","haan","bilkul"]
-
-DEPT_KW = {
-    "Emergency": ["emergency","accident","unconscious","bleeding","girgya","gir gaya","naali","nala",
-                  "fell","faint","collapsed","stroke","fit","behosh","beshosh","madadad",
-                  "help me","madad chahiye","urgent","serious","critical","dying","khoon aa raha",
-                  "bachao","saans nahi","heart attack","not breathing"],
-    "Cardiology": ["chest","heart","cardiac","seena","dil","dhadkan","bp","blood pressure",
-                   "breathless","saans","palpitation","ecg","cholesterol"],
-    "Orthopedics": ["bone","fracture","joint","knee","back","spine","ghutna","peeth",
-                    "kamar","toot","sprain","slip disc","ankle","wrist"],
-    "Pediatrics": ["child","baby","bacha","baccha","infant","newborn","paediatric","toddler"],
-    "Neurology": ["headache","migraine","sir dard","brain","memory","epilepsy",
-                  "seizure","dizziness","chakkar","numbness","nerve","paralysis"],
-    "Dermatology": ["skin","rash","itching","khujli","allergy","eczema","acne",
-                    "pimple","wound","infection","fungal"],
-    "ENT": ["ear","nose","throat","kaan","naak","gala","sore throat","sinusitis",
-            "tonsil","hearing","nasal"],
-    "Gastroenterology": ["stomach","pet dard","diarrhea","vomit","ulta","loose motion",
-                         "acidity","gas","constipation","liver","hepatitis","abdomen"],
-    "General Medicine": ["fever","bukhar","cold","cough","flu","viral","weakness",
-                         "kamzori","thakaan","fatigue","general","checkup","routine"],
-    "Pharmacy": ["medicine","dawa","prescription","tablet","syrup","pharmacy","refill","pills"]
-}
-EMG_KW = ["emergency","accident","unconscious","faint","collapsed","behosh","beshosh",
-          "stroke","fit","seize","bleeding","khoon aa raha","girgya","gir gaya","naali",
-          "nala","fell","fall down","not breathing","saans nahi","chest pain","heart attack",
-          "dying","madadad","bachao","save me","girgaya","gira","madad chahiye"]
-CONFIRM_W = ["yes","haan","ha","sure","ok","okay","bilkul","zaroor","theek","proceed","karo","confirm"]
-DENY_W = ["no","nahi","nahin","na","cancel","nope","mat karo","ruko","back","wapas","chhod"]
-
-HINDI_EN = {
-    "naali me girgya":"fell into a drain need help",
-    "naali mein gira":"fell into a drain need help",
-    "naali me gir gaya":"fell into a drain need help",
-    "naali mein gir gaya":"fell into a drain need help",
-    "gir gaya":"fell down accident","girgya":"fell down accident","girgaya":"fell down",
-    "madadad":"need help emergency","madad chahiye":"need help",
-    "bachao":"save me emergency","behosh":"unconscious fainted","beshosh":"unconscious fainted",
-    "dard":"pain","bahut dard":"severe pain","bukhar":"fever","khansi":"cough",
-    "seena dard":"chest pain","sir dard":"headache","pet dard":"stomach pain",
-    "kamar dard":"back pain","ghutna dard":"knee pain","chakkar":"dizziness",
-    "ulta":"vomiting nausea","kamzori":"weakness fatigue","takleef":"discomfort",
-    "bechaini":"restlessness","dil":"heart","seena":"chest","sir":"head",
-    "pet":"stomach abdomen","peeth":"back","kamar":"lower back","ghutna":"knee",
-    "haath":"hand arm","pair":"leg foot","kaan":"ear","naak":"nose",
-    "gala":"throat","aankhein":"eyes","haan":"yes","nahi":"no",
-    "theek":"okay","zaroor":"definitely yes","bilkul":"absolutely yes",
+DEPT_META: Dict[str, Tuple[str, str]] = {
+    "dep_emg": ("Emergency Triage", "EMG"),
+    "dep_card": ("Cardiology", "CARD"),
+    "dep_pulm": ("Pulmonology", "PULM"),
+    "dep_neuro": ("Neurology", "NEUR"),
+    "dep_ortho": ("Orthopedics", "ORTH"),
+    "dep_gastro": ("Gastroenterology", "GAST"),
+    "dep_ophta": ("Ophthalmology", "EYE"),
+    "dep_ent": ("ENT Care", "ENT"),
+    "dep_derm": ("Dermatology", "DERM"),
+    "dep_gyn": ("Gynecology", "GYN"),
+    "dep_ped": ("Pediatrics", "PED"),
+    "dep_uro": ("Urology", "URO"),
+    "dep_onc": ("Oncology", "ONC"),
+    "dep_psych": ("Psychiatry", "PSYC"),
+    "dep_pharm": ("Express Pharmacy", "RX"),
+    "dep_gen": ("General Medicine", "GEN"),
 }
 
-def _detect_lang(text:str)->str:
-    lower=text.lower()
-    hi=sum(1 for k in LANG_HI if k in lower)
-    hg=sum(1 for k in LANG_HINGLISH if k in lower)
-    en=sum(1 for k in ["the","is","are","was","have","has","my","i","me","pain"] if k in lower.split())
-    if hi>=2: return "hi" if hi>en else "hinglish"
-    if hg>=2: return "hinglish"
+# Weighted symptom phrases: (phrase, weight)
+DEPT_RULES: Dict[str, List[Tuple[str, float]]] = {
+    "dep_emg": [
+        ("emergency", 3.5), ("accident", 3.5), ("unconscious", 4.0), ("not breathing", 4.5),
+        ("heavy bleeding", 4.0), ("bleeding", 2.8), ("heart attack", 4.5), ("stroke", 4.0),
+        ("seizure", 3.5), ("fainting", 3.0), ("fainted", 3.2), ("collapsed", 3.5),
+        ("trauma", 3.2), ("poison", 3.5), ("burn", 2.8), ("choking", 4.0), ("dying", 4.0),
+        ("ambulance", 3.2), ("behosh", 4.0), ("beshosh", 4.0), ("khoon", 3.0), ("hadsa", 3.2),
+        ("girgya", 3.0), ("gir gaya", 3.0), ("naali", 3.2), ("bachao", 4.0), ("saans nahi", 4.2),
+        ("बेहोश", 4.0), ("खून", 3.2), ("दुर्घटना", 3.5), ("एक्सीडेंट", 3.5), ("बचाओ", 4.0),
+    ],
+    "dep_card": [
+        ("chest pain", 4.0), ("chest tight", 3.5), ("heart pain", 4.0), ("cardiology", 3.5),
+        ("cardiac", 3.5), ("palpitation", 3.5), ("heartbeat", 2.8), ("angina", 3.8),
+        ("ecg", 2.6), ("blood pressure", 2.6), ("hypertension", 3.0), ("cholesterol", 2.4),
+        ("bp", 2.0), ("heart", 2.4), ("chest", 2.2), ("seena", 2.6), ("seene", 2.8),
+        ("dil", 2.6), ("dhadkan", 3.0), ("chhati", 2.8),
+        ("सीने में दर्द", 4.0), ("दिल", 2.8), ("धड़कन", 3.2), ("ब्लड प्रेशर", 2.8),
+    ],
+    "dep_pulm": [
+        ("asthma", 3.8), ("shortness of breath", 3.8), ("breathing difficulty", 3.8),
+        ("lungs", 3.2), ("pulmonology", 3.5), ("wheezing", 3.5), ("bronchitis", 3.5),
+        ("pneumonia", 3.6), ("tuberculosis", 3.6), ("tb", 2.8), ("breathless", 3.4),
+        ("inhaler", 3.0), ("dama", 3.5), ("saans phulna", 3.6), ("saans lene", 3.5),
+        ("phephda", 3.2), ("सांस", 3.2), ("दमा", 3.6), ("फेफड़े", 3.4),
+    ],
+    "dep_neuro": [
+        ("migraine", 3.6), ("headache", 3.0), ("severe headache", 3.8), ("dizziness", 3.0),
+        ("vertigo", 3.4), ("paralysis", 4.0), ("numbness", 3.2), ("tingling", 2.8),
+        ("epilepsy", 3.8), ("fits", 3.5), ("memory loss", 3.4), ("nerve", 2.8),
+        ("brain", 3.0), ("neurology", 3.6), ("tremor", 3.2), ("sar dard", 3.2),
+        ("sir dard", 3.2), ("chakkar", 3.2), ("lakwa", 4.0), ("mirgi", 3.6),
+        ("सिर दर्द", 3.2), ("माइग्रेन", 3.6), ("चक्कर", 3.2), ("लकवा", 4.0),
+    ],
+    "dep_ortho": [
+        ("fracture", 3.8), ("broken bone", 4.0), ("bone pain", 3.4), ("joint pain", 3.4),
+        ("knee pain", 3.4), ("back pain", 3.2), ("spine", 3.2), ("sprain", 3.0),
+        ("dislocation", 3.6), ("arthritis", 3.4), ("shoulder", 2.4), ("ankle", 2.6),
+        ("wrist", 2.6), ("hip", 2.4), ("orthopedics", 3.6), ("ortho", 3.0),
+        ("haddi", 3.4), ("ghutna", 3.2), ("kamar", 3.0), ("peeth", 2.8), ("jodon", 3.2),
+        ("हड्डी", 3.4), ("घुटने", 3.2), ("कमर दर्द", 3.4), ("जोड़ों", 3.2), ("मोच", 3.2),
+    ],
+    "dep_gastro": [
+        ("stomach pain", 3.5), ("abdominal pain", 3.5), ("acidity", 3.2), ("gastritis", 3.4),
+        ("ulcer", 3.4), ("diarrhea", 3.4), ("loose motion", 3.4), ("vomiting", 3.0),
+        ("constipation", 3.2), ("indigestion", 3.2), ("liver", 3.2), ("jaundice", 3.6),
+        ("hepatitis", 3.6), ("bloating", 2.8), ("nausea", 2.6), ("gas", 2.4),
+        ("pet dard", 3.5), ("kabz", 3.2), ("dast", 3.2), ("ulti", 2.8), ("pilia", 3.4),
+        ("पेट दर्द", 3.5), ("एसिडिटी", 3.2), ("कब्ज", 3.2), ("दस्त", 3.2), ("उल्टी", 2.8),
+    ],
+    "dep_ophta": [
+        ("eye pain", 3.8), ("blurry vision", 3.8), ("blurred vision", 3.8), ("cataract", 3.8),
+        ("glaucoma", 3.8), ("vision", 3.0), ("eye", 2.8), ("eyes", 2.8), ("glasses", 2.6),
+        ("red eye", 3.4), ("ophthalmology", 3.6), ("aankh", 3.2), ("aankhon", 3.2),
+        ("chashma", 2.8), ("dhundhla", 3.2), ("आंख", 3.4), ("आँख", 3.4), ("नज़र", 3.0),
+    ],
+    "dep_ent": [
+        ("ear pain", 3.6), ("earache", 3.6), ("hearing", 3.2), ("deaf", 3.4),
+        ("sinus", 3.4), ("sinusitis", 3.6), ("tonsil", 3.6), ("tonsils", 3.6),
+        ("sore throat", 3.2), ("throat pain", 3.2), ("blocked nose", 3.2), ("snoring", 2.8),
+        ("ear", 2.6), ("nose", 2.4), ("throat", 2.6), ("ent", 3.4),
+        ("kaan", 3.2), ("naak", 2.6), ("gala", 3.0), ("कान", 3.4), ("नाक", 2.8), ("गला", 3.0),
+    ],
+    "dep_derm": [
+        ("skin rash", 3.8), ("rash", 3.2), ("rashes", 3.2), ("itching", 3.2),
+        ("allergy", 2.8), ("eczema", 3.6), ("psoriasis", 3.8), ("acne", 3.4),
+        ("pimple", 3.0), ("pimples", 3.0), ("fungal", 3.4), ("ringworm", 3.6),
+        ("hair fall", 3.2), ("hair loss", 3.2), ("dermatology", 3.6), ("skin", 3.0),
+        ("khujli", 3.4), ("chamdi", 3.2), ("daane", 3.0), ("daad", 3.4),
+        ("त्वचा", 3.4), ("खुजली", 3.4), ("दाने", 3.2), ("एलर्जी", 3.0),
+    ],
+    "dep_gyn": [
+        ("pregnancy", 3.8), ("pregnant", 3.8), ("maternity", 3.8), ("period", 3.2),
+        ("periods", 3.4), ("menstrual", 3.6), ("pcos", 3.8), ("pcod", 3.8),
+        ("gynecology", 3.8), ("ovary", 3.6), ("prenatal", 3.6), ("ultrasound", 2.2),
+        ("garbh", 3.6), ("mahila", 2.6), ("गर्भावस्था", 3.8), ("पीरियड", 3.4), ("महिला", 2.8),
+    ],
+    "dep_ped": [
+        ("child", 3.2), ("baby", 3.4), ("infant", 3.6), ("newborn", 3.8),
+        ("toddler", 3.4), ("pediatric", 3.6), ("pediatrics", 3.6), ("vaccination", 3.0),
+        ("kid", 2.8), ("son fever", 3.2), ("daughter fever", 3.2),
+        ("bacha", 3.2), ("bachcha", 3.2), ("bache", 3.2), ("bacchi", 3.2), ("shishu", 3.6),
+        ("बच्चा", 3.4), ("बच्चे", 3.4), ("शिशु", 3.6),
+    ],
+    "dep_uro": [
+        ("kidney stone", 4.0), ("kidney", 3.4), ("urine", 3.2), ("urinary", 3.6),
+        ("uti", 3.8), ("bladder", 3.6), ("prostate", 3.8), ("dialysis", 3.8),
+        ("urology", 3.6), ("pathri", 3.8), ("peshab", 3.6), ("jalan", 2.4),
+        ("किडनी", 3.6), ("पथरी", 3.8), ("पेशाब", 3.6),
+    ],
+    "dep_onc": [
+        ("cancer", 4.0), ("tumor", 4.0), ("tumour", 4.0), ("biopsy", 3.6),
+        ("chemotherapy", 4.0), ("chemo", 3.8), ("oncology", 4.0), ("lump", 3.0),
+        ("कैंसर", 4.0), ("ट्यूमर", 4.0),
+    ],
+    "dep_psych": [
+        ("depression", 3.8), ("anxiety", 3.8), ("panic attack", 3.8), ("insomnia", 3.6),
+        ("sleep disorder", 3.4), ("can't sleep", 3.0), ("stress", 3.0), ("mental health", 3.6),
+        ("psychiatry", 3.8), ("therapy", 2.8), ("tension", 2.4), ("nind nahi", 3.2),
+        ("तनाव", 3.2), ("डिप्रेशन", 3.8), ("नींद नहीं", 3.4), ("चिंता", 3.4),
+    ],
+    "dep_pharm": [
+        ("pharmacy", 3.6), ("medicine", 2.8), ("refill", 3.4), ("prescription", 2.6),
+        ("tablets", 2.8), ("syrup", 2.8), ("dawa", 3.0), ("dawai", 3.0),
+        ("दवाई", 3.2), ("दवा", 3.0),
+    ],
+    "dep_gen": [
+        ("fever", 3.0), ("high fever", 3.4), ("cold", 2.4), ("cough", 2.6),
+        ("flu", 2.8), ("viral", 3.0), ("weakness", 2.6), ("fatigue", 2.6),
+        ("body ache", 3.0), ("body pain", 2.8), ("chills", 2.8), ("checkup", 2.6),
+        ("routine checkup", 3.0), ("general", 2.2), ("malaria", 3.2), ("typhoid", 3.2),
+        ("dengue", 3.4), ("diabetes", 2.8), ("thyroid", 2.8),
+        ("bukhar", 3.2), ("sardi", 2.6), ("khansi", 2.8), ("jukham", 2.8),
+        ("kamzori", 2.8), ("thakan", 2.6), ("tabiyat", 2.4),
+        ("बुखार", 3.2), ("सर्दी", 2.8), ("खांसी", 2.8), ("कमजोरी", 2.8), ("जुकाम", 2.8),
+    ],
+}
+
+HIGH_URGENCY_CUES = [
+    "severe", "extreme", "intense", "unbearable", "acute", "urgent", "emergency",
+    "critical", "cannot breathe", "can't breathe", "bleeding", "fainted", "passed out",
+    "bahut zyada", "bahut tej", "tez", "turant", "zyada", "बहुत", "तेज", "तुरंत",
+]
+
+CONFIRM_WORDS = {
+    "yes", "haan", "ha", "haa", "haji", "hanji", "sure", "ok", "okay", "yup", "yeah",
+    "yep", "bilkul", "zaroor", "theek", "thik", "correct", "right", "confirm", "proceed",
+    "करो", "हां", "हाँ", "जी", "ठीक", "सही",
+}
+
+DENY_WORDS = {
+    "no", "nahi", "nahin", "naa", "na", "nope", "wrong", "incorrect", "change",
+    "cancel", "mat", "ruko", "galat", "नहीं", "ना", "गलत", "बदलो",
+}
+
+GREET_WORDS = {
+    "hi", "hello", "hey", "hii", "hiii", "helo", "namaste", "namaskar",
+    "namaskaram", "vanakkam", "salam", "assalam", "morning", "evening", "afternoon",
+    "नमस्ते", "नमस्कार", "हेलो", "हाय",
+}
+
+LANG_HI_WORDS = [
+    "mujhe", "mera", "mere", "hai", "hain", "ho", "chahiye", "dard", "bukhar",
+    "khoon", "pet", "seena", "naak", "kaan", "ghutna", "peeth", "khansi", "madad",
+    "takleef", "kamzori", "chakkar", "ulti", "kaise", "kya", "bataye", "batao",
+]
+
+_ALL_VOCAB: Dict[str, Tuple[str, float]] = {}
+for _dep, _pairs in DEPT_RULES.items():
+    for _phrase, _w in _pairs:
+        if " " not in _phrase and re.match(r"^[a-z]{4,}$", _phrase):
+            _ALL_VOCAB[_phrase] = (_dep, _w * 0.72)
+
+
+def _detect_lang(text: str) -> str:
+    if any("\u0900" <= ch <= "\u097F" for ch in text):
+        return "hi"
+    lower = text.lower()
+    hi_hits = sum(1 for k in LANG_HI_WORDS if re.search(r"\b" + re.escape(k) + r"\b", lower))
+    if hi_hits >= 1:
+        return "hinglish"
     return "en"
 
-def _transliterate(text:str)->str:
-    r=text.lower()
-    for h,e in HINDI_EN.items(): r=r.replace(h,e)
-    return r
 
-def _keyword_classify(text:str)->dict:
-    lower=text.lower()
-    words=lower.split()
-    if any(w in words for w in CONFIRM_W) and len(words)<=5:
-        return{"intent":"CONFIRM","department":"General Medicine","urgency":"LOW","is_emergency":False,"lang":_detect_lang(text),"confidence":0.9,"source":"keyword"}
-    if any(w in words for w in DENY_W) and len(words)<=4:
-        return{"intent":"DENY","department":"General Medicine","urgency":"LOW","is_emergency":False,"lang":_detect_lang(text),"confidence":0.9,"source":"keyword"}
-    is_emg=any(kw in lower for kw in EMG_KW)
-    scores={d:sum(1 for kw in kws if kw in lower) for d,kws in DEPT_KW.items()}
-    dept="Emergency" if is_emg else (max(scores,key=lambda d:scores[d]) if any(v>0 for v in scores.values()) else "General Medicine")
-    return{"intent":"MEDICAL","department":dept,"urgency":"HIGH" if is_emg else("MEDIUM" if dept!="General Medicine" else "LOW"),"is_emergency":is_emg,"lang":_detect_lang(text),"confidence":0.65,"source":"keyword"}
-
-def _hf_zero_shot(text:str,hf_token:str)->Optional[dict]:
-    URL="https://router.huggingface.co/hf-inference/models/facebook/bart-large-mnli"
-    H={"Authorization":f"Bearer {hf_token}","Content-Type":"application/json"}
-    r=requests.post(URL,headers=H,json={"inputs":text,"parameters":{"candidate_labels":DEPT_LABELS,"multi_label":False}},timeout=8)
-    if r.status_code!=200:
-        print(f"[CLASSIFIER] HF bart HTTP {r.status_code}: {r.text[:120]}"); return None
-    d=r.json()
-    if "labels" not in d: return None
-    top_dept=d["labels"][0]; top_score=d["scores"][0]
-    r2=requests.post(URL,headers=H,json={"inputs":text,"parameters":{"candidate_labels":INTENT_LABELS,"multi_label":False}},timeout=8)
-    intent_label="book appointment"
-    if r2.status_code==200:
-        d2=r2.json()
-        if "labels" in d2: intent_label=d2["labels"][0]
-    intent_map={"book appointment":"MEDICAL","confirm booking":"CONFIRM","cancel or deny":"DENY",
-                "ask question":"QUERY","emergency help":"MEDICAL","greeting":"QUERY","unrelated or off-topic":"OFF_TOPIC"}
-    intent=intent_map.get(intent_label,"MEDICAL")
-    is_emg=(top_dept=="Emergency") or (intent_label=="emergency help")
-    return{"intent":intent,"department":top_dept,"urgency":"HIGH" if is_emg else("MEDIUM" if top_score>0.5 else "LOW"),"is_emergency":is_emg,"confidence":float(top_score),"source":"hf_zero_shot"}
-
-def classify(text:str, hf_token:Optional[str]=None)->dict:
-    """Classify any patient utterance. Returns intent, department, urgency, is_emergency, lang, confidence, source."""
+def classify(text: str, hf_token: Optional[str] = None) -> dict:
+    """
+    Classify patient utterance into `{intent, department, dept_id, code, urgency, is_emergency, confidence, lang, matched_terms, source}`.
+    Uses exact weighted clinical scoring + fuzzy spelling/phonetic rescue across all 16 departments.
+    """
     if not text or not text.strip():
-        return{"intent":"QUERY","department":"General Medicine","urgency":"LOW","is_emergency":False,"lang":"en","confidence":0.5,"source":"empty"}
-    hf_token=hf_token or _get_hf_token()
-    lang=_detect_lang(text)
-    lower=text.lower()
-    # Fast emergency path
-    if any(kw in lower for kw in EMG_KW):
-        print(f"[CLASSIFIER] EMERGENCY fast-path: {text[:60]}")
-        return{"intent":"MEDICAL","department":"Emergency","urgency":"HIGH","is_emergency":True,"lang":lang,"confidence":0.95,"source":"emergency_fastpath"}
-    # Fast confirm/deny
-    words=lower.split()
-    if any(w in words for w in CONFIRM_W) and len(words)<=5:
-        return{"intent":"CONFIRM","department":"General Medicine","urgency":"LOW","is_emergency":False,"lang":lang,"confidence":0.9,"source":"keyword"}
-    if any(w in words for w in DENY_W) and len(words)<=4:
-        return{"intent":"DENY","department":"General Medicine","urgency":"LOW","is_emergency":False,"lang":lang,"confidence":0.9,"source":"keyword"}
-    # Fast local clinical keyword classifier (instant sub-millisecond, covers Indian hospital symptoms, Hinglish, & emergencies)
-    result = _keyword_classify(text)
-    result["lang"] = lang
-    print(f"[CLASSIFIER] Local clinical engine: intent={result['intent']} dept={result['department']} emg={result['is_emergency']}")
-    return result
+        return {
+            "intent": "QUERY",
+            "department": "General Medicine",
+            "dept_id": "dep_gen",
+            "code": "GEN",
+            "urgency": "LOW",
+            "is_emergency": False,
+            "confidence": 0.4,
+            "lang": "en",
+            "matched_terms": [],
+            "source": "empty",
+        }
+
+    lang = _detect_lang(text)
+    lower = text.lower().strip()
+    tokens = re.findall(r"[a-zA-Z\u0900-\u097F']+", lower)
+
+    # Confirm / Deny fast path
+    if tokens and len(tokens) <= 5:
+        if any(t in DENY_WORDS for t in tokens):
+            return {
+                "intent": "DENY",
+                "department": "General Medicine",
+                "dept_id": "dep_gen",
+                "code": "GEN",
+                "urgency": "LOW",
+                "is_emergency": False,
+                "confidence": 0.94,
+                "lang": lang,
+                "matched_terms": [],
+                "source": "keyword_deny",
+            }
+        if any(t in CONFIRM_WORDS for t in tokens):
+            return {
+                "intent": "CONFIRM",
+                "department": "General Medicine",
+                "dept_id": "dep_gen",
+                "code": "GEN",
+                "urgency": "LOW",
+                "is_emergency": False,
+                "confidence": 0.94,
+                "lang": lang,
+                "matched_terms": [],
+                "source": "keyword_confirm",
+            }
+
+    scores: Dict[str, float] = {dep: 0.0 for dep in DEPT_RULES}
+    matched: Dict[str, List[str]] = {dep: [] for dep in DEPT_RULES}
+
+    # Exact weighted phrase & token scoring
+    for dep, pairs in DEPT_RULES.items():
+        for phrase, weight in pairs:
+            hit = False
+            if re.match(r"^[a-z0-9]+$", phrase) and len(phrase) <= 4:
+                hit = bool(re.search(r"\b" + re.escape(phrase) + r"\b", lower))
+            else:
+                hit = phrase in lower
+            if hit:
+                scores[dep] += weight
+                matched[dep].append(phrase)
+
+    # Fuzzy phonetic spelling rescue if weak exact hits (catches STT misspellings like "stomac", "fevr", "cardio")
+    fuzzy_skip = {
+        "should", "could", "would", "about", "there", "where", "which", "thing",
+        "think", "right", "first", "please", "check", "start", "phone", "number",
+        "email", "report", "patient", "doctor", "hospital", "today", "tomorrow",
+        "maybe", "really", "actually", "going", "doing", "having", "wrong",
+    }
+    if max(scores.values()) < 2.0:
+        for tok in tokens:
+            if len(tok) < 4 or not tok.isascii() or tok in fuzzy_skip:
+                continue
+            close = difflib.get_close_matches(tok, _ALL_VOCAB.keys(), n=1, cutoff=0.82)
+            if close:
+                dep, w = _ALL_VOCAB[close[0]]
+                scores[dep] += w
+                matched[dep].append(f"{tok}~{close[0]}")
+
+    best_dept_id = max(scores, key=lambda d: scores[d])
+    best_score = scores[best_dept_id]
+
+    if best_score <= 0.0:
+        if tokens and len(tokens) <= 5 and any(t in GREET_WORDS for t in tokens):
+            return {
+                "intent": "GREETING",
+                "department": "General Medicine",
+                "dept_id": "dep_gen",
+                "code": "GEN",
+                "urgency": "LOW",
+                "is_emergency": False,
+                "confidence": 0.96,
+                "lang": lang,
+                "matched_terms": [],
+                "source": "greeting",
+            }
+        return {
+            "intent": "QUERY",
+            "department": "General Medicine",
+            "dept_id": "dep_gen",
+            "code": "GEN",
+            "urgency": "LOW",
+            "is_emergency": False,
+            "confidence": 0.55,
+            "lang": lang,
+            "matched_terms": [],
+            "source": "query",
+        }
+
+    # Emergency elevation: severe chest pain + breathlessness or explicit emergency
+    is_emg = best_dept_id == "dep_emg" or (scores["dep_card"] >= 3.5 and any(w in lower for w in ("severe", "tight", "breath", "sweating", "behosh", "collapse")))
+    has_high_cue = any(cue in lower for cue in HIGH_URGENCY_CUES)
+
+    if is_emg:
+        urgency = "HIGH"
+    elif has_high_cue or best_score >= 5.0:
+        urgency = "HIGH"
+    elif best_dept_id != "dep_gen" or best_score >= 3.0:
+        urgency = "MEDIUM"
+    else:
+        urgency = "LOW"
+
+    dept_name, dept_code = DEPT_META.get(best_dept_id, ("General Medicine", "GEN"))
+    confidence = round(min(0.99, 0.58 + (best_score / 10.0)), 2)
+
+    print(f"[CLASSIFIER] {best_dept_id} ({dept_name}) score={best_score:.1f} urgency={urgency} terms={matched[best_dept_id]}")
+    return {
+        "intent": "MEDICAL",
+        "department": dept_name,
+        "dept_id": best_dept_id,
+        "code": dept_code,
+        "urgency": urgency,
+        "is_emergency": is_emg,
+        "confidence": confidence,
+        "lang": lang,
+        "matched_terms": matched[best_dept_id][:5],
+        "source": "weighted_clinical_classifier",
+    }

@@ -142,7 +142,7 @@ export const DatabaseUploadModal: React.FC<DatabaseUploadModalProps> = ({
         >
           {isComplete
             ? 'Encounter record confirmed. Dispensing queue ticket...'
-            : 'Writing ticket record to SQLite & Supabase Cloud cluster in real time'}
+            : 'Writing ticket record to SQLite & Cloud database cluster in real time'}
         </p>
 
         {/* Progress Bar Container */}

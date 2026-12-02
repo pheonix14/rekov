@@ -1,16 +1,23 @@
 from typing import Any, List, Optional, Dict
-from datetime import datetime
+from datetime import datetime, timedelta
 import uuid
 import json
+import sys
+import os
+
+_SERVICES_DIR = os.path.dirname(os.path.abspath(__file__))
+_ROOT_DIR = os.path.abspath(os.path.join(_SERVICES_DIR, "..", "..", ".."))
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 
 from app.schemas.kiosk_schemas import (
     Department, Doctor, Receptionist, HealthComboPackage, VitalsInput,
-    PatientRegistration, QueueTicket, TicketCreateRequest, QueueBoardResponse
+    PatientRegistration, QueueTicket, TicketCreateRequest, QueueBoardResponse, RSSMeta
 )
 from app.core.database import SessionLocal, TicketModel
+from rss import rss_model, rss_scheduler
 
 import csv
-import os
 import threading
 from app.services.pdf_service import generate_receipts
 from app.services.storage_service import upload_receipt
@@ -24,6 +31,7 @@ DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__
 
 class QueueService:
     def __init__(self):
+        self._lock = threading.RLock()
         self.departments: Dict[str, Department] = {}
         self.doctors: Dict[str, Doctor] = {}
         self.receptionists: Dict[str, Receptionist] = {}
@@ -31,8 +39,31 @@ class QueueService:
         self.counters: Dict[str, int] = {"GEN": 100, "CARD": 100, "PED": 100, "ORTH": 100, "RX": 100, "EMG": 900}
         
         self._load_csv_data()
+        self._sync_counters_from_db()
+
+    def _sync_counters_from_db(self):
+        """Advance token counters past existing tickets in local.db so tokens stay unique across restarts."""
+        db = SessionLocal()
+        try:
+            rows = db.query(TicketModel.token_number).all()
+            for (tok,) in rows:
+                if not tok or "-" not in tok:
+                    continue
+                prefix, num_str = tok.rsplit("-", 1)
+                if num_str.isdigit():
+                    num = int(num_str)
+                    if num > self.counters.get(prefix, 100):
+                        self.counters[prefix] = num
+        except Exception:
+            pass
+        finally:
+            db.close()
 
     def _load_csv_data(self):
+        with self._lock:
+            self._load_csv_data_locked()
+
+    def _load_csv_data_locked(self):
         self.departments.clear()
         self.doctors.clear()
         self.receptionists.clear()
@@ -98,6 +129,10 @@ class QueueService:
                     )
 
     def _save_csv_data(self):
+        with self._lock:
+            self._save_csv_data_locked()
+
+    def _save_csv_data_locked(self):
         # Recalculate active doctors per department
         for d in self.departments.values():
             d.active_doctors_count = sum(1 for doc in self.doctors.values() if doc.department_id == d.id and doc.is_available)
@@ -159,24 +194,37 @@ class QueueService:
         self._save_csv_data()
 
     def _model_to_schema(self, m: TicketModel) -> QueueTicket:
+        next_call_in: Optional[int] = None
+        if m.status == "NOW_CALLING" and m.next_call_at:
+            next_call_in = max(0, int((m.next_call_at - datetime.utcnow()).total_seconds()))
+
         return QueueTicket(
             ticket_id=m.ticket_id,
             token_number=m.token_number,
-            department_id=m.department_id,
-            department_name=m.department_name,
+            department_id=m.department_id or "dep_gen",
+            department_name=m.department_name or "General Medicine",
             doctor_id=m.doctor_id,
-            doctor_name=m.doctor_name,
-            room_number=m.room_number,
-            patient_name=m.patient_name,
+            doctor_name=m.doctor_name or "Duty Specialist",
+            room_number=m.room_number or "Desk A",
+            patient_name=m.patient_name or "Patient",
             patient_phone=m.patient_phone,
-            status=m.status,
-            priority_level=m.priority_level,
-            triage_score=m.triage_score,
-            combos_selected=json.loads(m.combos_selected),
-            total_fee=m.total_fee,
+            status=m.status or "WAITING",
+            priority_level=m.priority_level or "STANDARD",
+            triage_score=int(m.triage_score or 1),
+            combos_selected=json.loads(m.combos_selected or "[]"),
+            total_fee=float(m.total_fee or 0.0),
             created_at=m.created_at.strftime("%H:%M:%S") if m.created_at else "",
-            estimated_call_time=m.estimated_call_time,
-            receipt_pdf_url=m.receipt_pdf_url
+            estimated_call_time=m.estimated_call_time or "~5 mins",
+            receipt_pdf_url=m.receipt_pdf_url,
+            call_attempts=int(m.call_attempts or 0),
+            max_calls=rss_model.config.max_calls,
+            call_interval_seconds=rss_model.config.call_interval_seconds,
+            next_call_in_seconds=next_call_in,
+            last_called_at=m.last_called_at.isoformat() if m.last_called_at else None,
+            rss_score=float(m.rss_score or 0.0),
+            rss_rank=int(m.rss_rank or 0),
+            no_show_count=int(m.no_show_count or 0),
+            promotion_note=m.promotion_note,
         )
 
     def calculate_triage(self, vitals: Optional[VitalsInput]) -> tuple[str, int]:
@@ -195,34 +243,35 @@ class QueueService:
         return ("STANDARD", score)
 
     def create_ticket(self, req: TicketCreateRequest) -> QueueTicket:
-        dep = self.departments.get(req.department_id, self.departments["dep_gen"])
-        code = dep.code
-        
-        # Simple counter logic for now
-        self.counters[code] = self.counters.get(code, 100) + 1
-        token_num = f"{code}-{self.counters[code]}"
+        with self._lock:
+            dep = self.departments.get(req.department_id, self.departments["dep_gen"])
+            code = dep.code
+            
+            # Thread-safe counter increment
+            self.counters[code] = self.counters.get(code, 100) + 1
+            token_num = f"{code}-{self.counters[code]}"
 
-        doctor = self.doctors.get(req.doctor_id) if req.doctor_id else None
-        doc_name = doctor.name if doctor else "Duty Specialist"
-        room_num = doctor.room_number if doctor else "Desk A"
+            doctor = self.doctors.get(req.doctor_id) if req.doctor_id else None
+            doc_name = doctor.name if doctor else "Duty Specialist"
+            room_num = doctor.room_number if doctor else "Desk A"
 
-        base_fee = doctor.consultation_fee if doctor else 35.0
-        combo_titles = []
-        combo_fee = 0.0
-        for cid in req.combo_package_ids:
-            if cid in self.health_combos:
-                cb = self.health_combos[cid]
-                combo_titles.append(cb.title)
-                combo_fee += cb.price
+            base_fee = doctor.consultation_fee if doctor else 35.0
+            combo_titles = []
+            combo_fee = 0.0
+            for cid in req.combo_package_ids:
+                if cid in self.health_combos:
+                    cb = self.health_combos[cid]
+                    combo_titles.append(cb.title)
+                    combo_fee += cb.price
 
-        total_fee = base_fee + combo_fee
-        if req.patient.insurance_member:
-            total_fee = round(total_fee * 0.2, 2)
+            total_fee = base_fee + combo_fee
+            if req.patient.insurance_member:
+                total_fee = round(total_fee * 0.2, 2)
 
-        priority_lvl, triage_sc = self.calculate_triage(req.vitals)
+            priority_lvl, triage_sc = self.calculate_triage(req.vitals)
 
-        ticket_id = f"tck-{uuid.uuid4().hex[:8]}"
-        now = datetime.utcnow()
+            ticket_id = f"tck-{uuid.uuid4().hex[:8]}"
+            now = datetime.utcnow()
 
         db = SessionLocal()
         try:
@@ -248,8 +297,13 @@ class QueueService:
                 synced=False,
                 receipt_pdf_url=expected_pdf_url
             )
+            db_ticket.rss_score = rss_model.score_ticket(db_ticket, now)
             db.add(db_ticket)
             db.commit()
+            db.refresh(db_ticket)
+
+            # Immediately rank via RSS & notify real-time SSE listeners
+            rss_scheduler.notify_change("ticket_created", evaluate=True)
             db.refresh(db_ticket)
 
             # Append to receipts.csv for flat-file tracking
@@ -270,12 +324,17 @@ class QueueService:
 
             t = self._model_to_schema(db_ticket)
 
-            # Archive ticket to data/receptionist/tickets/ for proper file management
+            # Archive ticket to data/receptionist/tickets/ (with patient demographics + extra docs)
             try:
                 rec_dir = os.path.abspath(os.path.join(os.path.dirname(DATA_DIR), "receptionist", "tickets"))
                 os.makedirs(rec_dir, exist_ok=True)
+                archive_payload = t.dict() if hasattr(t, "dict") else dict(t.__dict__)
+                archive_payload["patient_age"] = req.patient.age
+                archive_payload["patient_gender"] = req.patient.gender
+                archive_payload["session_id"] = req.session_id
+                archive_payload["attached_docs"] = req.attached_docs or []
                 with open(os.path.join(rec_dir, f"{ticket_id}.json"), "w", encoding="utf-8") as rf:
-                    json.dump(t.dict() if hasattr(t, "dict") else t.__dict__, rf, indent=2)
+                    json.dump(archive_payload, rf, indent=2)
             except Exception:
                 pass
 
@@ -342,27 +401,30 @@ class QueueService:
 
     def _append_receipt(self, **row):
         """Append a single receipt row to receipts.csv, creating the file with headers if needed."""
-        receipt_file = os.path.join(DATA_DIR, "receipts.csv")
-        file_exists = os.path.exists(receipt_file)
-        fieldnames = [
-            "ticket_id", "token_number", "patient_name", "patient_phone",
-            "department", "doctor", "room", "total_fee", "priority",
-            "triage_score", "combos", "created_at"
-        ]
-        with open(receipt_file, mode="a", encoding="utf-8", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
-            if not file_exists:
-                writer.writeheader()
-            writer.writerow(row)
+        with self._lock:
+            receipt_file = os.path.join(DATA_DIR, "receipts.csv")
+            file_exists = os.path.exists(receipt_file)
+            fieldnames = [
+                "ticket_id", "token_number", "patient_name", "patient_phone",
+                "department", "doctor", "room", "total_fee", "priority",
+                "triage_score", "combos", "created_at"
+            ]
+            with open(receipt_file, mode="a", encoding="utf-8", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames)
+                if not file_exists:
+                    writer.writeheader()
+                writer.writerow(row)
 
     def get_queue_board(self) -> QueueBoardResponse:
+        # Ensure RSS model evaluates any pending auto-call or promotion before snapshotting
+        rss_model.evaluate_cycle()
         db = SessionLocal()
         try:
             tickets = db.query(TicketModel).all()
             
             waiting = [t for t in tickets if t.status == "WAITING"]
-            # Sort waiting by triage score (descending)
-            waiting.sort(key=lambda t: (-t.triage_score, t.id))
+            # Order waiting queue using RSS Rank & Score
+            waiting.sort(key=lambda t: (t.rss_rank if (t.rss_rank and t.rss_rank > 0) else 999999, -float(t.rss_score or 0.0), t.id))
             
             now_calling = [t for t in tickets if t.status == "NOW_CALLING"]
             now_call = self._model_to_schema(now_calling[0]) if now_calling else None
@@ -370,29 +432,44 @@ class QueueService:
             recently_called = [self._model_to_schema(t) for t in tickets if t.status == "IN_CONSULTATION"]
             recently_called.sort(key=lambda t: t.created_at, reverse=True)
 
+            skipped_all = [t for t in tickets if t.status == "SKIPPED"]
+            skipped_all.sort(key=lambda t: t.id, reverse=True)
+
             completed = [t for t in tickets if t.status == "COMPLETED"]
 
             return QueueBoardResponse(
                 now_calling=now_call,
                 recently_called=recently_called[:4],
                 waiting_queue=[self._model_to_schema(t) for t in waiting],
-                completed_today=len(completed) + 14, # simulate some prior ones
-                average_wait_minutes=6
+                skipped_no_shows=[self._model_to_schema(t) for t in skipped_all[:6]],
+                completed_today=len(completed),
+                average_wait_minutes=6,
+                rss_meta=RSSMeta(
+                    model_name=rss_model.config.model_name,
+                    max_calls=rss_model.config.max_calls,
+                    call_interval_seconds=rss_model.config.call_interval_seconds,
+                    active_waiting_count=len(waiting),
+                    skipped_no_show_count=len(skipped_all),
+                    last_promotion_event=rss_model.last_promotion_event,
+                ),
             )
         finally:
             db.close()
 
     def call_next(self, doctor_id: Optional[str] = None, room_number: Optional[str] = None) -> Optional[QueueTicket]:
         db = SessionLocal()
+        now = datetime.utcnow()
         try:
-            # Demote current NOW_CALLING
+            # Demote current NOW_CALLING -> IN_CONSULTATION
             current = db.query(TicketModel).filter(TicketModel.status == "NOW_CALLING").first()
             if current:
                 current.status = "IN_CONSULTATION"
+                current.next_call_at = None
+                current.rss_rank = 0
                 current.synced = False
                 db.add(current)
 
-            # Get next waiting
+            # Get next waiting sorted by RSS Score
             waiting = db.query(TicketModel).filter(TicketModel.status == "WAITING").all()
             if doctor_id:
                 doc = self.doctors.get(doctor_id)
@@ -403,12 +480,18 @@ class QueueService:
 
             if not waiting:
                 db.commit()
+                rss_scheduler.notify_change("call_next_empty", evaluate=False)
                 return None
 
-            waiting.sort(key=lambda t: (-t.triage_score, t.id))
-            top_ticket = waiting[0]
+            ranked = rss_model.rank_waiting(waiting, start_rank=1, now_utc=now)
+            top_ticket, top_score, _ = ranked[0]
             
             top_ticket.status = "NOW_CALLING"
+            top_ticket.call_attempts = 1
+            top_ticket.last_called_at = now
+            top_ticket.next_call_at = now + timedelta(seconds=rss_model.config.call_interval_seconds)
+            top_ticket.rss_score = top_score
+            top_ticket.rss_rank = 1
             if room_number:
                 top_ticket.room_number = room_number
             top_ticket.synced = False
@@ -418,6 +501,7 @@ class QueueService:
             db.refresh(top_ticket)
             result_ticket = self._model_to_schema(top_ticket)
             send_now_calling_dm_async(result_ticket)
+            rss_scheduler.notify_change("call_next", evaluate=True)
             return result_ticket
         finally:
             db.close()
@@ -466,10 +550,30 @@ class QueueService:
                 t = db.query(TicketModel).filter(TicketModel.token_number == ticket_id).first()
             if t:
                 t.status = new_status
+                if new_status != "NOW_CALLING":
+                    t.next_call_at = None
+                if new_status == "IN_CONSULTATION":
+                    t.rss_rank = 0
+                    t.promotion_note = f"Arrived at Call {t.call_attempts or 1}/{rss_model.config.max_calls}"
+                elif new_status == "SKIPPED":
+                    t.rss_rank = 0
+                    t.no_show_count = int(t.no_show_count or 0) + 1
+                    t.promotion_note = f"Marked No-Show / Skipped"
+                elif new_status == "COMPLETED":
+                    t.rss_rank = 0
+                elif new_status == "WAITING":
+                    t.call_attempts = 0
+                    t.last_called_at = None
+                    t.next_call_at = None
+                    t.rss_score = rss_model.score_ticket(t)
                 t.synced = False
                 db.add(t)
                 db.commit()
                 db.refresh(t)
+                rss_scheduler.notify_change(
+                    f"status_{new_status}",
+                    evaluate=(new_status in ("COMPLETED", "SKIPPED", "CANCELLED", "WAITING")),
+                )
                 return self._model_to_schema(t)
             return None
         finally:

@@ -1,0 +1,480 @@
+"""
+rekov/app/services/ai_voice/llm_brain.py
+========================================
+Real Hybrid Neural AI Engine for RITMO (MediVERSE Hospital Assistant).
+
+Inference Priority Cascade:
+  1. Local Ollama server (`http://localhost:11434`) if running
+  2. Cloud OpenAI-compatible API (`GROQ_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`,
+     `GEMINI_API_KEY`, or `HF_TOKEN` when credits/quota are active; auto-cooldown on 401/402/403)
+  3. Local Neural LLM (`Qwen/Qwen2.5-0.5B-Instruct` from local HuggingFace cache via PyTorch)
+     pre-warmed in background with Targeted Hospital RAG so inference is ~1-3s on CPU.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import pathlib
+import re
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+import requests
+
+logger = logging.getLogger(__name__)
+
+# Cooldowns avoid burning 2-10s on unreachable/credit-exhausted endpoints every turn
+_provider_cooldowns: Dict[str, float] = {}
+_LOCAL_QWEN_CANDIDATES = [
+    "Qwen/Qwen2.5-7B-Instruct",
+    "Qwen/Qwen2.5-3B-Instruct",
+    "Qwen/Qwen2.5-1.5B-Instruct",
+    "Qwen/Qwen2.5-0.5B-Instruct",
+]
+
+
+def _snapshot_has_complete_weights(repo_id: str) -> bool:
+    """Verify a cached HuggingFace Qwen snapshot has all required weights locally."""
+    hub_dir = pathlib.Path.home() / ".cache" / "huggingface" / "hub"
+    snap_root = hub_dir / f"models--{repo_id.replace('/', '--')}" / "snapshots"
+    if not snap_root.is_dir():
+        return False
+    for snap in snap_root.iterdir():
+        if not snap.is_dir():
+            continue
+        has_tok = (snap / "config.json").exists() and (
+            (snap / "tokenizer.json").exists() or (snap / "vocab.json").exists()
+        )
+        if not has_tok:
+            continue
+        if (snap / "model.safetensors").exists() or (snap / "pytorch_model.bin").exists():
+            return True
+        idx_file = snap / "model.safetensors.index.json"
+        if idx_file.exists():
+            try:
+                idx = json.loads(idx_file.read_text(encoding="utf-8"))
+                shards = set((idx.get("weight_map") or {}).values())
+                if shards and all((snap / s).exists() for s in shards):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
+def resolve_best_local_qwen_id() -> str:
+    env_override = os.getenv("REKOV_LOCAL_LLM", "").strip()
+    if env_override:
+        return env_override
+    for cand in _LOCAL_QWEN_CANDIDATES:
+        if _snapshot_has_complete_weights(cand):
+            return cand
+    return "Qwen/Qwen2.5-0.5B-Instruct"
+
+
+_LOCAL_MODEL_ID = resolve_best_local_qwen_id()
+
+_llm_lock = threading.Lock()
+_gen_lock = threading.Lock()
+_local_tokenizer = None
+_local_model = None
+_local_load_attempted = False
+_local_load_error: Optional[str] = None
+_active_backend_name = "warming"
+
+
+def clean_room_label(room: Any) -> str:
+    s = str(room or "").strip()
+    if not s or s == "?":
+        return "Reception Desk"
+    # Collapse accidental "Room Room 103" -> "Room 103"
+    s = re.sub(r"\b(room|er bay|bay)\s+\1\b", r"\1", s, flags=re.IGNORECASE)
+    if re.match(r"^(room|er bay|bay|counter|ward|icu|lab)\b", s, flags=re.IGNORECASE):
+        return s
+    return f"Room {s}"
+
+
+def clean_fee_value(fee: Any) -> str:
+    try:
+        val = float(str(fee).replace(",", "").strip())
+        return str(int(val)) if val.is_integer() else f"{val:.2f}"
+    except Exception:
+        return str(fee or "0").strip()
+
+
+def clean_reply_text(text: str, finish_sentence: bool = False) -> str:
+    """Normalize LLM / fallback output for natural voice + plain chat display."""
+    if not text:
+        return ""
+    out = text.strip()
+    # Fix duplicated room prefixes ("Room Room 103" -> "Room 103")
+    out = re.sub(r"\bRoom\s+Room\b", "Room", out, flags=re.IGNORECASE)
+    # Remove markdown bold/italic/heading syntax while preserving [label](url) links
+    out = re.sub(r"\*\*(.*?)\*\*", r"\1", out)
+    out = re.sub(r"(?<!\*)\*(?!\*)(.*?)\*", r"\1", out)
+    out = re.sub(r"^#{1,6}\s*", "", out, flags=re.MULTILINE)
+    out = out.replace("`", "")
+    out = re.sub(r"\s{2,}", " ", out).strip()
+    # If truncated mid-sentence or ending on a dangling title like "Dr.", trim cleanly to the last complete sentence
+    if finish_sentence and out and (out[-1] not in ".!?" or re.search(r"\b(?:Dr|Mr|Mrs|Ms|St|Rs)\.$", out)):
+        sentence_ends = list(re.finditer(r"(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bRs)(?<!\bSt)[.!?](?=\s|$)", out))
+        if sentence_ends:
+            last_end = sentence_ends[-1].end()
+            if last_end >= 20:
+                out = out[:last_end].strip()
+    return out
+
+
+def _in_cooldown(key: str) -> bool:
+    return time.monotonic() < _provider_cooldowns.get(key, 0.0)
+
+
+def _set_cooldown(key: str, seconds: float) -> None:
+    _provider_cooldowns[key] = time.monotonic() + seconds
+
+
+def _ensure_local_qwen() -> Tuple[Any, Any]:
+    """Thread-safe lazy loader for cached Qwen2.5-0.5B-Instruct on CPU."""
+    global _local_tokenizer, _local_model, _local_load_attempted, _local_load_error, _active_backend_name
+
+    if _local_model is not None and _local_tokenizer is not None:
+        return _local_tokenizer, _local_model
+
+    with _llm_lock:
+        if _local_model is not None and _local_tokenizer is not None:
+            return _local_tokenizer, _local_model
+        if _local_load_attempted and _local_load_error:
+            return None, None
+
+        _local_load_attempted = True
+        try:
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+
+            # Keep CPU usage high enough for snappy <5s local Qwen generation without starving event loop
+            cpu_cnt = os.cpu_count() or 8
+            torch.set_num_threads(min(8, max(4, cpu_cnt // 2)))
+
+            t0 = time.monotonic()
+            tok = AutoTokenizer.from_pretrained(_LOCAL_MODEL_ID, local_files_only=True)
+            mod = AutoModelForCausalLM.from_pretrained(
+                _LOCAL_MODEL_ID,
+                local_files_only=True,
+                dtype=torch.float32,
+            )
+            mod.eval()
+            _local_tokenizer = tok
+            _local_model = mod
+            _local_load_error = None
+            _active_backend_name = f"local:{_LOCAL_MODEL_ID}"
+            print(f"[LLM] Local neural brain ready ({_LOCAL_MODEL_ID}) in {time.monotonic() - t0:.2f}s")
+            return _local_tokenizer, _local_model
+        except Exception as e:
+            _local_load_error = str(e)
+            print(f"[LLM] Could not load local {_LOCAL_MODEL_ID}: {e}")
+            return None, None
+
+
+def warm_llm_async() -> None:
+    """Delay local neural warmup slightly so HTTP routes bind & respond instantly at boot."""
+    def _warm():
+        time.sleep(2.0)
+        _ensure_local_qwen()
+
+    threading.Thread(target=_warm, daemon=True).start()
+
+
+def get_llm_status() -> dict:
+    return {
+        "local_model_id": _LOCAL_MODEL_ID,
+        "local_ready": _local_model is not None,
+        "local_error": _local_load_error,
+        "active_backend": _active_backend_name if _local_model is not None else "fallback",
+    }
+
+
+def _select_rag_records(
+    user_message: str,
+    departments: List[dict],
+    doctors: List[dict],
+    combos: List[dict],
+    matched_dept_id: Optional[str] = None,
+) -> Tuple[List[dict], List[dict], List[dict]]:
+    """
+    Pick only the top relevant departments, doctors, and packages for this query
+    so local 0.5B context stays focused, factual, and fast (<3s).
+    """
+    lower = (user_message or "").lower()
+    words = [w for w in re.findall(r"[a-zA-Z]{3,}", lower) if w not in {"what", "which", "when", "where", "how", "many", "much", "does", "with", "have", "need", "want", "please", "doctor", "help", "can", "you", "the", "for", "are", "is"}]
+
+    scored_depts: List[Tuple[int, dict]] = []
+    for d in departments:
+        s = 0
+        did = d.get("id", "")
+        if matched_dept_id and did == matched_dept_id:
+            s += 10
+        hay = f"{d.get('name', '')} {d.get('code', '')} {d.get('description', '')}".lower()
+        for w in words:
+            if w in hay:
+                s += 3
+        if s > 0:
+            scored_depts.append((s, d))
+    scored_depts.sort(key=lambda x: x[0], reverse=True)
+    top_depts = [d for _, d in scored_depts[:3]]
+    if not top_depts:
+        # Compact overview of core departments for general inquiries
+        preferred = {"dep_gen", "dep_card", "dep_ortho", "dep_neuro", "dep_ped", "dep_emg"}
+        top_depts = [d for d in departments if d.get("id") in preferred][:5]
+
+    top_dept_ids = {d.get("id") for d in top_depts}
+
+    scored_docs: List[Tuple[int, dict]] = []
+    for doc in doctors:
+        if str(doc.get("is_available", "")).lower() not in ("true", "1", "yes"):
+            continue
+        s = 0
+        if matched_dept_id and doc.get("department_id") == matched_dept_id:
+            s += 25
+        elif doc.get("department_id") in top_dept_ids:
+            s += 4
+        hay = f"{doc.get('name', '')} {doc.get('specialty', '')} {doc.get('room_number', '')}".lower()
+        for w in words:
+            if w in hay:
+                s += 6
+        if s > 0:
+            scored_docs.append((s, doc))
+    scored_docs.sort(key=lambda x: (x[0], float(x[1].get("rating", 0) or 0)), reverse=True)
+    top_docs = [doc for _, doc in scored_docs[:4]]
+    if not top_docs:
+        avail = [doc for doc in doctors if str(doc.get("is_available", "")).lower() in ("true", "1", "yes")]
+        avail.sort(key=lambda d: float(d.get("rating", 0) or 0), reverse=True)
+        top_docs = avail[:3]
+
+    top_combos: List[dict] = []
+    if combos and any(k in lower for k in ["package", "combo", "checkup", "plan", "price", "cost", "fee", "rate", "test", "health check"]):
+        top_combos = combos[:4]
+
+    return top_depts, top_docs, top_combos
+
+
+def build_rag_system_prompt(
+    user_message: str,
+    lang: str,
+    departments: List[dict],
+    doctors: List[dict],
+    combos: List[dict],
+    recent_tickets: List[Any] | None = None,
+    screen_context: Optional[dict] = None,
+    matched_dept_id: Optional[str] = None,
+    pending_action: Optional[dict] = None,
+    last_ticket: Optional[dict] = None,
+) -> str:
+    top_depts, top_docs, top_combos = _select_rag_records(
+        user_message, departments, doctors, combos, matched_dept_id=matched_dept_id
+    )
+    dept_lookup = {d.get("id"): d.get("name") for d in departments}
+
+    lines = [
+        "You are RITMO, MediVERSE Hospital's AI Receptionist.",
+        "Live on-duty doctors, rooms, wait times, and consultation fees are listed below. Answer directly in 1-2 short plain sentences naming the real doctor, room, and Rs fee (no markdown ** or emojis). Match user language.",
+    ]
+
+    if lang in ("hi", "hinglish"):
+        lines.append("Hinglish guide: bukhar=fever, sardi/khansi=cold/cough, sar dard=headache, pet dard=stomach pain, seena=chest.")
+
+    if screen_context:
+        step = screen_context.get("step") or ""
+        pname = screen_context.get("patient_name") or ""
+        sel_dept = screen_context.get("selected_department") or ""
+        sel_doc = screen_context.get("selected_doctor") or ""
+        sc_bits = [b for b in [f"Screen={step}" if step else "", f"Name={pname}" if pname else "", f"Dept={sel_dept}" if sel_dept else "", f"Doc={sel_doc}" if sel_doc else ""] if b]
+        if sc_bits:
+            lines.append("Kiosk: " + ", ".join(sc_bits))
+
+    if pending_action:
+        lines.append(
+            f"Pending Booking: {pending_action.get('doctor_name', '')} ({pending_action.get('dept_id', '')}, stage={pending_action.get('stage', '')})."
+        )
+
+    if last_ticket and isinstance(last_ticket, dict):
+        lines.append(
+            "Confirmed Ticket: "
+            f"Token={last_ticket.get('token_number', '?')}, "
+            f"Patient={last_ticket.get('patient_name', 'Guest')}, "
+            f"Doctor={last_ticket.get('doctor_name', '?')}, "
+            f"Dept={last_ticket.get('department_name', '?')}, "
+            f"{clean_room_label(last_ticket.get('room_number', '?'))}, "
+            f"Fee=Rs {clean_fee_value(last_ticket.get('total_fee', 0))}."
+        )
+
+    doc_entries = [
+        f"{doc.get('name', '?')} ({dept_lookup.get(doc.get('department_id'), 'Specialist')}, {clean_room_label(doc.get('room_number'))}, Consultation Fee: Rs {clean_fee_value(doc.get('consultation_fee'))}, Wait: {doc.get('estimated_wait_minutes', '?')} min)"
+        for doc in top_docs[:2]
+    ]
+    if matched_dept_id and doc_entries:
+        b_dept = dept_lookup.get(matched_dept_id, "Specialist Care")
+        lines.append(f"On-Duty {b_dept} Doctors Right Now: " + "; ".join(doc_entries) + ". Recommend the doctor, room, Consultation Fee, wait time, and ask if they want to book.")
+    else:
+        lines.append("On-Duty Doctors Right Now: " + "; ".join(doc_entries))
+
+    if top_combos:
+        lines.append("Health Packages: " + "; ".join(
+            f"{c.get('title', '?')} Rs {clean_fee_value(c.get('price'))}" for c in top_combos[:3]
+        ))
+
+    if recent_tickets and not matched_dept_id and any(k in (user_message or "").lower() for k in ["ticket", "token", "queue", "status"]):
+        lines.append("Recent Queue: " + "; ".join(
+            f"{t.token_number} ({t.status})" for t in recent_tickets[:2]
+        ))
+
+    return "\n".join(lines)
+
+
+def _call_ollama(messages: List[dict]) -> Optional[str]:
+    if _in_cooldown("ollama"):
+        return None
+    base_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+    model = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
+    try:
+        r = requests.post(
+            f"{base_url}/api/chat",
+            json={"model": model, "messages": messages, "stream": False, "options": {"temperature": 0.4, "num_predict": 140}},
+            timeout=(0.4, 8.0),
+        )
+        if r.status_code == 200:
+            data = r.json()
+            txt = (data.get("message") or {}).get("content", "").strip()
+            if txt:
+                return txt
+        _set_cooldown("ollama", 30.0)
+    except Exception:
+        _set_cooldown("ollama", 30.0)
+    return None
+
+
+def _call_cloud_openai_compatible(messages: List[dict], hf_token: str = "") -> Optional[str]:
+    candidates = []
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if groq_key and not _in_cooldown("groq"):
+        candidates.append(("groq", "https://api.groq.com/openai/v1/chat/completions", groq_key, os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")))
+
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if openai_key and not _in_cooldown("openai"):
+        candidates.append(("openai", "https://api.openai.com/v1/chat/completions", openai_key, os.getenv("OPENAI_MODEL", "gpt-4o-mini")))
+
+    openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if openrouter_key and not _in_cooldown("openrouter"):
+        candidates.append(("openrouter", "https://openrouter.ai/api/v1/chat/completions", openrouter_key, os.getenv("OPENROUTER_MODEL", "qwen/qwen-2.5-7b-instruct")))
+
+    if hf_token and len(hf_token) > 10 and not hf_token.startswith("YOUR_") and not _in_cooldown("hf"):
+        candidates.append(("hf", "https://router.huggingface.co/v1/chat/completions", hf_token, "Qwen/Qwen2.5-72B-Instruct"))
+        candidates.append(("hf", "https://router.huggingface.co/v1/chat/completions", hf_token, "Qwen/Qwen2.5-32B-Instruct"))
+        candidates.append(("hf", "https://router.huggingface.co/v1/chat/completions", hf_token, "Qwen/Qwen2.5-7B-Instruct"))
+
+    for name, url, key, model in candidates:
+        try:
+            r = requests.post(
+                url,
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json={"model": model, "messages": messages, "max_tokens": 140, "temperature": 0.4},
+                timeout=3.5,
+            )
+            if r.status_code == 200:
+                choices = r.json().get("choices", [])
+                if choices and choices[0].get("message", {}).get("content"):
+                    return choices[0]["message"]["content"].strip(), f"online:{model}"
+            elif r.status_code in (401, 402, 403):
+                print(f"[LLM] {name} returned {r.status_code}; cooling down provider.")
+                _set_cooldown(name, 300.0)
+                if name == "hf":
+                    break
+            else:
+                _set_cooldown(name, 30.0)
+        except Exception as e:
+            print(f"[LLM] {name} call failed: {e}")
+            _set_cooldown(name, 30.0)
+            if name == "hf":
+                break
+    return None
+
+
+def _call_local_qwen(messages: List[dict], max_new_tokens: int = 56, max_time: float = 14.0) -> Optional[str]:
+    tok, mod = _ensure_local_qwen()
+    if tok is None or mod is None:
+        return None
+
+    try:
+        import torch
+
+        with _gen_lock:
+            prompt_text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+            inputs = tok([prompt_text], return_tensors="pt")
+            input_len = inputs["input_ids"].shape[1]
+            with torch.inference_mode():
+                output_ids = mod.generate(
+                    **inputs,
+                    max_new_tokens=max_new_tokens,
+                    max_time=max_time,
+                    do_sample=False,
+                    temperature=None,
+                    top_p=None,
+                    top_k=None,
+                    repetition_penalty=1.08,
+                )
+            raw = tok.decode(output_ids[0][input_len:], skip_special_tokens=True).strip()
+            return raw or None
+    except Exception as e:
+        print(f"[LLM] Local Qwen generation failed: {e}")
+        return None
+
+
+def generate_llm_reply(
+    system_prompt: str,
+    history: List[dict],
+    user_message: str,
+    hf_token: str = "",
+    offline_only: Optional[bool] = None,
+    max_new_tokens: int = 64,
+    max_history: int = 2,
+) -> Tuple[Optional[str], str]:
+    """
+    Run Qwen's best available online or offline model and return `(cleaned_reply, backend_name)`.
+    When `offline_only` (or `REKOV_OFFLINE_FIRST=1`), runs Local Ollama / Local Qwen directly in ~1.5-3s.
+    """
+    global _active_backend_name
+
+    messages: List[dict] = [{"role": "system", "content": system_prompt}]
+    prior = history[:-1] if history and history[-1].get("role") == "user" else history
+    for m in prior[-max_history:]:
+        role = m.get("role")
+        content = (m.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            messages.append({"role": role, "content": content})
+    messages.append({"role": "user", "content": user_message})
+
+    prefer_offline = (
+        offline_only
+        if offline_only is not None
+        else os.getenv("REKOV_OFFLINE_FIRST", "0").strip().lower() in ("1", "true", "yes")
+    )
+
+    if not prefer_offline:
+        cloud_res = _call_cloud_openai_compatible(messages, hf_token=hf_token)
+        if cloud_res:
+            raw_txt, cloud_label = cloud_res if isinstance(cloud_res, tuple) else (cloud_res, "online:Qwen")
+            _active_backend_name = cloud_label
+            return clean_reply_text(raw_txt, finish_sentence=True), cloud_label
+
+    raw = _call_ollama(messages)
+    if raw:
+        _active_backend_name = "offline:ollama-qwen"
+        return clean_reply_text(raw, finish_sentence=True), _active_backend_name
+
+    raw = _call_local_qwen(messages, max_new_tokens=max_new_tokens)
+    if raw:
+        _active_backend_name = f"offline:{_LOCAL_MODEL_ID}"
+        return clean_reply_text(raw, finish_sentence=True), _active_backend_name
+
+    return None, "offline:fallback"

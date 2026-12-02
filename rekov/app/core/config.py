@@ -20,6 +20,16 @@ def _get_config_candidates():
         Path(os.getcwd()) / "config.json",
     ]
 
+def _is_placeholder(val: Optional[str]) -> bool:
+    if not val or not isinstance(val, str):
+        return True
+    v = val.strip()
+    if not v:
+        return True
+    upper = v.upper()
+    return any(tok in upper for tok in ("YOUR_PROJECT", "YOUR_SUPABASE", "YOUR_ELEVENLABS", "YOUR_API_KEY", "PLACEHOLDER"))
+
+
 def _load_config():
     # Search locations for config.json
     candidates = _get_config_candidates()
@@ -35,17 +45,33 @@ def _load_config():
             except Exception:
                 pass
 
-    # Extract Supabase credentials (from config.json with hardcoded fallback)
+    # Extract Supabase credentials (skip placeholder templates in config files/env)
     sb = data.get("supabase", {}) if isinstance(data.get("supabase"), dict) else {}
-    sb_url = (
-        sb.get("url")
-        or data.get("SUPABASE_URL")
-        or "https://ylzpjtzeetnvypvikiqa.supabase.co"
+    sb_url = next(
+        (
+            cand.strip()
+            for cand in (
+                os.environ.get("SUPABASE_URL"),
+                sb.get("url"),
+                data.get("SUPABASE_URL"),
+                "https://ylzpjtzeetnvypvikiqa.supabase.co",
+            )
+            if not _is_placeholder(cand)
+        ),
+        "https://ylzpjtzeetnvypvikiqa.supabase.co",
     )
-    sb_key = (
-        sb.get("key")
-        or data.get("SUPABASE_KEY")
-        or "sb_publishable_mvS1x5C11_f5uIC9mpGukA_7vsP1jDQ"
+    sb_key = next(
+        (
+            cand.strip()
+            for cand in (
+                os.environ.get("SUPABASE_KEY"),
+                sb.get("key"),
+                data.get("SUPABASE_KEY"),
+                "sb_publishable_mvS1x5C11_f5uIC9mpGukA_7vsP1jDQ",
+            )
+            if not _is_placeholder(cand)
+        ),
+        "sb_publishable_mvS1x5C11_f5uIC9mpGukA_7vsP1jDQ",
     )
 
     # Extract Hugging Face token (from config.json with fallback)
@@ -58,6 +84,27 @@ def _load_config():
         or os.environ.get("HF_API_TOKEN")
         or os.environ.get("HUGGINGFACE_API_KEY")
         or ""
+    )
+
+    # Extract ElevenLabs API key & default voice (env overrides config.json, ignoring placeholders)
+    elevenlabs_key = next(
+        (
+            cand.strip()
+            for cand in (
+                os.environ.get("ELEVENLABS_API_KEY"),
+                os.environ.get("ELEVENLABS_KEY"),
+                data.get("ELEVENLABS_API_KEY"),
+                data.get("elevenlabs_key"),
+            )
+            if not _is_placeholder(cand)
+        ),
+        "",
+    )
+    elevenlabs_voice_id = (
+        os.environ.get("ELEVENLABS_VOICE_ID")
+        or data.get("ELEVENLABS_VOICE_ID")
+        or data.get("elevenlabs_voice_id")
+        or "EXAVITQu4vr4xnSDxMaL"
     )
 
     # Extract WAHA (WhatsApp HTTP API) configuration
@@ -100,10 +147,25 @@ def _load_config():
     # Export to environment variables for full backward compatibility
     os.environ["SUPABASE_URL"] = sb_url
     os.environ["SUPABASE_KEY"] = sb_key
+    sb_service_key = (
+        os.environ.get("SUPABASE_SERVICE_KEY")
+        or sb.get("service_key")
+        or data.get("SUPABASE_SERVICE_KEY")
+        or ""
+    ).strip()
+    if sb_service_key and not _is_placeholder(sb_service_key):
+        os.environ["SUPABASE_SERVICE_KEY"] = sb_service_key
     if hf_token:
         os.environ["HF_TOKEN"] = hf_token
         os.environ["HF_API_TOKEN"] = hf_token
         os.environ["HUGGINGFACE_API_KEY"] = hf_token
+    if elevenlabs_key:
+        os.environ["ELEVENLABS_API_KEY"] = elevenlabs_key
+    os.environ.setdefault("ELEVENLABS_VOICE_ID", str(elevenlabs_voice_id))
+    for _opt_env in ("OPENAI_API_KEY", "OPENAI_MODEL", "GROQ_API_KEY", "GROQ_MODEL", "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OLLAMA_URL", "OLLAMA_MODEL"):
+        _val = os.environ.get(_opt_env) or data.get(_opt_env)
+        if _val and not _is_placeholder(str(_val)):
+            os.environ[_opt_env] = str(_val).strip()
     os.environ.setdefault("WAHA_BASE_URL", str(waha_base_url))
     if waha_api_key:
         os.environ.setdefault("WAHA_API_KEY", str(waha_api_key))
@@ -114,6 +176,8 @@ def _load_config():
         sb_url,
         sb_key,
         hf_token,
+        elevenlabs_key,
+        str(elevenlabs_voice_id),
         str(waha_base_url),
         str(waha_api_key),
         str(waha_session),
@@ -128,6 +192,8 @@ def _load_config():
     SUPABASE_URL,
     SUPABASE_KEY,
     HF_TOKEN,
+    ELEVENLABS_API_KEY,
+    ELEVENLABS_VOICE_ID,
     WAHA_BASE_URL,
     WAHA_API_KEY,
     WAHA_SESSION,
@@ -155,6 +221,23 @@ def save_config_key(key: str, value: Any) -> bool:
             curr[key] = value
             if key == "hf_token":
                 curr["HF_TOKEN"] = value
+            if key in ("SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_KEY"):
+                sb_block = curr.get("supabase") if isinstance(curr.get("supabase"), dict) else {}
+                sb_sub = {"SUPABASE_URL": "url", "SUPABASE_KEY": "key", "SUPABASE_SERVICE_KEY": "service_key"}[key]
+                sb_block[sb_sub] = str(value or "").strip()
+                curr["supabase"] = sb_block
+            waha_key_map = {
+                "WAHA_BASE_URL": ("base_url", str(value).strip().rstrip("/")),
+                "WAHA_API_KEY": ("api_key", str(value).strip()),
+                "WAHA_SESSION": ("session", str(value).strip() or "default"),
+                "WAHA_DEFAULT_COUNTRY_CODE": ("default_country_code", str(value).strip().lstrip("+") or "91"),
+                "WAHA_ENABLED": ("enabled", bool(value) if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")),
+            }
+            if key in waha_key_map:
+                sub_key, normalized_val = waha_key_map[key]
+                waha_block = curr.get("waha") if isinstance(curr.get("waha"), dict) else {}
+                waha_block[sub_key] = normalized_val
+                curr["waha"] = waha_block
             with open(p, "w", encoding="utf-8") as f:
                 json.dump(curr, f, indent=2)
             written = True
@@ -163,26 +246,70 @@ def save_config_key(key: str, value: Any) -> bool:
 
     # Update runtime settings and environment variables
     settings.CONFIG[key] = value
-    if key in ("hf_token", "HF_TOKEN", "HF_API_TOKEN"):
+    if key in ("SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_KEY"):
+        clean_sv = str(value or "").strip()
+        if key == "SUPABASE_URL":
+            settings.SUPABASE_URL = clean_sv
+        elif key == "SUPABASE_KEY":
+            settings.SUPABASE_KEY = clean_sv
+        elif key == "SUPABASE_SERVICE_KEY":
+            settings.SUPABASE_SERVICE_KEY = clean_sv
+        if clean_sv:
+            os.environ[key] = clean_sv
+        else:
+            os.environ.pop(key, None)
+    elif key in ("hf_token", "HF_TOKEN", "HF_API_TOKEN"):
         settings.HF_TOKEN = value
         os.environ["HF_TOKEN"] = value
         os.environ["HF_API_TOKEN"] = value
         os.environ["HUGGINGFACE_API_KEY"] = value
+    elif key in ("elevenlabs_key", "ELEVENLABS_API_KEY", "ELEVENLABS_KEY"):
+        clean_ek = str(value or "").strip()
+        settings.ELEVENLABS_API_KEY = clean_ek
+        if clean_ek:
+            os.environ["ELEVENLABS_API_KEY"] = clean_ek
+        else:
+            os.environ.pop("ELEVENLABS_API_KEY", None)
+    elif key == "ELEVENLABS_VOICE_ID":
+        clean_ev = str(value or "").strip() or "EXAVITQu4vr4xnSDxMaL"
+        settings.ELEVENLABS_VOICE_ID = clean_ev
+        os.environ["ELEVENLABS_VOICE_ID"] = clean_ev
+    elif key in ("OPENAI_API_KEY", "OPENAI_MODEL", "GROQ_API_KEY", "GROQ_MODEL", "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OLLAMA_URL", "OLLAMA_MODEL"):
+        clean_ov = str(value or "").strip()
+        if clean_ov:
+            os.environ[key] = clean_ov
+        else:
+            os.environ.pop(key, None)
     elif key == "WAHA_BASE_URL":
         settings.WAHA_BASE_URL = str(value).strip().rstrip("/")
         os.environ["WAHA_BASE_URL"] = settings.WAHA_BASE_URL
+        w = settings.CONFIG.get("waha") if isinstance(settings.CONFIG.get("waha"), dict) else {}
+        w["base_url"] = settings.WAHA_BASE_URL
+        settings.CONFIG["waha"] = w
     elif key == "WAHA_API_KEY":
         settings.WAHA_API_KEY = str(value).strip()
         os.environ["WAHA_API_KEY"] = settings.WAHA_API_KEY
+        w = settings.CONFIG.get("waha") if isinstance(settings.CONFIG.get("waha"), dict) else {}
+        w["api_key"] = settings.WAHA_API_KEY
+        settings.CONFIG["waha"] = w
     elif key == "WAHA_SESSION":
         settings.WAHA_SESSION = str(value).strip() or "default"
         os.environ["WAHA_SESSION"] = settings.WAHA_SESSION
+        w = settings.CONFIG.get("waha") if isinstance(settings.CONFIG.get("waha"), dict) else {}
+        w["session"] = settings.WAHA_SESSION
+        settings.CONFIG["waha"] = w
     elif key == "WAHA_DEFAULT_COUNTRY_CODE":
         settings.WAHA_DEFAULT_COUNTRY_CODE = str(value).strip().lstrip("+") or "91"
         os.environ["WAHA_DEFAULT_COUNTRY_CODE"] = settings.WAHA_DEFAULT_COUNTRY_CODE
+        w = settings.CONFIG.get("waha") if isinstance(settings.CONFIG.get("waha"), dict) else {}
+        w["default_country_code"] = settings.WAHA_DEFAULT_COUNTRY_CODE
+        settings.CONFIG["waha"] = w
     elif key == "WAHA_ENABLED":
         settings.WAHA_ENABLED = bool(value) if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
         os.environ["WAHA_ENABLED"] = "true" if settings.WAHA_ENABLED else "false"
+        w = settings.CONFIG.get("waha") if isinstance(settings.CONFIG.get("waha"), dict) else {}
+        w["enabled"] = settings.WAHA_ENABLED
+        settings.CONFIG["waha"] = w
 
     return written
 
@@ -199,7 +326,10 @@ class Settings:
     ]
     SUPABASE_URL: str = SUPABASE_URL
     SUPABASE_KEY: str = SUPABASE_KEY
+    SUPABASE_SERVICE_KEY: str = (os.environ.get("SUPABASE_SERVICE_KEY") or "").strip()
     HF_TOKEN: str = HF_TOKEN
+    ELEVENLABS_API_KEY: str = ELEVENLABS_API_KEY
+    ELEVENLABS_VOICE_ID: str = ELEVENLABS_VOICE_ID
     WAHA_BASE_URL: str = WAHA_BASE_URL
     WAHA_API_KEY: str = WAHA_API_KEY
     WAHA_SESSION: str = WAHA_SESSION

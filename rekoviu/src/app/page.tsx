@@ -29,15 +29,6 @@ const LANG_GROUPS = [
     { code: 'ML', name: 'മലയാളം (Malayalam)', local: 'MAL' },
     { code: 'PA', name: 'ਪੰਜਾਬੀ (Punjabi)', local: 'PUN' },
   ]},
-  { id: 'foreign', tLabel: 'foreign_lang', items: [
-    { code: 'ES', name: 'Español (Spanish)', local: 'ESP' },
-    { code: 'FR', name: 'Français (French)', local: 'FRA' },
-    { code: 'DE', name: 'Deutsch (German)', local: 'DEU' },
-    { code: 'ZH', name: '中文 (Chinese)', local: 'ZHO' },
-    { code: 'AR', name: 'العربية (Arabic)', local: 'ARA' },
-    { code: 'RU', name: 'Русский (Russian)', local: 'RUS' },
-    { code: 'JA', name: '日本語 (Japanese)', local: 'JPN' },
-  ]}
 ];
 
 export default function Home() {
@@ -46,6 +37,7 @@ export default function Home() {
   const { enabled: gestureEnabled, setEnabled: setGestureEnabled } = useGesture();
   const [expandedGroup, setExpandedGroup] = useState<string>('primary');
   const [isGestureSectionOpen, setIsGestureSectionOpen] = useState(false);
+  const [startingKiosk, setStartingKiosk] = useState(false);
 
   const clearKioskSessionStorage = () => {
     if (typeof window === 'undefined') return;
@@ -64,12 +56,19 @@ export default function Home() {
 
   useEffect(() => {
     clearKioskSessionStorage();
-  }, []);
+    try {
+      router.prefetch('/kiosk/identity/');
+      router.prefetch('/kiosk/service/');
+      router.prefetch('/kiosk/');
+    } catch {}
+  }, [router]);
 
   const handleSelect = (l: Language) => { setLang(l); };
   const handleContinue = () => {
+    if (startingKiosk) return;
+    setStartingKiosk(true);
     clearKioskSessionStorage();
-    router.push('/kiosk');
+    router.push('/kiosk/identity/');
   };
 
   return (
@@ -149,6 +148,7 @@ export default function Home() {
                       {group.items.map(item => (
                         <button
                           key={item.code}
+                          data-no-translate="true"
                           onClick={() => handleSelect(item.code as Language)}
                           style={{
                             padding: '7px 6px', background: lang === item.code ? 'rgba(217, 22, 54, 0.12)' : 'rgba(255,255,255,0.03)',
@@ -171,14 +171,38 @@ export default function Home() {
 
           <button
             onClick={handleContinue}
+            disabled={startingKiosk}
             className="btn-continue-slide"
             style={{
-              padding: '15px 36px', background: '#D91636', color: '#fff', border: 'none', borderRadius: 20,
-              fontFamily: "'Space Grotesk', sans-serif", fontSize: 'clamp(18px, 2vw, 22px)', fontWeight: 700, cursor: 'pointer',
-              boxShadow: '0 8px 32px rgba(217, 22, 54, 0.4)', transition: 'transform 0.2s, box-shadow 0.2s', width: '100%'
+              padding: '15px 36px', background: startingKiosk ? 'rgba(180,10,35,0.85)' : '#D91636', color: '#fff', border: 'none', borderRadius: 20,
+              fontFamily: "'Space Grotesk', sans-serif", fontSize: 'clamp(18px, 2vw, 22px)', fontWeight: 700, cursor: startingKiosk ? 'wait' : 'pointer',
+              boxShadow: '0 8px 32px rgba(217, 22, 54, 0.4)', transition: 'transform 0.2s, box-shadow 0.2s', width: '100%',
+              display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, position: 'relative', overflow: 'hidden'
             }}
           >
-            <span>{t('continue_btn')}</span>
+            <span>{startingKiosk ? 'LOADING KIOSK...' : t('continue_btn')}</span>
+            {startingKiosk && (
+              <span
+                style={{
+                  width: '100%',
+                  height: 4,
+                  background: 'rgba(255,255,255,0.22)',
+                  borderRadius: 4,
+                  overflow: 'hidden',
+                  display: 'block',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'block',
+                    height: '100%',
+                    width: '72%',
+                    background: '#ffffff',
+                    animation: 'loaderFill 0.55s ease-out forwards',
+                  }}
+                />
+              </span>
+            )}
           </button>
         </div>
 

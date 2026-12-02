@@ -38,6 +38,18 @@ export function StatusBadge({ type }: { type: string }) {
       color = 'rgba(255,255,255,.3)';
       border = 'rgba(255,255,255,.1)';
       break;
+    case 'IN_CONSULTATION':
+      bg = 'rgba(52, 199, 89, 0.14)';
+      color = '#34c759';
+      border = 'rgba(52, 199, 89, 0.35)';
+      label = 'ARRIVED';
+      break;
+    case 'SKIPPED':
+      bg = 'rgba(255, 149, 0, 0.15)';
+      color = '#ff9f0a';
+      border = 'rgba(255, 149, 0, 0.35)';
+      label = 'NO-SHOW / SKIPPED';
+      break;
   }
 
   return (

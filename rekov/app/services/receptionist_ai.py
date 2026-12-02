@@ -1,0 +1,706 @@
+"""
+rekov/app/services/receptionist_ai.py
+====================================
+Resilient AI Helper & Qwen Whole-Database Engine for the Receptionist Control Desk.
+Reads SQLite TicketModel, offline JSON backups, receipts.csv, doctors.csv,
+departments.csv, combos.csv, non-sensitive receptionists.csv metadata, and
+session_events.csv to answer receptionist questions accurately per database records.
+"""
+
+from __future__ import annotations
+
+import csv
+import glob
+import json
+import os
+import re
+from typing import Dict, List, Optional, Tuple
+
+import requests
+
+from app.core.config import settings
+from app.core.database import SessionLocal, TicketModel
+from app.services.queue_service import DATA_DIR, queue_service
+
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+RECEPTIONIST_DIR = os.path.join(ROOT_DIR, "data", "receptionist")
+TICKETS_DIR = os.path.join(RECEPTIONIST_DIR, "tickets")
+BACKUP_OFFLINE_DIR = os.path.join(ROOT_DIR, "data", "backup_offline")
+RDB_MANAGER_DIR = os.path.join(RECEPTIONIST_DIR, "rdbmanager")
+
+
+def _strip_emojis(text: str) -> str:
+    """Ensure strictly 0 emojis in all receptionist AI output."""
+    if not text:
+        return ""
+    cleaned = []
+    for ch in text:
+        cp = ord(ch)
+        if cp in (0x200D, 0xFE0F):
+            continue
+        if 0x1F300 <= cp <= 0x1FAFF or 0x2600 <= cp <= 0x27BF:
+            continue
+        cleaned.append(ch)
+    return "".join(cleaned).strip()
+
+
+def _load_all_tickets_resilient() -> Tuple[List[dict], str]:
+    """Collect ALL tickets from SQLite first, then offline JSON archives & receipts.csv."""
+    by_key: Dict[str, dict] = {}
+    source_used = "sqlite"
+
+    db = SessionLocal()
+    try:
+        rows = db.query(TicketModel).order_by(TicketModel.id.desc()).all()
+        for r in rows:
+            schema = queue_service._model_to_schema(r)
+            item = schema.dict() if hasattr(schema, "dict") else dict(schema.__dict__)
+            key = item.get("ticket_id") or item.get("token_number")
+            if key:
+                by_key[key] = item
+    except Exception:
+        source_used = "json_archive_fallback"
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+    for folder, tag in ((TICKETS_DIR, "receptionist_json"), (BACKUP_OFFLINE_DIR, "offline_backup_json")):
+        if not os.path.isdir(folder):
+            continue
+        for fp in glob.glob(os.path.join(folder, "*.json")):
+            try:
+                data = json.loads(open(fp, encoding="utf-8").read())
+                if isinstance(data, dict) and (data.get("ticket_id") or data.get("token_number")):
+                    key = data.get("ticket_id") or data.get("token_number")
+                    if key not in by_key:
+                        by_key[key] = data
+                        if source_used == "sqlite" and not by_key:
+                            source_used = tag
+                elif isinstance(data, list):
+                    for row in data:
+                        if isinstance(row, dict) and (row.get("ticket_id") or row.get("token_number")):
+                            key = row.get("ticket_id") or row.get("token_number")
+                            by_key.setdefault(key, row)
+            except Exception:
+                continue
+
+    receipts_csv = os.path.join(DATA_DIR, "receipts.csv")
+    if os.path.isfile(receipts_csv):
+        try:
+            with open(receipts_csv, mode="r", encoding="utf-8", errors="replace") as f:
+                for row in csv.DictReader(f):
+                    key = row.get("ticket_id") or row.get("token_number")
+                    if key and key not in by_key:
+                        by_key[key] = {
+                            "ticket_id": row.get("ticket_id", key),
+                            "token_number": row.get("token_number", key),
+                            "patient_name": row.get("patient_name", "Walk-in"),
+                            "patient_phone": row.get("patient_phone", ""),
+                            "department_id": row.get("department_id", ""),
+                            "department_name": row.get("department_name", row.get("department_id", "")),
+                            "doctor_name": row.get("doctor_name", ""),
+                            "status": row.get("status", "ARCHIVED"),
+                            "total_fee": float(row.get("total_fee", 0) or 0),
+                            "created_at": row.get("created_at", ""),
+                            "synced": str(row.get("synced", "")).lower() == "true",
+                        }
+            if source_used != "sqlite" and not by_key:
+                source_used = "receipts_csv_fallback"
+        except Exception:
+            pass
+
+    tickets = list(by_key.values())
+    tickets.sort(key=lambda t: str(t.get("created_at") or ""), reverse=True)
+    return tickets, source_used
+
+
+def _load_doctors_resilient() -> Tuple[List[dict], str]:
+    try:
+        docs = [d.dict() if hasattr(d, "dict") else dict(d.__dict__) for d in queue_service.doctors.values()]
+        if docs:
+            return docs, "live_queue_service"
+    except Exception:
+        pass
+
+    for base in (RDB_MANAGER_DIR, DATA_DIR):
+        fp = os.path.join(base, "doctors.csv")
+        if os.path.isfile(fp):
+            try:
+                with open(fp, mode="r", encoding="utf-8", errors="replace") as f:
+                    rows = list(csv.DictReader(f))
+                out = []
+                for r in rows:
+                    out.append({
+                        "id": r.get("id", ""),
+                        "name": r.get("name", ""),
+                        "department_id": r.get("department_id", ""),
+                        "specialty": r.get("specialty", ""),
+                        "room_number": r.get("room_number", ""),
+                        "is_available": str(r.get("is_available", "true")).lower() in ("true", "1", "yes"),
+                        "consultation_fee": float(r.get("consultation_fee", 0) or 0),
+                        "estimated_wait_minutes": int(float(r.get("estimated_wait_minutes", 5) or 5)),
+                        "shift_schedule": r.get("shift_schedule", ""),
+                    })
+                return out, f"csv_fallback:{os.path.basename(base)}"
+            except Exception:
+                continue
+    return [], "empty"
+
+
+def _load_departments_resilient() -> List[dict]:
+    try:
+        deps = [d.dict() if hasattr(d, "dict") else dict(d.__dict__) for d in queue_service.departments.values()]
+        if deps:
+            return deps
+    except Exception:
+        pass
+
+    for base in (RDB_MANAGER_DIR, DATA_DIR):
+        fp = os.path.join(base, "departments.csv")
+        if os.path.isfile(fp):
+            try:
+                with open(fp, mode="r", encoding="utf-8", errors="replace") as f:
+                    return list(csv.DictReader(f))
+            except Exception:
+                continue
+    return []
+
+
+def _load_combos_resilient() -> List[dict]:
+    try:
+        combos = [c.dict() if hasattr(c, "dict") else dict(c.__dict__) for c in getattr(queue_service, "health_combos", {}).values()]
+        if combos:
+            return combos
+    except Exception:
+        pass
+
+    for base in (RDB_MANAGER_DIR, DATA_DIR):
+        fp = os.path.join(base, "combos.csv")
+        if os.path.isfile(fp):
+            try:
+                with open(fp, mode="r", encoding="utf-8", errors="replace") as f:
+                    return list(csv.DictReader(f))
+            except Exception:
+                continue
+    return []
+
+
+def _load_extra_db_snapshot() -> dict:
+    """Read remaining non-sensitive DB tables and filesystem snapshot counts."""
+    staff_names: List[str] = []
+    rec_csv = os.path.join(DATA_DIR, "receptionists.csv")
+    if os.path.isfile(rec_csv):
+        try:
+            with open(rec_csv, mode="r", encoding="utf-8", errors="replace") as f:
+                for row in csv.DictReader(f):
+                    nm = (row.get("name") or row.get("id") or "").strip()
+                    if nm:
+                        staff_names.append(nm)
+        except Exception:
+            pass
+
+    session_event_count = 0
+    ev_csv = os.path.join(DATA_DIR, "session_events.csv")
+    if os.path.isfile(ev_csv):
+        try:
+            with open(ev_csv, mode="r", encoding="utf-8", errors="replace") as f:
+                session_event_count = sum(1 for _ in csv.DictReader(f))
+        except Exception:
+            pass
+
+    backup_files = len(glob.glob(os.path.join(BACKUP_OFFLINE_DIR, "*.json"))) if os.path.isdir(BACKUP_OFFLINE_DIR) else 0
+    rec_ticket_files = len(glob.glob(os.path.join(TICKETS_DIR, "*.json"))) if os.path.isdir(TICKETS_DIR) else 0
+    reports_dir = os.path.join(RECEPTIONIST_DIR, "reports")
+    receipts_dir = os.path.join(RECEPTIONIST_DIR, "receipts")
+    report_files = len(os.listdir(reports_dir)) if os.path.isdir(reports_dir) else 0
+    receipt_files = len(os.listdir(receipts_dir)) if os.path.isdir(receipts_dir) else 0
+
+    return {
+        "receptionists": staff_names,
+        "session_event_count": session_event_count,
+        "backup_json_files": backup_files,
+        "archived_ticket_json_files": rec_ticket_files,
+        "report_files": report_files,
+        "receipt_files": receipt_files,
+    }
+
+
+def _compute_db_metrics(tickets: List[dict], doctors: List[dict], departments: List[dict], combos: List[dict], extra: dict) -> dict:
+    status_counts: Dict[str, int] = {}
+    dept_counts: Dict[str, int] = {}
+    priority_counts: Dict[str, int] = {}
+    total_revenue = 0.0
+    waiting_revenue = 0.0
+    completed_revenue = 0.0
+    synced_count = 0
+    unsynced_count = 0
+
+    for t in tickets:
+        st = str(t.get("status") or "UNKNOWN").upper()
+        status_counts[st] = status_counts.get(st, 0) + 1
+        dp = str(t.get("department_name") or t.get("department_id") or "Unknown")
+        dept_counts[dp] = dept_counts.get(dp, 0) + 1
+        pr = str(t.get("priority_level") or t.get("priority") or "STANDARD").upper()
+        priority_counts[pr] = priority_counts.get(pr, 0) + 1
+        try:
+            fee = float(t.get("total_fee") or 0)
+        except Exception:
+            fee = 0.0
+        total_revenue += fee
+        if st in ("WAITING", "NOW_CALLING", "IN_CONSULTATION"):
+            waiting_revenue += fee
+        elif st in ("SUCCESS", "COMPLETED"):
+            completed_revenue += fee
+        if t.get("synced"):
+            synced_count += 1
+        else:
+            unsynced_count += 1
+
+    avail_docs = sum(1 for d in doctors if d.get("is_available"))
+    absent_docs = len(doctors) - avail_docs
+
+    return {
+        "total_tickets": len(tickets),
+        "status_counts": status_counts,
+        "dept_counts": dept_counts,
+        "priority_counts": priority_counts,
+        "total_revenue": round(total_revenue, 2),
+        "waiting_revenue": round(waiting_revenue, 2),
+        "completed_revenue": round(completed_revenue, 2),
+        "synced_count": synced_count,
+        "unsynced_count": unsynced_count,
+        "total_doctors": len(doctors),
+        "available_doctors": avail_docs,
+        "absent_doctors": absent_docs,
+        "total_departments": len(departments),
+        "total_combos": len(combos),
+        **extra,
+    }
+
+
+def _build_full_db_context(
+    tickets: List[dict],
+    doctors: List[dict],
+    departments: List[dict],
+    combos: List[dict],
+    metrics: dict,
+    matched_tickets: List[dict],
+    matched_doctors: List[dict],
+) -> str:
+    """Build a compact, query-prioritized digest covering 100% of DB tables for fast accurate Qwen inference."""
+    dept_name_map = {str(d.get("id", "")): str(d.get("name", "")) for d in departments}
+
+    lines = [
+        "=== HOSPITAL DB FACTS ===",
+        (
+            f"Tickets: {metrics['total_tickets']} total | synced={metrics['synced_count']} | unsynced={metrics['unsynced_count']} | "
+            f"Revenue: total=Rs.{metrics['total_revenue']:.2f}, completed=Rs.{metrics['completed_revenue']:.2f}, active=Rs.{metrics['waiting_revenue']:.2f}"
+        ),
+        f"Status counts: {json.dumps(metrics['status_counts'], ensure_ascii=False)}",
+        f"Dept ticket counts: {json.dumps(metrics['dept_counts'], ensure_ascii=False)}",
+        (
+            f"Backups/Events: {metrics['backup_json_files']} offline JSON, {metrics['archived_ticket_json_files']} archived tickets, "
+            f"{metrics['report_files']} reports, {metrics['receipt_files']} receipts, {metrics['session_event_count']} session events."
+        ),
+        f"Departments ({len(departments)}): " + ", ".join(
+            f"{d.get('name')} ({d.get('active_doctors_count', 0)} docs, {d.get('wait_time_minutes', 0)}m)"
+            for d in departments
+        ),
+    ]
+
+    if combos:
+        lines.append(
+            f"Health Combos ({len(combos)}): " + ", ".join(
+                f"{c.get('title', c.get('name', '?'))}=Rs.{c.get('price', '?')}"
+                for c in combos
+            )
+        )
+
+    seen_docs = set()
+    sel_docs: List[dict] = []
+    absent_docs_list = [d for d in doctors if not d.get("is_available")]
+    for bucket in (matched_doctors, absent_docs_list, doctors):
+        for d in bucket:
+            did = str(d.get("id") or d.get("name") or "")
+            if did and did not in seen_docs:
+                seen_docs.add(did)
+                sel_docs.append(d)
+                if len(sel_docs) >= 14:
+                    break
+        if len(sel_docs) >= 14:
+            break
+
+    lines.append(f"Doctors ({metrics['available_doctors']} avail, {metrics['absent_doctors']} absent of {len(doctors)}):")
+    for d in sel_docs:
+        d_dept = dept_name_map.get(str(d.get("department_id", "")), str(d.get("department_id", "")))
+        lines.append(
+            f"- {d.get('name')} ({d_dept}, {'AVAIL' if d.get('is_available') else 'ABSENT'}, {d.get('room_number')}, Rs.{d.get('consultation_fee')})"
+        )
+
+    seen_ids = set()
+    selected_tickets: List[dict] = []
+    for bucket in (matched_tickets, [t for t in tickets if t.get("status") in ("WAITING", "NOW_CALLING", "IN_CONSULTATION")], tickets):
+        for t in bucket:
+            tid = str(t.get("ticket_id") or t.get("token_number") or "")
+            if tid and tid not in seen_ids:
+                seen_ids.add(tid)
+                selected_tickets.append(t)
+                if len(selected_tickets) >= 12:
+                    break
+        if len(selected_tickets) >= 12:
+            break
+
+    lines.append(f"Key Tickets ({len(selected_tickets)} shown of {len(tickets)}):")
+    for t in selected_tickets:
+        lines.append(
+            f"- {t.get('token_number', '?')} | {t.get('patient_name', 'Walk-in')} | "
+            f"{t.get('department_name', t.get('department_id', '?'))} | {t.get('doctor_name', '?')} | "
+            f"{t.get('status', '?')} | Rs.{t.get('total_fee', 0)} | synced={'yes' if t.get('synced') else 'no'}"
+        )
+
+    return "\n".join(lines)
+
+
+def _match_tickets(tickets: List[dict], query: str) -> List[dict]:
+    q = query.lower().strip()
+    digits = re.sub(r"\D", "", q)
+
+    if any(k in q for k in ("unsynced", "not synced", "local only", "pending sync")):
+        return [t for t in tickets if not t.get("synced")][:15]
+    if any(k in q for k in ("waiting", "active queue", "live queue")):
+        return [t for t in tickets if t.get("status") in ("WAITING", "NOW_CALLING", "IN_CONSULTATION")][:15]
+    if any(k in q for k in ("failed", "cancelled")):
+        return [t for t in tickets if t.get("status") == "FAILED"][:15]
+    if any(k in q for k in ("completed", "success", "resolved")):
+        return [t for t in tickets if t.get("status") in ("SUCCESS", "COMPLETED")][:15]
+    if any(k in q for k in ("all tickets", "recent tickets", "latest tickets", "all patients")):
+        return tickets[:15]
+
+    stop = {
+        "find", "search", "lookup", "look", "up", "show", "get", "check", "where", "is",
+        "patient", "ticket", "token", "number", "phone", "by", "with", "for", "the", "a",
+        "of", "detail", "details", "info", "record", "records", "status", "visit", "last",
+    }
+    terms = [w for w in re.findall(r"[a-z0-9\-]+", q) if w not in stop and len(w) >= 2]
+
+    scored: List[Tuple[int, dict]] = []
+    for t in tickets:
+        hay = " ".join([
+            str(t.get("ticket_id", "")),
+            str(t.get("token_number", "")),
+            str(t.get("patient_name", "")),
+            str(t.get("patient_phone", "")),
+            str(t.get("department_name", "")),
+            str(t.get("department_id", "")),
+            str(t.get("doctor_name", "")),
+            str(t.get("status", "")),
+        ]).lower()
+
+        score = 0
+        if digits and len(digits) >= 4 and digits in re.sub(r"\D", "", str(t.get("patient_phone", ""))):
+            score += 10
+        for term in terms:
+            if term in hay:
+                score += 4 if term == str(t.get("token_number", "")).lower() else 2
+        if score > 0:
+            scored.append((score, t))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [pair[1] for pair in scored[:12]]
+
+
+def _match_doctors(doctors: List[dict], departments: List[dict], query: str) -> List[dict]:
+    q = query.lower().strip()
+    dept_lookup = {d.get("id", ""): d.get("name", "").lower() for d in departments}
+
+    if "absent" in q or "unavailable" in q or "away" in q:
+        return [d for d in doctors if not d.get("is_available")][:15]
+    if "available" in q or "present" in q or "on duty" in q:
+        return [d for d in doctors if d.get("is_available")][:15]
+
+    stop = {
+        "find", "search", "show", "list", "which", "who", "doctor", "doctors", "dr",
+        "dept", "department", "specialty", "room", "in", "at", "for", "the", "all",
+    }
+    terms = [w for w in re.findall(r"[a-z0-9]+", q) if w not in stop and len(w) >= 2]
+    if not terms:
+        return doctors[:12]
+
+    scored: List[Tuple[int, dict]] = []
+    for d in doctors:
+        hay = " ".join([
+            str(d.get("id", "")),
+            str(d.get("name", "")),
+            str(d.get("specialty", "")),
+            str(d.get("room_number", "")),
+            str(d.get("department_id", "")),
+            dept_lookup.get(d.get("department_id", ""), ""),
+        ]).lower()
+        score = sum(2 for term in terms if term in hay)
+        if score > 0:
+            scored.append((score, d))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [pair[1] for pair in scored[:12]]
+
+
+def _deterministic_db_answer(
+    q: str,
+    raw: str,
+    tickets: List[dict],
+    doctors: List[dict],
+    departments: List[dict],
+    combos: List[dict],
+    metrics: dict,
+    matched_tickets: List[dict],
+    matched_doctors: List[dict],
+) -> str:
+    if any(k in q for k in ("revenue", "earning", "income", "collection", "billed", "amount")):
+        return (
+            f"Total billed across {metrics['total_tickets']} tickets is Rs.{metrics['total_revenue']:.2f} "
+            f"(Completed: Rs.{metrics['completed_revenue']:.2f}, Active queue: Rs.{metrics['waiting_revenue']:.2f})."
+        )
+    if any(k in q for k in ("combo", "package", "packages", "wellness")):
+        if not combos:
+            return "No health combo packages are currently configured."
+        combo_txt = "; ".join(f"{c.get('title', c.get('name', '?'))} (Rs.{c.get('price', '?')})" for c in combos[:6])
+        return f"{len(combos)} health combo packages in database: {combo_txt}."
+    if any(k in q for k in ("department", "departments", "dept", "depts")) and not matched_tickets:
+        dep_summary = ", ".join(f"{k}: {v}" for k, v in list(metrics["dept_counts"].items())[:8])
+        return (
+            f"{len(departments)} departments configured. "
+            + (f"Ticket counts per department: {dep_summary}." if dep_summary else "No tickets booked yet.")
+        )
+    if ("absent" in q or "unavailable" in q or "away" in q) and not matched_doctors:
+        return f"All {len(doctors)} doctors are currently marked AVAILABLE (0 absent)."
+
+    parts = []
+    if matched_tickets:
+        top_t = ", ".join(
+            f"{t.get('token_number', '?')} ({t.get('patient_name', 'Walk-in')}, {t.get('department_name', t.get('department_id', '?'))}, {t.get('status', '?')}, Rs.{t.get('total_fee', 0)})"
+            for t in matched_tickets[:5]
+        )
+        parts.append(f"Matched {len(matched_tickets)} ticket(s): {top_t}.")
+    if matched_doctors:
+        top_d = ", ".join(
+            f"{d.get('name', '?')} ({'AVAILABLE' if d.get('is_available') else 'ABSENT'}, {d.get('room_number', 'TBD')}, Rs.{d.get('consultation_fee', 0)})"
+            for d in matched_doctors[:5]
+        )
+        parts.append(f"Matched {len(matched_doctors)} doctor(s): {top_d}.")
+    if parts:
+        return " ".join(parts)
+
+    return (
+        f"Database totals: {metrics['total_tickets']} tickets "
+        f"(Active waiting: {sum(metrics['status_counts'].get(s, 0) for s in ('WAITING', 'NOW_CALLING', 'IN_CONSULTATION'))}, "
+        f"Unsynced: {metrics['unsynced_count']}), {metrics['available_doctors']}/{metrics['total_doctors']} doctors available across "
+        f"{metrics['total_departments']} departments, total fees Rs.{metrics['total_revenue']:.2f}, "
+        f"{metrics['backup_json_files']} offline backup snapshots."
+    )
+
+
+def handle_receptionist_ai_query(
+    query: str,
+    history: Optional[List[dict]] = None,
+    prefer_qwen: bool = True,
+) -> dict:
+    """Process receptionist natural-language queries & management commands across the ENTIRE database."""
+    raw = (query or "").strip()
+    if not raw:
+        return {
+            "reply": "Ask Qwen about tickets, patients, doctors, fees, departments, combos, or run commands like 'mark GEN-101 success'.",
+            "intent": "HELP",
+            "source": "rule_engine",
+            "fallback_used": False,
+            "tickets": [],
+            "doctors": [],
+            "mutated": False,
+        }
+
+    q = raw.lower()
+    tickets, ticket_source = _load_all_tickets_resilient()
+    doctors, doctor_source = _load_doctors_resilient()
+    departments = _load_departments_resilient()
+    combos = _load_combos_resilient()
+    extra_snapshot = _load_extra_db_snapshot()
+    metrics = _compute_db_metrics(tickets, doctors, departments, combos, extra_snapshot)
+
+    status_match = re.search(
+        r"\b(?:mark|set|update)\s+([a-z]{2,6}-\d+|tck-[a-z0-9\-]+)\s+(?:as\s+|to\s+)?(success|failed|waiting|completed)\b",
+        q,
+        re.IGNORECASE,
+    )
+    if status_match:
+        ref = status_match.group(1).upper()
+        new_status = status_match.group(2).upper()
+        updated = queue_service.update_status(ref, new_status)
+        if not updated:
+            hit = next(
+                (
+                    t for t in tickets
+                    if str(t.get("token_number", "")).upper() == ref
+                    or str(t.get("ticket_id", "")).upper() == ref
+                ),
+                None,
+            )
+            if hit:
+                updated = queue_service.update_status(hit.get("ticket_id", ref), new_status)
+        if updated:
+            item = updated.dict() if hasattr(updated, "dict") else dict(updated.__dict__)
+            return {
+                "reply": f"Updated {item.get('token_number', ref)} ({item.get('patient_name', 'Patient')}) to {new_status}.",
+                "intent": "UPDATE_TICKET_STATUS",
+                "source": "sqlite",
+                "fallback_used": False,
+                "tickets": [item],
+                "doctors": [],
+                "mutated": True,
+            }
+        return {
+            "reply": f"Could not find ticket {ref} in SQLite queue to update.",
+            "intent": "UPDATE_TICKET_STATUS",
+            "source": ticket_source,
+            "fallback_used": True,
+            "tickets": _match_tickets(tickets, ref),
+            "doctors": [],
+            "mutated": False,
+        }
+
+    doc_avail_match = re.search(
+        r"\b(?:mark|set|make)\s+(dr\.?\s*[a-z\s]{2,30}?)\s+(absent|unavailable|away|available|present)\b",
+        q,
+        re.IGNORECASE,
+    )
+    if doc_avail_match:
+        doc_name_q = doc_avail_match.group(1).lower().replace("dr.", "").replace("dr", "").strip()
+        target_state = doc_avail_match.group(2).lower() in ("available", "present")
+        doc_obj = next((d for d in queue_service.doctors.values() if doc_name_q in d.name.lower()), None)
+        if doc_obj:
+            doc_obj.is_available = target_state
+            queue_service.save_data()
+            state_txt = "AVAILABLE" if target_state else "ABSENT"
+            d_dict = doc_obj.dict() if hasattr(doc_obj, "dict") else dict(doc_obj.__dict__)
+            return {
+                "reply": f"Marked {doc_obj.name} as {state_txt} and updated CSV records.",
+                "intent": "UPDATE_DOCTOR_AVAILABILITY",
+                "source": "live_queue_service",
+                "fallback_used": False,
+                "tickets": [],
+                "doctors": [d_dict],
+                "mutated": True,
+            }
+
+    fee_match = re.search(
+        r"\b(?:set|update|change)\s+(dr\.?\s*[a-z\s]{2,30}?)\s+(?:fee|price|cost)\s+(?:to\s+)?(\d+(?:\.\d+)?)",
+        q,
+        re.IGNORECASE,
+    )
+    if fee_match:
+        doc_name_q = fee_match.group(1).lower().replace("dr.", "").replace("dr", "").strip()
+        new_fee = float(fee_match.group(2))
+        doc_obj = next((d for d in queue_service.doctors.values() if doc_name_q in d.name.lower()), None)
+        if doc_obj:
+            doc_obj.consultation_fee = new_fee
+            queue_service.save_data()
+            d_dict = doc_obj.dict() if hasattr(doc_obj, "dict") else dict(doc_obj.__dict__)
+            return {
+                "reply": f"Updated {doc_obj.name} consultation fee to {new_fee} and synced CSV.",
+                "intent": "UPDATE_DOCTOR_FEE",
+                "source": "live_queue_service",
+                "fallback_used": False,
+                "tickets": [],
+                "doctors": [d_dict],
+                "mutated": True,
+            }
+
+    matched_tickets = _match_tickets(tickets, raw)
+    matched_doctors = _match_doctors(doctors, departments, raw) if any(
+        w in q for w in ("doc", "dr", "absent", "available", "present", "room", "fee", "shift", "cardio", "ortho", "ped", "neuro", "derm", "ent", "general", "emergency")
+    ) else []
+    if not matched_tickets and not matched_doctors and len(q.split()) <= 3:
+        matched_doctors = _match_doctors(doctors, departments, raw)
+
+    is_nl_or_db_question = prefer_qwen and (
+        "?" in raw
+        or len(q.split()) >= 3
+        or any(k in q for k in (
+            "how", "what", "which", "who", "when", "where", "why", "many", "much",
+            "total", "revenue", "fee", "fees", "count", "compare", "explain",
+            "summarize", "summary", "overview", "audit", "report", "combo", "package",
+            "schedule", "shift", "department", "backup", "sync", "database", "db",
+            "record", "records", "patient", "patients", "doctor", "doctors", "ticket", "tickets",
+            "hello", "hi", "hey",
+        ))
+    )
+
+    if is_nl_or_db_question:
+        full_db_ctx = _build_full_db_context(
+            tickets=tickets,
+            doctors=doctors,
+            departments=departments,
+            combos=combos,
+            metrics=metrics,
+            matched_tickets=matched_tickets,
+            matched_doctors=matched_doctors,
+        )
+        hf_token = (
+            settings.CONFIG.get("hf_token")
+            or settings.CONFIG.get("HF_TOKEN")
+            or getattr(settings, "HF_TOKEN", "")
+            or os.getenv("HF_TOKEN")
+            or os.getenv("HUGGINGFACE_API_KEY")
+            or ""
+        ).strip()
+        try:
+            from app.services.ai_voice.llm_brain import generate_llm_reply
+            sys_p = (
+                "You are Qwen, the receptionist's hospital database assistant. "
+                "You have read the ENTIRE live database below (SQLite tickets, doctors, departments, health combos, receipts, offline backups, session events). "
+                "Rules: Use ZERO emojis. Answer accurately and strictly from the database records below — cite exact counts, token numbers, patient names, doctor names, rooms, statuses, and Rs. fees. "
+                "Do NOT invent records. Keep the answer clear and concise (under 110 words).\n\n"
+                f"{full_db_ctx}"
+            )
+            ans, backend_lbl = generate_llm_reply(
+                system_prompt=sys_p,
+                history=history or [],
+                user_message=raw,
+                hf_token=hf_token,
+                max_new_tokens=48,
+                max_history=3,
+            )
+            if ans:
+                return {
+                    "reply": _strip_emojis(ans),
+                    "intent": "QWEN_DB_QA",
+                    "source": f"qwen+{backend_lbl}",
+                    "fallback_used": False,
+                    "tickets": matched_tickets[:8],
+                    "doctors": matched_doctors[:8],
+                    "metrics": metrics,
+                    "mutated": False,
+                }
+        except Exception:
+            pass
+
+    det_reply = _deterministic_db_answer(
+        q=q,
+        raw=raw,
+        tickets=tickets,
+        doctors=doctors,
+        departments=departments,
+        combos=combos,
+        metrics=metrics,
+        matched_tickets=matched_tickets,
+        matched_doctors=matched_doctors,
+    )
+    return {
+        "reply": det_reply,
+        "intent": "SEARCH" if (matched_tickets or matched_doctors) else "DB_SUMMARY",
+        "source": f"{ticket_source}+{doctor_source}",
+        "fallback_used": ticket_source != "sqlite" or doctor_source != "live_queue_service",
+        "tickets": matched_tickets[:10],
+        "doctors": matched_doctors[:10],
+        "metrics": metrics,
+        "mutated": False,
+    }

@@ -26,23 +26,57 @@ export default function StatusPage() {
     setResult(null);
 
     try {
-      const res = await fetch(`/api/v1/queue/status/${encodeURIComponent(inputVal.trim())}`, {
+      const q = inputVal.trim();
+      const res = await fetch(`/api/v1/queue/status/${encodeURIComponent(q)}`, {
         cache: 'no-store'
       });
-      if (!res.ok) throw new Error('Token not found');
-      const data = await res.json();
-      setResult(data);
-    } catch {
-      // Fallback demo result
-      setResult({
-        token_number: inputVal.trim().toUpperCase(),
-        status: 'WAITING',
-        position: Math.floor(Math.random() * 8) + 1,
-        department_name: 'General Clinic',
-        doctor_name: 'Dr. Marcus Vance',
-        room_number: 'Room 101',
-        estimated_wait: `~${Math.floor(Math.random() * 15) + 3} mins`
+      if (res.ok) {
+        const data = await res.json();
+        setResult(data);
+        return;
+      }
+
+      // Secondary real lookup against receptionist tickets archive (ticket_id / token / patient name)
+      const searchRes = await fetch(`/api/v1/receptionist/tickets/search?query=${encodeURIComponent(q)}`, {
+        cache: 'no-store'
       });
+      if (searchRes.ok) {
+        const searchData = await searchRes.json();
+        const tickets = Array.isArray(searchData) ? searchData : (searchData.tickets || []);
+        if (tickets.length > 0) {
+          const match = tickets[0];
+          setResult({
+            ...match,
+            position: match.rss_rank && match.rss_rank > 0 ? match.rss_rank : 1,
+            estimated_wait: match.estimated_call_time || 'Checked in',
+          });
+          return;
+        }
+      }
+
+      // Check local browser ticket stored from recent self-service session if matching
+      try {
+        const saved = localStorage.getItem('current_ticket');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          const upperQ = q.toUpperCase();
+          if (
+            (parsed.token_number && String(parsed.token_number).toUpperCase() === upperQ) ||
+            (parsed.ticket_id && String(parsed.ticket_id).toUpperCase() === upperQ)
+          ) {
+            setResult({
+              ...parsed,
+              position: parsed.rss_rank || 1,
+              estimated_wait: parsed.estimated_call_time || 'Saved locally',
+            });
+            return;
+          }
+        }
+      } catch {}
+
+      setError('Token or ticket not found in live queue.');
+    } catch {
+      setError('Unable to reach live queue server right now. Please try again or check with Reception.');
     } finally {
       setLoading(false);
     }

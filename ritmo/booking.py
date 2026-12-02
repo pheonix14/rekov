@@ -1,56 +1,26 @@
 """
 ritmo/booking.py
 ================
-Independent local ticket booking for RITMO.
-Writes directly to local SQLite database so the FastAPI backend is completely optional.
+Canonical ticket booking helper for RITMO.
+Delegates to `ritmo.ticketflow.book_ticket` so CLI bookings produce the exact same
+Web UI ticket format, doctor/room assignment, PDFs, QR codes, and database records.
 """
-import uuid
 import sys
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT_DIR))
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
 
 def book_ticket_local(action_data: dict) -> str:
-    """Inserts a ticket into the local database directly."""
-    try:
-        from base.database import SessionLocal, init_db
-        from base.models import TicketModel
-    except ImportError:
-        return "Failed to import database modules."
+    """Book a ticket using the canonical Web UI QueueService pipeline."""
+    from ritmo.ticketflow import book_ticket
 
-    # Ensure DB tables exist
-    init_db()
-    
-    db = SessionLocal()
-    try:
-        dept = action_data.get("dept_id", action_data.get("dept", "dep_gen"))
-        pname = action_data.get("patient_name", "Unknown Patient")
-        phone = action_data.get("phone", "")
-        
-        dept_name = "General"
-        if "card" in dept.lower(): dept_name = "Cardiology"
-        elif "neuro" in dept.lower(): dept_name = "Neurology"
-        elif "ortho" in dept.lower(): dept_name = "Orthopedics"
-        elif "ped" in dept.lower(): dept_name = "Pediatrics"
-        elif "emg" in dept.lower(): dept_name = "Emergency"
-        
-        token = f"T{uuid.uuid4().hex[:4].upper()}"
-        tid = str(uuid.uuid4())
-        
-        ticket = TicketModel(
-            ticket_id=tid,
-            token_number=token,
-            department_id=dept,
-            department_name=dept_name,
-            patient_name=pname,
-            patient_phone=phone,
-            status="WAITING"
-        )
-        db.add(ticket)
-        db.commit()
-        return f"Ticket {token} booked for {pname} in {dept_name} (Saved locally)."
-    except Exception as e:
-        return f"Booking failed: {e}"
-    finally:
-        db.close()
+    res = book_ticket(action_data)
+    if not res.get("ok"):
+        return res.get("message", "Booking failed.")
+    return (
+        f"Ticket {res['token_number']} booked for {res['patient_name']} "
+        f"in {res['department_name']} ({res['doctor_name']}, {res['room_number']})."
+    )

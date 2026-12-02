@@ -13,8 +13,11 @@ export interface SpeakOptions {
 
 // Global reference to currently playing neural audio so it can be cleanly cancelled/stopped
 let currentPlayingAudio: HTMLAudioElement | null = null;
+let backendTtsCooldownUntil = 0;
+let ttsRequestSeq = 0;
 
 export function cancelCurrentTTS(): void {
+  ttsRequestSeq += 1;
   if (typeof window !== 'undefined') {
     if (currentPlayingAudio) {
       try {
@@ -34,11 +37,12 @@ export function cancelCurrentTTS(): void {
 export async function speakBilingualText(options: SpeakOptions): Promise<void> {
   const { text, lang = 'hi-IN', onStart, onEnd, onError } = options;
   cancelCurrentTTS();
+  const mySeq = ttsRequestSeq;
 
   const apiKey = options.apiKey || (typeof window !== 'undefined' ? localStorage.getItem('elevenlabs_api_key') || process.env.NEXT_PUBLIC_ELEVENLABS_API_KEY : '');
-  const voiceId = options.voiceId || '21m00Tcm4TlvDq8ikWAM'; // Default Rachel / Multilingual voice
+  const voiceId = options.voiceId || 'EXAVITQu4vr4xnSDxMaL'; // Built-in Sarah voice (compatible with free/paid tiers)
 
-  // 1. Try ElevenLabs if explicitly configured with an API key
+  // 1. Try ElevenLabs directly ONLY if client explicitly supplies an API key in browser
   if (apiKey) {
     try {
       if (onStart) onStart();
@@ -51,51 +55,65 @@ export async function speakBilingualText(options: SpeakOptions): Promise<void> {
         },
         body: JSON.stringify({
           text,
-          model_id: 'eleven_multilingual_v2',
+          model_id: 'eleven_flash_v2_5',
           voice_settings: {
-            stability: 0.5,
-            similarity_boost: 0.75,
+            stability: 0.55,
+            similarity_boost: 0.78,
           }
         })
       });
 
+      if (mySeq !== ttsRequestSeq) return;
       if (response.ok) {
         const audioBlob = await response.blob();
+        if (mySeq !== ttsRequestSeq) return;
         const audioUrl = URL.createObjectURL(audioBlob);
         const audio = new Audio(audioUrl);
         currentPlayingAudio = audio;
 
         audio.onended = () => {
           currentPlayingAudio = null;
+          URL.revokeObjectURL(audioUrl);
           if (onEnd) onEnd();
         };
         audio.onerror = (e) => {
           currentPlayingAudio = null;
-          console.warn('ElevenLabs audio error, falling back to neural TTS', e);
-          tryBackendNeuralTTS(text, lang, onStart, onEnd, onError);
+          URL.revokeObjectURL(audioUrl);
+          console.warn('ElevenLabs audio error, falling back to backend neural TTS', e);
+          if (mySeq === ttsRequestSeq) {
+            tryBackendNeuralTTS(text, lang, mySeq, onStart, onEnd, onError);
+          }
         };
 
         await audio.play();
         return;
       }
     } catch (err) {
-      console.warn('ElevenLabs API error, falling back to neural TTS:', err);
+      console.warn('ElevenLabs API error, falling back to backend neural TTS:', err);
     }
   }
 
-  // 2. Primary Studio Engine: Backend Neural Edge-TTS (Indian English & Hindi Neural Voices)
-  await tryBackendNeuralTTS(text, lang, onStart, onEnd, onError);
+  if (mySeq !== ttsRequestSeq) return;
+  // 2. Primary Studio Engine: Backend ElevenLabs / Neural Edge-TTS
+  await tryBackendNeuralTTS(text, lang, mySeq, onStart, onEnd, onError);
 }
 
 async function tryBackendNeuralTTS(
   text: string,
   lang: string,
+  reqSeq: number,
   onStart?: () => void,
   onEnd?: () => void,
   onError?: (err: any) => void
 ) {
+  if (Date.now() < backendTtsCooldownUntil) {
+    fallbackBrowserTTS(text, lang, onStart, onEnd, onError);
+    return;
+  }
+
   try {
     const audioB64 = await synthesizeTTSAudio(text);
+    if (reqSeq !== ttsRequestSeq) return;
     if (audioB64) {
       const audio = new Audio(`data:audio/mp3;base64,${audioB64}`);
       currentPlayingAudio = audio;
@@ -113,6 +131,8 @@ async function tryBackendNeuralTTS(
       await audio.play();
       if (onStart) onStart();
       return;
+    } else {
+      backendTtsCooldownUntil = Date.now() + 120_000;
     }
   } catch (err: any) {
     currentPlayingAudio = null;
@@ -122,6 +142,7 @@ async function tryBackendNeuralTTS(
       if (onEnd) onEnd();
       return;
     }
+    backendTtsCooldownUntil = Date.now() + 120_000;
     console.warn('Backend neural TTS failed, falling back to browser SpeechSynthesis', err);
   }
 
@@ -142,10 +163,13 @@ function fallbackBrowserTTS(
   }
 
   let finished = false;
+  let started = false;
+  let startCheckTimer: ReturnType<typeof setTimeout> | null = null;
   const finishOnce = () => {
     if (finished) return;
     finished = true;
     clearTimeout(guardTimer);
+    if (startCheckTimer) clearTimeout(startCheckTimer);
     if (onEnd) onEnd();
   };
 
@@ -174,6 +198,7 @@ function fallbackBrowserTTS(
     }
 
     utterance.onstart = () => {
+      started = true;
       if (onStart) onStart();
     };
 
@@ -187,6 +212,13 @@ function fallbackBrowserTTS(
     };
 
     window.speechSynthesis.speak(utterance);
+
+    // If browser silently suppressed speechSynthesis without firing onstart/onerror, exit speaking state promptly
+    startCheckTimer = setTimeout(() => {
+      if (!started && !window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
+        finishOnce();
+      }
+    }, 600);
   } catch (err) {
     if (onError) onError(err);
     finishOnce();

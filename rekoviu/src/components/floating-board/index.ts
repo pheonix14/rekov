@@ -1,0 +1,1 @@
+export { FloatingBoard } from './FloatingBoard';

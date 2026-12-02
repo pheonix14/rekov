@@ -76,7 +76,7 @@ export default function DoctorDeskPage() {
     setSyncFeedback(null);
     try {
       const res = await triggerSync();
-      setSyncFeedback(`Cloud synced: ${res.synced_in_run || 0} tickets pushed to Supabase & local snapshot updated.`);
+      setSyncFeedback(`Cloud synced: ${res.synced_in_run || 0} tickets pushed to Cloud DB & local snapshot updated.`);
       await loadSyncStatus();
       await loadBoard();
     } catch (e) {
@@ -154,10 +154,18 @@ export default function DoctorDeskPage() {
     setLoading(false);
   };
 
+  const handleMarkCompleted = async (ticketId: string) => {
+    setLoading(true);
+    await updateTicketStatus(ticketId, 'COMPLETED');
+    setNotifyMsg('Consultation completed — RSS queue updated.');
+    await loadBoard();
+    setLoading(false);
+  };
+
   const handleMarkAbsent = async (ticketId: string) => {
     setLoading(true);
     await updateTicketStatus(ticketId, 'SKIPPED');
-    setNotifyMsg('Patient marked ABSENT / SKIPPED');
+    setNotifyMsg('Patient marked ABSENT / SKIPPED — #2 promoted');
     await loadBoard();
     setLoading(false);
   };
@@ -226,7 +234,7 @@ export default function DoctorDeskPage() {
                 width: 8, height: 8, borderRadius: '50%',
                 background: syncStatus.supabase_connected ? '#34c759' : '#ff3b30'
               }} />
-              <span>{syncStatus.supabase_connected ? '[CLOUD] SUPABASE CONNECTED' : '[OFFLINE] CLOUD OFFLINE'}</span>
+              <span>{syncStatus.supabase_connected ? '[CLOUD] CLOUD DB CONNECTED' : '[OFFLINE] CLOUD OFFLINE'}</span>
             </div>
 
             {/* Offline Backup Chip */}
@@ -328,15 +336,22 @@ export default function DoctorDeskPage() {
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', flexWrap: 'wrap', gap: 16 }}>
                     <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4, flexWrap: 'wrap' }}>
                         <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(13px, 1.3vw, 17px)', color: '#D91636', letterSpacing: '.15em', textTransform: 'uppercase' }}>NOW CALLING</p>
+                        <span style={{
+                          fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, padding: '2px 8px',
+                          background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.2)',
+                          color: '#fff', borderRadius: 4
+                        }}>
+                          CALL {currentPatient.call_attempts || 1}/{currentPatient.max_calls || 5}
+                        </span>
                         <span style={{
                           fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, padding: '2px 8px',
                           background: timerSeconds <= 60 ? 'rgba(255,59,48,0.2)' : 'rgba(217,22,54,0.1)',
                           border: `1px solid ${timerSeconds <= 60 ? '#ff3b30' : '#D91636'}`,
                           color: timerSeconds <= 60 ? '#ff3b30' : '#D91636', borderRadius: 4
                         }}>
-                          TIMER: {formatTimer(timerSeconds)}
+                          TIMER: {formatTimer(currentPatient.next_call_in_seconds ?? timerSeconds)}
                         </span>
                       </div>
                       <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 32, letterSpacing: '.04em' }}>{currentPatient.patient_name}</h3>
@@ -349,7 +364,7 @@ export default function DoctorDeskPage() {
                           background: 'rgba(52, 199, 89, 0.15)', border: '1px solid #34c759', color: '#34c759',
                           borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 4
                         }}>
-                          [CLOUD] SUPABASE & BACKUP SAFE
+                          [CLOUD] CLOUD & BACKUP SAFE
                         </span>
                         {currentPatient.patient_phone && (
                           <span style={{ fontFamily: "'Space Grotesk'", fontSize: 14, color: 'var(--text-secondary)', padding: '4px 8px' }}>
@@ -395,7 +410,7 @@ export default function DoctorDeskPage() {
                       </button>
 
                       <button 
-                        onClick={() => handleMarkPresent(currentPatient.ticket_id)}
+                        onClick={() => handleMarkCompleted(currentPatient.ticket_id)}
                         style={{
                           padding: '10px 16px', background: '#D91636', border: 'none',
                           fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, borderRadius: 4, color: '#fff',

@@ -37,7 +37,7 @@ export default function SchedulesPage() {
     <div style={{ minHeight: '100vh', background: 'var(--bg-main)', color: 'var(--text-primary)', fontFamily: "'Space Grotesk'" }}>
       <MediVERSENav currentModule="schedules" />
       
-      <main style={{ padding: '120px 5% 60px', maxWidth: 1000, margin: '0 auto' }}>
+      <main style={{ padding: '84px 5% 60px', maxWidth: 1000, margin: '0 auto' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 40, flexWrap: 'wrap', gap: 20 }}>
           <div>
             <h1 style={{ fontFamily: "'Bebas Neue'", fontSize: 64, letterSpacing: '.05em', marginBottom: 8, lineHeight: 1 }}>{t('doctor_timings')}</h1>

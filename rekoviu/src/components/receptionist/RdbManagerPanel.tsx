@@ -68,6 +68,19 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
     wait_time_minutes: '10',
   });
 
+  // Inline Quick Add Category inside Doctor modal
+  const [inlineCatOpen, setInlineCatOpen] = useState(false);
+  const [inlineCatSaving, setInlineCatSaving] = useState(false);
+  const [inlineCodeTouched, setInlineCodeTouched] = useState(false);
+  const [inlineCatForm, setInlineCatForm] = useState({
+    name: '',
+    code: '',
+    description: '',
+    wait_time_minutes: '10',
+  });
+  const retryCountRef = useRef(0);
+  const retryTimerRef = useRef<any>(null);
+
   // Price tag / Package modal form
   const [pkgModalOpen, setPkgModalOpen] = useState(false);
   const [editingPkgId, setEditingPkgId] = useState<string | null>(null);
@@ -121,12 +134,55 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
         qp[d.id] = String(d.consultation_fee ?? 0);
       });
       setQuickPrices(qp);
+      if ((res.departments || []).length === 0 && retryCountRef.current < 3) {
+        retryCountRef.current += 1;
+        if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = setTimeout(() => loadOverview(), 2200);
+      } else {
+        retryCountRef.current = 0;
+      }
     } catch (e: any) {
-      notify('err', e?.message || 'Failed to load RDB Manager data');
+      // Multi-tier fallback: build overview from kiosk read endpoints if RDB overview fails
+      try {
+        const [docs, deps, combos] = await Promise.all([
+          api.get('/kiosk/doctors').catch(() => []),
+          api.get('/kiosk/departments').catch(() => []),
+          api.get('/kiosk/combos').catch(() => []),
+        ]);
+        if ((docs && docs.length) || (deps && deps.length)) {
+          setOverview((prev: any) => ({
+            ...prev,
+            doctors: Array.isArray(docs) ? docs : prev.doctors,
+            departments: Array.isArray(deps) ? deps : prev.departments,
+            combos: Array.isArray(combos) ? combos : prev.combos,
+          }));
+          notify('err', 'Primary RDB overview unavailable — loaded fallback kiosk catalog.');
+        } else {
+          if (retryCountRef.current < 3) {
+            retryCountRef.current += 1;
+            if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = setTimeout(() => loadOverview(), 2200);
+          }
+          notify('err', e?.message || 'Connecting to RDB Manager...');
+        }
+      } catch {
+        if (retryCountRef.current < 3) {
+          retryCountRef.current += 1;
+          if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = setTimeout(() => loadOverview(), 2200);
+        }
+        notify('err', e?.message || 'Failed to load RDB Manager data');
+      }
     } finally {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    };
+  }, []);
 
   const loadCsvTable = async (fname: string) => {
     try {
@@ -152,12 +208,16 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
     if (subTab === 'csv_table') {
       await loadCsvTable(selectedCsvFile);
     }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('receptionist-db-mutated'));
+    }
     onDataUpdated?.();
   };
 
   // ── Doctor CRUD ──────────────────────────────────────────────────────────
   const openAddDoctor = () => {
     setEditingDocId(null);
+    setInlineCatOpen(false);
     const defaultDep = overview.departments?.[0]?.id || 'dep_gen';
     setDocForm({
       name: '',
@@ -173,6 +233,42 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
       shift_schedule: '09:00 AM - 05:00 PM',
     });
     setDocModalOpen(true);
+    if (!overview.departments || overview.departments.length === 0) {
+      loadOverview();
+    }
+  };
+
+  const handleSaveInlineCategory = async () => {
+    const cleanName = inlineCatForm.name.trim();
+    if (!cleanName) {
+      notify('err', 'Enter a Category / Department name first');
+      return;
+    }
+    const autoCode = (
+      inlineCatForm.code.trim() ||
+      cleanName.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4) ||
+      'CAT'
+    ).toUpperCase();
+    setInlineCatSaving(true);
+    try {
+      const created = await api.post('/receptionist/rdb/departments', {
+        name: cleanName,
+        code: autoCode,
+        description: inlineCatForm.description.trim() || `${cleanName} specialist care`,
+        wait_time_minutes: parseInt(inlineCatForm.wait_time_minutes, 10) || 10,
+      });
+      await refreshAll();
+      if (created && created.id) {
+        setDocForm(prev => ({ ...prev, department_id: created.id }));
+      }
+      setInlineCatForm({ name: '', code: '', description: '', wait_time_minutes: '10' });
+      setInlineCatOpen(false);
+      notify('ok', `Created & synced category "${cleanName}" [${autoCode}]`);
+    } catch (err: any) {
+      notify('err', err?.message || 'Failed to create category');
+    } finally {
+      setInlineCatSaving(false);
+    }
   };
 
   const openEditDoctor = (d: any) => {
@@ -520,7 +616,7 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
               fontSize: 12,
             }}
           >
-            ↑ Upload Existing CSV
+            Upload Existing CSV
           </button>
           <button
             onClick={refreshAll}
@@ -536,7 +632,7 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
               fontSize: 12,
             }}
           >
-            {loading ? 'Syncing...' : '↻ Sync CSVs'}
+            {loading ? 'Syncing...' : 'Sync CSVs'}
           </button>
         </div>
       </div>
@@ -559,14 +655,14 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
         </div>
       )}
 
-      {/* Sub-navigation Tabs */}
+      {/* Sub-navigation Tabs (0 emojis) */}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 24, borderBottom: '1px solid var(--border-color)', paddingBottom: 14 }}>
         {[
-          { id: 'doctors', label: `👨‍⚕️ Doctor Manager (${overview.doctors?.length || 0})` },
-          { id: 'categories', label: `🏥 Categories (${overview.departments?.length || 0})` },
-          { id: 'pricing', label: `🏷️ Price Tags & Packages (${overview.combos?.length || 0})` },
-          { id: 'analyzer', label: '📊 RDB CSV Analyzer' },
-          { id: 'csv_table', label: `📋 CSV Tables & Upload (${overview.tables?.length || 0})` },
+          { id: 'doctors', label: `Doctor Manager (${overview.doctors?.length || 0})` },
+          { id: 'categories', label: `Categories (${overview.departments?.length || 0})` },
+          { id: 'pricing', label: `Price Tags & Packages (${overview.combos?.length || 0})` },
+          { id: 'analyzer', label: 'RDB CSV Analyzer' },
+          { id: 'csv_table', label: `CSV Tables & Upload (${overview.tables?.length || 0})` },
         ].map((t) => (
           <button
             key={t.id}
@@ -617,15 +713,22 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
                 style={{
                   padding: '10px 14px',
                   borderRadius: 8,
-                  border: '1px solid var(--border-color)',
-                  background: 'var(--bg-input)',
+                  border: '1px solid rgba(255, 255, 255, 0.22)',
+                  background: '#12131c',
                   color: '#fff',
-                  fontSize: 13,
+                  colorScheme: 'dark',
+                  fontSize: 14,
+                  fontWeight: 600,
+                  cursor: 'pointer',
                 }}
               >
-                <option value="ALL">All Categories ({overview.departments?.length || 0})</option>
+                <option value="ALL" style={{ background: '#12131c', color: '#fff' }}>
+                  {loading && (overview.departments?.length || 0) === 0
+                    ? 'Syncing Categories...'
+                    : `All Categories (${overview.departments?.length || 0})`}
+                </option>
                 {(overview.departments || []).map((dep: any) => (
-                  <option key={dep.id} value={dep.id}>
+                  <option key={dep.id} value={dep.id} style={{ background: '#12131c', color: '#fff' }}>
                     {dep.name} ({dep.code})
                   </option>
                 ))}
@@ -645,7 +748,7 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
                   fontSize: 12,
                 }}
               >
-                ↓ Export doctors.csv
+                Export doctors.csv
               </button>
               <button
                 onClick={openAddDoctor}
@@ -712,7 +815,7 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
                           color: d.is_available ? '#34c759' : '#ff453a',
                         }}
                       >
-                        {d.is_available ? '● AVAILABLE' : '● AWAY'}
+                        {d.is_available ? 'AVAILABLE' : 'AWAY'}
                       </button>
                     </td>
                     <td style={{ padding: '12px 14px', textAlign: 'right' }}>
@@ -780,7 +883,7 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
                   fontSize: 12,
                 }}
               >
-                ↓ Export departments.csv
+                Export departments.csv
               </button>
               <button
                 onClick={openAddCategory}
@@ -897,7 +1000,7 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
                     fontSize: 12,
                   }}
                 >
-                  ↓ Export pricing_tags.csv
+                  Export pricing_tags.csv
                 </button>
                 <button
                   onClick={openAddPackage}
@@ -1090,7 +1193,7 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
                     fontWeight: 600,
                   }}
                 >
-                  {hc.level === 'ok' ? '✓ ' : '⚠ '}
+                  {hc.level === 'ok' ? '[OK] ' : '[WARN] '}
                   {hc.message}
                 </div>
               ))}
@@ -1236,7 +1339,7 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
                     cursor: 'pointer',
                   }}
                 >
-                  📄 {t.filename} ({t.row_count} rows)
+                  {t.filename} ({t.row_count} rows)
                 </button>
               ))}
             </div>
@@ -1270,7 +1373,7 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
                   cursor: 'pointer',
                 }}
               >
-                ↓ Download CSV
+                Download CSV
               </button>
               <button
                 onClick={handleSaveCsvTable}
@@ -1384,54 +1487,195 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
       {/* MODALS: ADD/EDIT DOCTOR, CATEGORY, PRICE PACKAGE                      */}
       {/* ────────────────────────────────────────────────────────────────────── */}
       {docModalOpen && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.82)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+        <div
+          onKeyDown={(e) => e.stopPropagation()}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.84)', backdropFilter: 'blur(6px)', zIndex: 10050, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+        >
           <form
             onSubmit={handleSaveDoctor}
-            style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: 14, padding: 28, width: '100%', maxWidth: 540, maxHeight: '90vh', overflowY: 'auto' }}
+            onKeyDown={(e) => e.stopPropagation()}
+            style={{ background: '#101219', border: '1px solid rgba(255,255,255,0.2)', borderRadius: 16, padding: 26, width: '100%', maxWidth: 560, maxHeight: '92vh', overflowY: 'auto', boxShadow: '0 24px 64px rgba(0,0,0,0.85)' }}
           >
-            <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 28, margin: '0 0 16px' }}>
+            <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 28, margin: '0 0 16px', letterSpacing: '0.04em' }}>
               {editingDocId ? 'EDIT DOCTOR PROFILE' : 'ADD NEW DOCTOR TO CSV'}
             </h3>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <div style={{ gridColumn: 'span 2' }}>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Doctor Name *</label>
-                <input required value={docForm.name} onChange={(e) => setDocForm({ ...docForm, name: e.target.value })} placeholder="Dr. John Doe" style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                <input
+                  required
+                  type="text"
+                  autoComplete="off"
+                  value={docForm.name}
+                  onChange={(e) => setDocForm({ ...docForm, name: e.target.value })}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  placeholder="Dr. John Doe"
+                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text', pointerEvents: 'auto' }}
+                />
               </div>
               <div>
-                <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Category / Department *</label>
-                <select value={docForm.department_id} onChange={(e) => setDocForm({ ...docForm, department_id: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }}>
-                  {(overview.departments || []).map((dep: any) => (
-                    <option key={dep.id} value={dep.id}>{dep.name} ({dep.code})</option>
-                  ))}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4, gap: 6 }}>
+                  <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Category / Department *</label>
+                  <button
+                    type="button"
+                    onClick={() => setInlineCatOpen(prev => !prev)}
+                    style={{
+                      background: inlineCatOpen ? 'rgba(217, 22, 54, 0.25)' : 'rgba(52, 199, 89, 0.16)',
+                      border: `1px solid ${inlineCatOpen ? '#D91636' : 'rgba(52, 199, 89, 0.55)'}`,
+                      color: inlineCatOpen ? '#ff6b81' : '#34c759',
+                      borderRadius: 6,
+                      padding: '2px 8px',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {inlineCatOpen ? 'Close' : '+ Add New Category'}
+                  </button>
+                </div>
+                <select
+                  value={docForm.department_id}
+                  onChange={(e) => {
+                    if (e.target.value === '__ADD_NEW__') {
+                      setInlineCatOpen(true);
+                    } else {
+                      setDocForm({ ...docForm, department_id: e.target.value });
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    background: '#171923',
+                    border: '1px solid rgba(255,255,255,0.22)',
+                    color: '#fff',
+                    colorScheme: 'dark',
+                    fontSize: 15,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    minHeight: 43,
+                  }}
+                >
+                  {(overview.departments || []).length === 0 ? (
+                    <option value="" style={{ background: '#171923', color: '#94a3b8' }}>
+                      Syncing categories... (or click + Add New Category)
+                    </option>
+                  ) : (
+                    (overview.departments || []).map((dep: any) => (
+                      <option key={dep.id} value={dep.id} style={{ background: '#171923', color: '#fff' }}>
+                        {dep.name} ({dep.code})
+                      </option>
+                    ))
+                  )}
+                  <option value="__ADD_NEW__" style={{ background: '#132419', color: '#34c759', fontWeight: 700 }}>
+                    + Add New Category...
+                  </option>
                 </select>
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Consultation Price Tag *</label>
-                <input required type="number" step="0.5" min="0" value={docForm.consultation_fee} onChange={(e) => setDocForm({ ...docForm, consultation_fee: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#ffd60a', fontWeight: 700 }} />
+                <input
+                  required
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  value={docForm.consultation_fee}
+                  onChange={(e) => setDocForm({ ...docForm, consultation_fee: e.target.value })}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#ffd60a', fontWeight: 700, fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text', minHeight: 43 }}
+                />
               </div>
+
+              {inlineCatOpen && (
+                <div style={{ gridColumn: 'span 2', background: 'rgba(52, 199, 89, 0.08)', border: '1px solid rgba(52, 199, 89, 0.45)', borderRadius: 10, padding: 12, display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 8 }}>
+                  <div style={{ gridColumn: 'span 2', fontSize: 12, fontWeight: 800, color: '#34c759', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
+                    Quick Add &amp; Sync New Category
+                  </div>
+                  <div>
+                    <input
+                      type="text"
+                      value={inlineCatForm.name}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const gen = val.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase();
+                        setInlineCatForm(prev => ({ ...prev, name: val, code: (inlineCodeTouched && prev.code) ? prev.code : gen }));
+                      }}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      placeholder="Category Name (e.g. Radiology)"
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: 6, background: '#12141c', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 14, userSelect: 'text', WebkitUserSelect: 'text' }}
+                    />
+                  </div>
+                  <div>
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={inlineCatForm.code}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase();
+                        setInlineCodeTouched(Boolean(val));
+                        setInlineCatForm(prev => ({ ...prev, code: val }));
+                      }}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      placeholder="Code (RAD)"
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: 6, background: '#12141c', border: '1px solid rgba(255,255,255,0.2)', color: '#ff4757', fontWeight: 700, fontSize: 14, userSelect: 'text', WebkitUserSelect: 'text' }}
+                    />
+                  </div>
+                  <div>
+                    <input
+                      type="text"
+                      value={inlineCatForm.description}
+                      onChange={(e) => setInlineCatForm({ ...inlineCatForm, description: e.target.value })}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      placeholder="Description (X-Ray, MRI, CT scans)"
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: 6, background: '#12141c', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 13, userSelect: 'text', WebkitUserSelect: 'text' }}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      type="number"
+                      min="0"
+                      value={inlineCatForm.wait_time_minutes}
+                      onChange={(e) => setInlineCatForm({ ...inlineCatForm, wait_time_minutes: e.target.value })}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      placeholder="Wait"
+                      title="Est. wait (mins)"
+                      style={{ width: 64, padding: '8px', borderRadius: 6, background: '#12141c', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 13, userSelect: 'text', WebkitUserSelect: 'text' }}
+                    />
+                    <button
+                      type="button"
+                      disabled={inlineCatSaving}
+                      onClick={handleSaveInlineCategory}
+                      style={{ flex: 1, padding: '8px 10px', background: '#34c759', color: '#000', border: 'none', borderRadius: 6, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}
+                    >
+                      {inlineCatSaving ? 'Syncing...' : 'Create & Sync'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div style={{ gridColumn: 'span 2' }}>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Specialty *</label>
-                <input required value={docForm.specialty} onChange={(e) => setDocForm({ ...docForm, specialty: e.target.value })} placeholder="Senior Cardiologist" style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                <input required type="text" value={docForm.specialty} onChange={(e) => setDocForm({ ...docForm, specialty: e.target.value })} onKeyDown={(e) => e.stopPropagation()} placeholder="Senior Cardiologist" style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Room Number *</label>
-                <input required value={docForm.room_number} onChange={(e) => setDocForm({ ...docForm, room_number: e.target.value })} placeholder="Room 204" style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                <input required type="text" value={docForm.room_number} onChange={(e) => setDocForm({ ...docForm, room_number: e.target.value })} onKeyDown={(e) => e.stopPropagation()} placeholder="Room 204" style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Experience (Years)</label>
-                <input type="number" value={docForm.experience_years} onChange={(e) => setDocForm({ ...docForm, experience_years: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                <input type="number" value={docForm.experience_years} onChange={(e) => setDocForm({ ...docForm, experience_years: e.target.value })} onKeyDown={(e) => e.stopPropagation()} style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Est. Wait (mins)</label>
-                <input type="number" value={docForm.estimated_wait_minutes} onChange={(e) => setDocForm({ ...docForm, estimated_wait_minutes: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                <input type="number" value={docForm.estimated_wait_minutes} onChange={(e) => setDocForm({ ...docForm, estimated_wait_minutes: e.target.value })} onKeyDown={(e) => e.stopPropagation()} style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Shift Schedule</label>
-                <input value={docForm.shift_schedule} onChange={(e) => setDocForm({ ...docForm, shift_schedule: e.target.value })} placeholder="09:00 AM - 05:00 PM" style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                <input type="text" value={docForm.shift_schedule} onChange={(e) => setDocForm({ ...docForm, shift_schedule: e.target.value })} onKeyDown={(e) => e.stopPropagation()} placeholder="09:00 AM - 05:00 PM" style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
               </div>
             </div>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 20 }}>
-              <button type="button" onClick={() => setDocModalOpen(false)} style={{ padding: '10px 18px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff', borderRadius: 8, cursor: 'pointer', fontWeight: 700 }}>Cancel</button>
+              <button type="button" onClick={() => setDocModalOpen(false)} style={{ padding: '10px 18px', background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', borderRadius: 8, cursor: 'pointer', fontWeight: 700 }}>Cancel</button>
               <button type="submit" style={{ padding: '10px 22px', background: '#34c759', border: 'none', color: '#000', borderRadius: 8, cursor: 'pointer', fontWeight: 800 }}>Save to CSV</button>
             </div>
           </form>
@@ -1439,36 +1683,40 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
       )}
 
       {catModalOpen && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.82)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+        <div
+          onKeyDown={(e) => e.stopPropagation()}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.84)', backdropFilter: 'blur(6px)', zIndex: 10050, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+        >
           <form
             onSubmit={handleSaveCategory}
-            style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: 14, padding: 28, width: '100%', maxWidth: 460 }}
+            onKeyDown={(e) => e.stopPropagation()}
+            style={{ background: '#101219', border: '1px solid rgba(255,255,255,0.2)', borderRadius: 16, padding: 28, width: '100%', maxWidth: 460, boxShadow: '0 24px 64px rgba(0,0,0,0.85)' }}
           >
-            <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 28, margin: '0 0 16px' }}>
+            <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 28, margin: '0 0 16px', letterSpacing: '0.04em' }}>
               {editingCatId ? 'EDIT CATEGORY' : 'ADD NEW CATEGORY TO CSV'}
             </h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Category / Department Name *</label>
-                <input required value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} placeholder="e.g. Radiology & Imaging" style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                <input required type="text" value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} onKeyDown={(e) => e.stopPropagation()} placeholder="e.g. Radiology & Imaging" style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div>
                   <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Token Prefix Code *</label>
-                  <input required maxLength={6} value={catForm.code} onChange={(e) => setCatForm({ ...catForm, code: e.target.value.toUpperCase() })} placeholder="RAD" style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#ff4757', fontWeight: 700 }} />
+                  <input required type="text" maxLength={6} value={catForm.code} onChange={(e) => setCatForm({ ...catForm, code: e.target.value.toUpperCase() })} onKeyDown={(e) => e.stopPropagation()} placeholder="RAD" style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#ff4757', fontWeight: 700, fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
                 </div>
                 <div>
                   <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Est. Wait (mins)</label>
-                  <input type="number" value={catForm.wait_time_minutes} onChange={(e) => setCatForm({ ...catForm, wait_time_minutes: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                  <input type="number" value={catForm.wait_time_minutes} onChange={(e) => setCatForm({ ...catForm, wait_time_minutes: e.target.value })} onKeyDown={(e) => e.stopPropagation()} style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
                 </div>
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Description *</label>
-                <input required value={catForm.description} onChange={(e) => setCatForm({ ...catForm, description: e.target.value })} placeholder="X-Ray, MRI, Ultrasound & CT scans" style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                <input required type="text" value={catForm.description} onChange={(e) => setCatForm({ ...catForm, description: e.target.value })} onKeyDown={(e) => e.stopPropagation()} placeholder="X-Ray, MRI, Ultrasound & CT scans" style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
               </div>
             </div>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 20 }}>
-              <button type="button" onClick={() => setCatModalOpen(false)} style={{ padding: '10px 18px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff', borderRadius: 8, cursor: 'pointer', fontWeight: 700 }}>Cancel</button>
+              <button type="button" onClick={() => setCatModalOpen(false)} style={{ padding: '10px 18px', background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', borderRadius: 8, cursor: 'pointer', fontWeight: 700 }}>Cancel</button>
               <button type="submit" style={{ padding: '10px 22px', background: '#34c759', border: 'none', color: '#000', borderRadius: 8, cursor: 'pointer', fontWeight: 800 }}>Save Category</button>
             </div>
           </form>
@@ -1476,46 +1724,50 @@ export const RdbManagerPanel: React.FC<RdbManagerPanelProps> = ({ onDataUpdated 
       )}
 
       {pkgModalOpen && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.82)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+        <div
+          onKeyDown={(e) => e.stopPropagation()}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.84)', backdropFilter: 'blur(6px)', zIndex: 10050, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+        >
           <form
             onSubmit={handleSavePackage}
-            style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: 14, padding: 28, width: '100%', maxWidth: 480 }}
+            onKeyDown={(e) => e.stopPropagation()}
+            style={{ background: '#101219', border: '1px solid rgba(255,255,255,0.2)', borderRadius: 16, padding: 28, width: '100%', maxWidth: 480, boxShadow: '0 24px 64px rgba(0,0,0,0.85)' }}
           >
-            <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 28, margin: '0 0 16px' }}>
+            <h3 style={{ fontFamily: "'Bebas Neue'", fontSize: 28, margin: '0 0 16px', letterSpacing: '0.04em' }}>
               {editingPkgId ? 'EDIT PRICE TAG PACKAGE' : 'ADD NEW PRICE TAG / PACKAGE'}
             </h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Title *</label>
-                <input required value={pkgForm.title} onChange={(e) => setPkgForm({ ...pkgForm, title: e.target.value })} placeholder="Full Executive Health Panel" style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                <input required type="text" value={pkgForm.title} onChange={(e) => setPkgForm({ ...pkgForm, title: e.target.value })} onKeyDown={(e) => e.stopPropagation()} placeholder="Full Executive Health Panel" style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div>
                   <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Category *</label>
-                  <input required value={pkgForm.category} onChange={(e) => setPkgForm({ ...pkgForm, category: e.target.value })} placeholder="Diagnostics" style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                  <input required type="text" value={pkgForm.category} onChange={(e) => setPkgForm({ ...pkgForm, category: e.target.value })} onKeyDown={(e) => e.stopPropagation()} placeholder="Diagnostics" style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
                 </div>
                 <div>
                   <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Price Tag *</label>
-                  <input required type="number" step="0.5" min="0" value={pkgForm.price} onChange={(e) => setPkgForm({ ...pkgForm, price: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#ffd60a', fontWeight: 700 }} />
+                  <input required type="number" step="0.5" min="0" value={pkgForm.price} onChange={(e) => setPkgForm({ ...pkgForm, price: e.target.value })} onKeyDown={(e) => e.stopPropagation()} style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#ffd60a', fontWeight: 700, fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
                 </div>
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Included Tests (comma or semicolon separated)</label>
-                <input value={pkgForm.included_tests} onChange={(e) => setPkgForm({ ...pkgForm, included_tests: e.target.value })} placeholder="CBC; Lipid Profile; Liver Panel" style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                <input type="text" value={pkgForm.included_tests} onChange={(e) => setPkgForm({ ...pkgForm, included_tests: e.target.value })} onKeyDown={(e) => e.stopPropagation()} placeholder="CBC; Lipid Profile; Liver Panel" style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
                 <div>
                   <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Description</label>
-                  <input value={pkgForm.description} onChange={(e) => setPkgForm({ ...pkgForm, description: e.target.value })} placeholder="Complete preventative checkup" style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff' }} />
+                  <input type="text" value={pkgForm.description} onChange={(e) => setPkgForm({ ...pkgForm, description: e.target.value })} onKeyDown={(e) => e.stopPropagation()} placeholder="Complete preventative checkup" style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
                 </div>
                 <div>
                   <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Priority Boost</label>
-                  <input type="number" min="0" max="5" value={pkgForm.priority_bump} onChange={(e) => setPkgForm({ ...pkgForm, priority_bump: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#34c759' }} />
+                  <input type="number" min="0" max="5" value={pkgForm.priority_bump} onChange={(e) => setPkgForm({ ...pkgForm, priority_bump: e.target.value })} onKeyDown={(e) => e.stopPropagation()} style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#34c759', fontSize: 15, userSelect: 'text', WebkitUserSelect: 'text' }} />
                 </div>
               </div>
             </div>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 20 }}>
-              <button type="button" onClick={() => setPkgModalOpen(false)} style={{ padding: '10px 18px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#fff', borderRadius: 8, cursor: 'pointer', fontWeight: 700 }}>Cancel</button>
+              <button type="button" onClick={() => setPkgModalOpen(false)} style={{ padding: '10px 18px', background: '#171923', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', borderRadius: 8, cursor: 'pointer', fontWeight: 700 }}>Cancel</button>
               <button type="submit" style={{ padding: '10px 22px', background: '#ffd60a', border: 'none', color: '#000', borderRadius: 8, cursor: 'pointer', fontWeight: 800 }}>Save Price Tag</button>
             </div>
           </form>

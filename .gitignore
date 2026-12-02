@@ -40,6 +40,8 @@ venv.bak/
 .env.production.local
 config.json
 rekov/config.json
+wp.json
+rekov/wp.json
 
 # Next.js
 .next
@@ -80,4 +82,9 @@ data/receptionist/logs/
 data/receptionist/reports/
 data/receptionist/tickets/
 rekov/data/receptionist/
+rekov/data/ai_sessions/
+rekov/data/patient_docs/
+rekov/data/qr_codes/*.png
+data/whatsapp_manager/*.jsonl
+data/vosk-model-en-in/
 

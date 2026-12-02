@@ -38,7 +38,14 @@ from huggfaceonnx import onnx as _onnx_mod
 OFFLINE_MODELS = _onnx_mod.OFFLINE_MODELS
 from ritmo.spinner import Spinner
 from ritmo.booking import book_ticket_local
-from ritmo.ticketflow import book_ticket, generate_receipt, get_ticket
+from ritmo.ticketflow import (
+    book_ticket,
+    generate_receipt,
+    get_queue_board,
+    get_ticket,
+    normalize_ticket_dict,
+    print_web_ui_ticket_card,
+)
 
 # ── TTS (ElevenLabs / edge-tts) ──────────────────────────────────────────────
 try:
@@ -220,48 +227,43 @@ _last_ticket = {}   # stash last booked ticket so /receipt can use it
 
 def _do_booking(action_data: dict, logger=None) -> dict:
     """
-    Full booking pipeline with clear Supabase sync status.
-    Collects missing fields, books via ticketflow, prints status.
+    Display/execute booking using the canonical Web UI QueueService pipeline.
+    If `action_data` already contains a booked `ticket` dict (from voice_service),
+    avoid double-booking and render the exact Web UI ticket card directly.
     """
     global _last_ticket
-    pname = action_data.get("patient_name", "")
-    if not pname or pname in ("Patient", "<name>", "unknown", ""):
-        pname = input(cyan("  Patient name  : ")).strip() or "Patient"
-    phone = action_data.get("phone", "")
-    if not phone:
-        phone = input(cyan("  Phone number  : ")).strip() or "0000000000"
-    age = action_data.get("age", "")
-    if not age:
-        age = input(cyan("  Age           : ")).strip() or "30"
 
-    action_data.update({"patient_name": pname, "phone": phone, "age": age})
+    if isinstance(action_data.get("ticket"), dict) and action_data["ticket"].get("ticket_id"):
+        result = normalize_ticket_dict(action_data["ticket"], supabase_synced=False)
+        receipt_info = generate_receipt(result)
+        if receipt_info.get("storage_url"):
+            result["receipt_pdf_url"] = receipt_info["storage_url"]
+            result["supabase_synced"] = bool(receipt_info.get("receipt_synced"))
+    else:
+        pname = action_data.get("patient_name", "")
+        if not pname or pname in ("Patient", "<name>", "unknown", ""):
+            pname = input(cyan("  Patient name  : ")).strip() or "Guest Patient"
+        phone = action_data.get("phone", "")
+        if not phone:
+            phone = input(cyan("  Phone number  : ")).strip() or "0000000000"
+        age = action_data.get("age", "")
+        if not age:
+            age = input(cyan("  Age           : ")).strip() or "35"
 
-    with Spinner("Booking ticket..."):
-        result = book_ticket(action_data)
+        action_data.update({"patient_name": pname, "phone": phone, "age": age})
+
+        with Spinner("Completing check-in..."):
+            result = book_ticket(action_data)
+        receipt_info = generate_receipt(result) if result.get("ok") else {}
 
     print()
-    if result["ok"]:
-        print(green("  +-- TICKET BOOKED ------------------------------------------------------+"))
-        print(green(f"  |  Token       : {result['token']:<52}|"))
-        print(green(f"  |  Ticket ID   : {result['ticket_id']:<52}|"))
-        print(green(f"  |  Patient     : {result['patient']:<52}|"))
-        print(green(f"  |  Department  : {result['dept_name']:<52}|"))
-        print(green(f"  |  Fee         : Rs.{result['fee']:<49.2f}|"))
-        print(green("  +----------------------------------------------------------------------+"))
+    if result.get("ok"):
+        print_web_ui_ticket_card(result, receipt_info=receipt_info)
+        print(dim("  Type your next message, or say 'generate receipt' / '/receipt' to view QR & PDF."))
         print()
-
-        # Clear Supabase sync status
-        if result["supabase_synced"]:
-            print(green("  [CLOUD]  Stored in Supabase  [OK]") + dim("  (accessible from any device)"))
-        else:
-            print(yellow("  [!]     Stored locally only") + dim("  (Supabase unreachable -- saved to SQLite)"))
-        print()
-        print(dim("  Type your next message, or say 'generate receipt' to get a receipt."))
-        print()
-        # Speak booking confirmation
-        _speak(f"Ticket booked. Token {result['token']} for {result['dept_name']}.")
+        _speak(f"Ticket booked. Token {result['token_number']} for {result['department_name']}.")
     else:
-        print(red(f"  [FAIL] Booking failed: {result['message']}"))
+        print(red(f"  [FAIL] Booking failed: {result.get('message', 'Unknown error')}"))
         print()
         _speak("Booking failed. Please try again.")
 
@@ -269,6 +271,7 @@ def _do_booking(action_data: dict, logger=None) -> dict:
     if logger:
         logger.action("BOOK_TICKET", {
             "ticket_id": result.get("ticket_id"),
+            "token_number": result.get("token_number"),
             "supabase_synced": result.get("supabase_synced"),
         })
     return result
@@ -276,8 +279,7 @@ def _do_booking(action_data: dict, logger=None) -> dict:
 
 def _do_receipt(ticket_data: dict = None, logger=None) -> dict:
     """
-    Generate receipt + QR for the last booked ticket.
-    Shows ASCII QR, storage URL, clear sync status.
+    Generate PDF receipt + QR for the last booked ticket (exact Web UI parity).
     """
     global _last_ticket
     data = ticket_data or _last_ticket
@@ -286,35 +288,37 @@ def _do_receipt(ticket_data: dict = None, logger=None) -> dict:
         print(dim("  Book a ticket first, then ask for a receipt."))
         return {"ok": False}
 
-    with Spinner("Generating receipt + QR code..."):
+    with Spinner("Generating digital receipt + QR code..."):
         receipt = generate_receipt(data)
 
     print()
-    if receipt["ok"]:
-        tid    = data.get("ticket_id", "?")
-        token  = data.get("token", "?")
-        pname  = data.get("patient", "?")
+    if receipt.get("ok"):
+        tid = data.get("ticket_id", "?")
+        token = data.get("token_number") or data.get("token", "?")
+        pname = data.get("patient_name") or data.get("patient", "?")
         pub_url = receipt.get("public_url", "")
         store_url = receipt.get("storage_url", "")
-        html_path = receipt.get("html_path", "")
+        pdf_path = receipt.get("pdf_path", "")
 
-        print(magenta("  +-- RECEIPT GENERATED -----------------------------------------------+"))
-        print(magenta(f"  |  Ticket  : {tid:<51}|"))
-        print(magenta(f"  |  Token   : {token:<51}|"))
-        print(magenta(f"  |  Patient : {pname:<51}|"))
-        print(magenta("  +-------------------------------------------------------------------+"))
+        print(magenta("  +-- DIGITAL RECEIPT (Web UI Parity) ----------------------------------+"))
+        print(magenta(f"  |  Reference ID : {tid:<52}|"))
+        print(magenta(f"  |  Token        : {token:<52}|"))
+        print(magenta(f"  |  Patient      : {pname:<52}|"))
+        print(magenta("  +----------------------------------------------------------------------+"))
         print()
 
-        # Storage sync status
+        if receipt.get("chat_message"):
+            print(f"  {white(receipt['chat_message'])}")
+            print()
+
         if store_url:
             print(green("  [CLOUD]  Uploaded to Supabase Storage  [OK]"))
             print(f"  {dim('Receipt URL  :')} {cyan(store_url)}")
         else:
             print(yellow("  [!]  Saved locally (Supabase Storage unreachable)"))
-            print(f"  {dim('Local file   :')} {cyan(html_path)}")
+            print(f"  {dim('PDF file     :')} {cyan(pdf_path)}")
         print()
 
-        # ASCII QR code in terminal -- plain print, no extra file handles
         ascii_lines = receipt.get("ascii_qr_lines", [])
         if ascii_lines:
             w = len(ascii_lines[0]) + 4
@@ -322,29 +326,27 @@ def _do_receipt(ticket_data: dict = None, logger=None) -> dict:
             for ln in ascii_lines:
                 print("  |  " + ln + "  |")
             print("  +" + "-" * w + "+")
-            print(dim("  Scan QR to open receipt from any device."))
+            print(dim("  Scan QR to open this digital receipt."))
             print()
 
-        # Public URL hint
         if pub_url:
-            print(dim("  Public link:"))
+            print(dim("  Receipt link:"))
             print(f"  {cyan(pub_url[:80])}{'...' if len(pub_url) > 80 else ''}")
             print()
 
-        # Open receipt in browser
         try:
-            if sys.platform == "win32":
-                os.startfile(html_path)
-            elif sys.platform == "darwin":
-                os.system(f'open "{html_path}"')
-            else:
-                os.system(f'xdg-open "{html_path}"')
-            print(dim("  Receipt opened in your browser automatically."))
+            if pdf_path and os.path.isfile(pdf_path):
+                if sys.platform == "win32":
+                    os.startfile(pdf_path)
+                elif sys.platform == "darwin":
+                    os.system(f'open "{pdf_path}"')
+                else:
+                    os.system(f'xdg-open "{pdf_path}"')
+                print(dim("  PDF receipt opened automatically."))
         except Exception:
-            print(dim(f"  Open manually: {html_path}"))
+            print(dim(f"  Open manually: {pdf_path}"))
         print()
-        # Speak receipt ready
-        _speak("Receipt is ready. Scan the QR code or check your browser.")
+        _speak("Receipt is ready. Scan the QR code or check your PDF viewer.")
     else:
         print(red(f"  [FAIL] Receipt generation failed: {receipt.get('message', '?')}"))
         print()
@@ -387,21 +389,18 @@ def _parse_action(reply: str) -> tuple:
         return None, {}
     
     first_tag = min(positions, key=positions.get)
-    
-    # Parse key=value pairs from that line only
-    line = reply[positions[first_tag]:]
-    line = line.split("\n")[0]  # only first line after the tag
+
+    # Parse key=value pairs from that line only (supports multi-word values until next key=)
+    line = reply[positions[first_tag] + len(first_tag):].split("\n")[0].strip()
     data = {}
-    for part in line.split():
-        if "=" in part:
-            k, _, v = part.partition("=")
-            k = k.strip("[]").lower()
-            # Skip template placeholders like <ticket_id>, <name>, <id>
-            if v.startswith("<") and v.endswith(">"):
-                continue
-            if v not in ("", "None", "null"):
-                data[k] = v
-    
+    for k, v in re.findall(r"(\w+)=([^\n]+?)(?=\s+\w+=|$)", line):
+        k = k.strip("[]").lower()
+        v = v.strip().strip('"').strip("'")
+        if v.startswith("<") and v.endswith(">"):
+            continue
+        if v not in ("", "None", "null"):
+            data[k] = v
+
     return first_tag.strip("[]"), data
 
 
@@ -440,6 +439,7 @@ def _handle_common_cmd(cmd: str, history: list, mode_fn, logger=None) -> bool:
             ("/quit",      "exit RITMO"),
             ("/clear",     "start new session"),
             ("/history",   "show conversation history"),
+            ("/queue",     "show live Web UI queue board"),
             ("/receipt",   "generate receipt + QR for last booked ticket"),
             ("/support",   "config + setup diagnostics"),
             ("/scan",      "lookup tickets/patients/depts in Supabase"),
@@ -448,6 +448,26 @@ def _handle_common_cmd(cmd: str, history: list, mode_fn, logger=None) -> bool:
         ]
         for c, d in cmds:
             print(f"  {cyan(c):<22}  {dim(d)}")
+        print()
+        return True
+
+    if cmd.lower() == "/queue":
+        print()
+        try:
+            board = get_queue_board()
+            nc = board.get("now_calling")
+            wq = board.get("waiting_queue", [])
+            print(teal("  +-- LIVE QUEUE BOARD (Web UI Parity) ---------------------------+"))
+            if nc:
+                print(green(f"  |  NOW CALLING : {nc.get('token_number')}  |  {nc.get('patient_name')}  |  {nc.get('room_number')}"))
+            else:
+                print(dim("  |  NOW CALLING : None"))
+            print(dim(f"  |  Waiting     : {len(wq)}   Completed today: {board.get('completed_today', 0)}   Avg wait: ~{board.get('average_wait_minutes', 6)}m"))
+            print(teal("  +---------------------------------------------------------------+"))
+            for item in wq[:10]:
+                print(f"    {cyan(item.get('token_number','?')):<10} {item.get('patient_name','?'):<20} {dim(item.get('department_name','?')):<18} [{item.get('priority_level','STANDARD')}]")
+        except Exception as e:
+            print(red(f"  Could not load queue board: {e}"))
         print()
         return True
 
@@ -555,21 +575,16 @@ def _handle_scan_cmd(cmd: str):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def run_hf_mode():
-    _banner("Online Mode  (Direct HuggingFace Inference API)", blue)
+    _banner("Online / Web UI Parity Mode  (REKOV Voice Service)", blue)
 
     cfg   = _load_config()
     token = _get_hf_token(cfg)
-    
-    if not token:
-        print(red("  [ERR] No HF token found. Online mode requires a HuggingFace token."))
-        print(dim("  Set 'hf_token' in config.json or use Offline mode."))
-        sys.exit(1)
 
     rp = RitmoPull(token=token)
     
     try:
         from ritmo.ritmolog import RitmoLogger
-        logger = RitmoLogger(mode="online", model=rp.model)
+        logger = RitmoLogger(mode="online", model="web_ui_voice_service")
         session_id = logger.session_id
     except ImportError:
         logger = None
@@ -585,10 +600,8 @@ def run_hf_mode():
     try:
         from language.manager import LM as _hfLM
         _hf_lang_badge = f"{_hfLM.color}{_hfLM.flag}  {_hfLM.name}  ({_hfLM.native}){C.RESET}"
-        _hf_lang_name  = _hfLM.name
     except Exception:
         _hf_lang_badge = "[EN]  English"
-        _hf_lang_name  = "English"
 
     print(f"  Language : {_hf_lang_badge}")
     if sb_ok:
@@ -596,8 +609,7 @@ def run_hf_mode():
     else:
         print(dim("  Chat history saved locally (base/logs/ritmo_sessions.jsonl)."))
     print()
-    print(teal("  RITMO -> ") + white(f"Hello! I am RITMO, your hospital assistant."))
-    print("          " + white(f"I will respond in {_hf_lang_name}. How can I help you today?"))
+    print(teal("  RITMO -> ") + white("Hello! I am the RITMO assistant. What health issue can I help you with today?"))
     print()
 
     while True:
@@ -607,22 +619,12 @@ def run_hf_mode():
         if _handle_common_cmd(user_input, rp.conversation, run_hf_mode, logger):
             continue
 
-        # Inject language context into user message so AI responds in right lang
-        try:
-            from language.manager import LM as _hfLM2
-            _hf_lang2 = _hfLM2.name
-        except Exception:
-            _hf_lang2 = "English"
-        lang_ctx = f"[Respond in {_hf_lang2}. Understand input in any language.] "
-        user_input_with_lang = lang_ctx + user_input
-
         if logger:
             logger.message("user", user_input)
 
-        with Spinner("Sending to HuggingFace..."):
-            reply, ms, source, action, action_data = rp.send(user_input_with_lang)
+        with Spinner("Processing via RITMO (Web UI Engine)..."):
+            reply, ms, source, action, action_data = rp.send(user_input)
 
-        # Re-parse action just in case it wasn't caught
         if not action:
             action, action_data = _parse_action(reply)
             
@@ -631,19 +633,24 @@ def run_hf_mode():
         display = re.sub(r"\[EMERGENCY\][^\n]*", "", display).strip()
 
         _print_ritmo(display or reply)
-        print(dim(f"  ({ms / 1000.0:.1f}s | {rp.model})"))
+        print(dim(f"  ({ms / 1000.0:.2f}s | {source})"))
 
         if logger:
             logger.message("assistant", reply)
 
         if action:
-            _print_action(action, action_data)
             if action == "BOOK_TICKET":
                 _do_booking(action_data, logger)
             elif action == "GENERATE_RECEIPT":
-                _do_receipt(logger=logger)
+                tid = (action_data or {}).get("ticket_id")
+                t_obj = _last_ticket
+                if tid and tid != "UNKNOWN":
+                    res_t = get_ticket(tid)
+                    if res_t.get("ok"):
+                        t_obj = res_t["ticket"]
+                _do_receipt(t_obj, logger=logger)
             elif action == "EMERGENCY":
-                _do_booking({"dept_id": "dep_emg", **action_data}, logger)
+                _do_booking({"dept_id": "dep_emg", **(action_data or {})}, logger)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -729,7 +736,7 @@ def run_offline_mode():
 
     from ritmo.pull import get_system_prompt
     conversation: list = [{"role": "system", "content": get_system_prompt()}]
-    greeting = "Hello! I am RITMO, your hospital assistant. What health issue can I help you with today?"
+    greeting = "Hello! I am the RITMO assistant. What health issue can I help you with today?"
     _print_ritmo(greeting)
     conversation.append({"role": "assistant", "content": greeting})
 

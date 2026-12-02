@@ -40,6 +40,13 @@ export interface VitalsInput {
   symptoms: string[];
 }
 
+export interface AttachedDocument {
+  name: string;
+  url: string;
+  download_url?: string;
+  type: string;
+}
+
 export interface PatientRegistration {
   national_id: string;
   full_name: string;
@@ -57,6 +64,8 @@ export interface TicketCreateRequest {
   vitals?: VitalsInput;
   patient: PatientRegistration;
   payment_method: string;
+  session_id?: string;
+  attached_docs?: AttachedDocument[];
 }
 
 export interface QueueTicket {
@@ -69,7 +78,7 @@ export interface QueueTicket {
   room_number: string;
   patient_name: string;
   patient_phone?: string;
-  status: 'WAITING' | 'NOW_CALLING' | 'IN_CONSULTATION' | 'COMPLETED' | 'CANCELLED';
+  status: 'WAITING' | 'NOW_CALLING' | 'IN_CONSULTATION' | 'COMPLETED' | 'CANCELLED' | 'SKIPPED';
   priority_level: 'EMERGENCY' | 'URGENT' | 'STANDARD';
   triage_score: number;
   combos_selected: string[];
@@ -77,12 +86,32 @@ export interface QueueTicket {
   created_at: string;
   estimated_call_time: string;
   receipt_pdf_url?: string;
+  call_attempts?: number;
+  max_calls?: number;
+  call_interval_seconds?: number;
+  next_call_in_seconds?: number | null;
+  last_called_at?: string | null;
+  rss_score?: number;
+  rss_rank?: number;
+  no_show_count?: number;
+  promotion_note?: string | null;
+}
+
+export interface RSSMeta {
+  model_name: string;
+  max_calls: number;
+  call_interval_seconds: number;
+  active_waiting_count: number;
+  skipped_no_show_count: number;
+  last_promotion_event?: string | null;
 }
 
 export interface QueueBoardResponse {
   now_calling: QueueTicket | null;
   recently_called: QueueTicket[];
   waiting_queue: QueueTicket[];
+  skipped_no_shows?: QueueTicket[];
   completed_today: number;
   average_wait_minutes: number;
+  rss_meta?: RSSMeta;
 }

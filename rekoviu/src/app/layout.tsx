@@ -27,6 +27,23 @@ export default function RootLayout({
         <script
           dangerouslySetInnerHTML={{
             __html: `
+              // Load Google Fonts after DOM ready so offline/slow networks never block render
+              if (typeof window !== 'undefined') {
+                window.addEventListener('DOMContentLoaded', function() {
+                  var gf = document.createElement('link');
+                  gf.rel = 'stylesheet';
+                  gf.media = 'print';
+                  gf.onload = function() { gf.media = 'all'; };
+                  gf.href = 'https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Playfair+Display:ital,wght@0,900;1,400&family=Space+Grotesk:wght@300;400;700&family=Orbitron:wght@900&display=swap';
+                  document.head.appendChild(gf);
+                });
+              }
+            `,
+          }}
+        />
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
               // Intercept and suppress third-party browser extension crashes from triggering Next.js dev overlay
               if (typeof window !== 'undefined') {
                 window.addEventListener('error', function(e) {

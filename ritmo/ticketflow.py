@@ -1,35 +1,40 @@
 """
 ritmo/ticketflow.py
 ====================
-Complete independent ticket booking + receipt + QR pipeline.
-Talks directly to Supabase REST API and Storage — no backend needed.
-
-Flow:
-  1. book_ticket()        → insert into Supabase `tickets` table (fallback: SQLite)
-  2. generate_receipt()   → create HTML receipt + QR code PNG
-  3. _upload_to_storage() → upload HTML receipt to Supabase Storage bucket `receipts`
-  4. get_ticket()         → fetch a ticket by ticket_id from Supabase
-  5. ascii_qr()           → render QR as ASCII art for terminal display
+Canonical ticket booking, catalog, AI chat bridge, and receipt/QR pipeline for CLI.
+Mirrors the Web UI (Next.js + FastAPI `rekov/app/`) 1:1:
+  - Uses the live Web UI API (http://localhost:3000/api/v1 or :4040/api/v1) when running,
+    or imports `rekov/app/services/queue_service.py`, `pdf_service.py`, `storage_service.py`,
+    `sync_service.py`, and `ai_voice/voice_service.py` directly when standalone.
+  - Produces the EXACT same ticket IDs (`tck-...`), token numbers (`GEN-101`, `CARD-101`, ...),
+    doctor assignments, room numbers, triage scores, priority levels, fees, PDFs, QR payloads,
+    and Digital Ticket Card output as the Web UI.
 """
 
+from __future__ import annotations
+
+import base64
 import json
-import uuid
 import os
 import sys
-from datetime import datetime, timezone, timedelta
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
+from typing import Any, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT_DIR))
+REKOV_DIR = ROOT_DIR / "rekov"
 
-RECEIPTS_DIR = ROOT_DIR / "data" / "receipts"
-RECEIPTS_DIR.mkdir(parents=True, exist_ok=True)
+for _p in (str(ROOT_DIR), str(REKOV_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
+# ── Config & Environment ──────────────────────────────────────────────────────
 
 def _load_config() -> dict:
-    for p in [ROOT_DIR / "config.json", ROOT_DIR / "rekov" / "config.json"]:
+    for p in (ROOT_DIR / "config.json", REKOV_DIR / "config.json"):
         if p.exists():
             try:
                 return json.loads(p.read_text(encoding="utf-8"))
@@ -38,138 +43,316 @@ def _load_config() -> dict:
     return {}
 
 
-def _sb_creds() -> tuple:
-    """Return (url, key) from config."""
+def _bootstrap_env() -> None:
     cfg = _load_config()
-    url = cfg.get("SUPABASE_URL") or cfg.get("supabase", {}).get("url")
-    key = cfg.get("SUPABASE_KEY") or cfg.get("supabase", {}).get("key")
-    return url, key
+    sb = cfg.get("supabase", {}) if isinstance(cfg.get("supabase"), dict) else {}
+    url = sb.get("url") or cfg.get("SUPABASE_URL") or os.environ.get("SUPABASE_URL", "")
+    key = sb.get("key") or cfg.get("SUPABASE_KEY") or os.environ.get("SUPABASE_KEY", "")
+    if url:
+        os.environ.setdefault("SUPABASE_URL", url)
+    if key:
+        os.environ.setdefault("SUPABASE_KEY", key)
+    hf = (
+        cfg.get("hf_token")
+        or cfg.get("HF_TOKEN")
+        or os.environ.get("HF_TOKEN", "")
+        or os.environ.get("HF_API_TOKEN", "")
+    )
+    if hf:
+        os.environ.setdefault("HF_TOKEN", hf)
+        os.environ.setdefault("HF_API_TOKEN", hf)
+        os.environ.setdefault("HUGGINGFACE_API_KEY", hf)
 
 
-def _sb_request(method: str, endpoint: str, data: dict = None,
-                prefer: str = "return=representation") -> dict:
-    """Fire a request to Supabase REST API. Returns {ok, status, data, error}."""
-    import urllib.request, urllib.error
-    url, key = _sb_creds()
-    if not url or not key:
-        return {"ok": False, "status": 0, "data": None,
-                "error": "No Supabase creds in config.json"}
+_bootstrap_env()
 
-    full_url = f"{url.rstrip('/')}/rest/v1/{endpoint}"
-    headers = {
-        "apikey": key,
-        "Authorization": f"Bearer {key}",
-        "Content-Type": "application/json",
-        "Prefer": prefer,
-    }
 
-    payload = json.dumps(data).encode("utf-8") if data else None
-    req = urllib.request.Request(full_url, data=payload, headers=headers, method=method)
+def _sb_creds() -> tuple[str, str]:
+    cfg = _load_config()
+    sb = cfg.get("supabase", {}) if isinstance(cfg.get("supabase"), dict) else {}
+    url = sb.get("url") or cfg.get("SUPABASE_URL") or os.environ.get("SUPABASE_URL", "")
+    key = sb.get("key") or cfg.get("SUPABASE_KEY") or os.environ.get("SUPABASE_KEY", "")
+    if "YOUR_PROJECT" in str(url) or "YOUR_SUPABASE" in str(key):
+        return "", ""
+    return str(url).strip(), str(key).strip()
 
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            body = resp.read().decode("utf-8")
-            parsed = json.loads(body) if body.strip() else None
-            return {"ok": True, "status": resp.status, "data": parsed, "error": None}
-    except urllib.error.HTTPError as e:
-        err_body = ""
+
+# ── Live Web UI API Bridge (with direct service fallback) ─────────────────────
+
+def _detect_api_base() -> Optional[str]:
+    """Return running Web UI / FastAPI base URL if reachable, else None."""
+    env_url = os.environ.get("NEXT_PUBLIC_API_URL", "").strip().rstrip("/")
+    candidates = []
+    if env_url:
+        candidates.append(env_url)
+    for base in ("http://127.0.0.1:3000/api/v1", "http://127.0.0.1:4040/api/v1"):
+        if base not in candidates:
+            candidates.append(base)
+
+    for base in candidates:
         try:
-            err_body = e.read().decode("utf-8")
+            req = urllib.request.Request(f"{base}/health", method="GET")
+            with urllib.request.urlopen(req, timeout=0.45) as resp:
+                if resp.status == 200:
+                    return base
         except Exception:
-            pass
-        return {"ok": False, "status": e.code, "data": None,
-                "error": f"HTTP {e.code}: {err_body[:200]}"}
-    except Exception as e:
-        return {"ok": False, "status": 0, "data": None, "error": str(e)}
-
-
-def _upload_to_storage(file_path: Path, bucket: str, dest_path: str) -> str | None:
-    """
-    Upload a file to Supabase Storage bucket via REST API.
-    Returns public URL or None on failure. No supabase-py dependency needed.
-    """
-    import urllib.request, urllib.error
-    sb_url, sb_key = _sb_creds()
-    if not sb_url or not sb_key:
-        return None
-
-    file_bytes = file_path.read_bytes()
-    ext = file_path.suffix.lower()
-    content_type = {
-        ".html": "text/html",
-        ".png": "image/png",
-        ".pdf": "application/pdf",
-    }.get(ext, "application/octet-stream")
-
-    upload_url = f"{sb_url.rstrip('/')}/storage/v1/object/{bucket}/{dest_path}"
-    headers = {
-        "apikey": sb_key,
-        "Authorization": f"Bearer {sb_key}",
-        "Content-Type": content_type,
-        "x-upsert": "true",
-    }
-
-    req = urllib.request.Request(upload_url, data=file_bytes, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            if resp.status in (200, 201):
-                # Build public URL
-                pub_url = f"{sb_url.rstrip('/')}/storage/v1/object/public/{bucket}/{dest_path}"
-                return pub_url
-    except urllib.error.HTTPError as e:
-        err = ""
-        try:
-            err = e.read().decode()
-        except Exception:
-            pass
-        print(f"  [STORAGE] Upload failed HTTP {e.code}: {err[:100]}")
-    except Exception as e:
-        print(f"  [STORAGE] Upload failed: {e}")
+            continue
     return None
 
 
-def _resolve_dept(dept_raw: str) -> tuple:
-    """Return (dept_id, dept_name) from a raw string like 'dep_card' or 'cardiology'."""
-    mapping = {
-        "general":     ("dep_gen",   "General"),
-        "gen":         ("dep_gen",   "General"),
-        "dep_gen":     ("dep_gen",   "General"),
-        "medicine":    ("dep_gen",   "General Medicine"),
-        "cardiology":  ("dep_card",  "Cardiology"),
-        "card":        ("dep_card",  "Cardiology"),
-        "dep_card":    ("dep_card",  "Cardiology"),
-        "neurology":   ("dep_neuro", "Neurology"),
-        "neuro":       ("dep_neuro", "Neurology"),
-        "dep_neuro":   ("dep_neuro", "Neurology"),
-        "orthopedics": ("dep_ortho", "Orthopedics"),
-        "ortho":       ("dep_ortho", "Orthopedics"),
-        "dep_ortho":   ("dep_ortho", "Orthopedics"),
-        "pediatrics":  ("dep_ped",   "Pediatrics"),
-        "ped":         ("dep_ped",   "Pediatrics"),
-        "dep_ped":     ("dep_ped",   "Pediatrics"),
-        "emergency":   ("dep_emg",   "Emergency"),
-        "emg":         ("dep_emg",   "Emergency"),
-        "dep_emg":     ("dep_emg",   "Emergency"),
+def _api_json(
+    method: str,
+    path: str,
+    payload: Optional[dict] = None,
+    api_base: Optional[str] = None,
+    timeout: float = 8.0,
+) -> Optional[Any]:
+    base = api_base or _detect_api_base()
+    if not base:
+        return None
+    url = f"{base}{path}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw.strip() else {}
+    except Exception:
+        return None
+
+
+def _get_queue_service():
+    from app.services.queue_service import queue_service
+    return queue_service
+
+
+def _schema_to_dict(obj: Any) -> dict:
+    if isinstance(obj, dict):
+        return obj
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump()
+    if hasattr(obj, "dict"):
+        return obj.dict()
+    return dict(obj.__dict__)
+
+
+# ── Canonical Web UI Catalog Functions ────────────────────────────────────────
+
+def get_departments() -> list[dict]:
+    """Return the exact same department list as Web UI `/api/v1/kiosk/departments`."""
+    live = _api_json("GET", "/kiosk/departments")
+    if isinstance(live, list) and live:
+        return live
+    qs = _get_queue_service()
+    return [_schema_to_dict(d) for d in qs.departments.values()]
+
+
+def get_doctors(department_id: Optional[str] = None) -> list[dict]:
+    """Return the exact same doctor list as Web UI `/api/v1/kiosk/doctors`."""
+    qs_path = f"/kiosk/doctors?department_id={urllib.parse.quote(department_id)}" if department_id else "/kiosk/doctors"
+    live = _api_json("GET", qs_path)
+    if isinstance(live, list):
+        return live
+    qs = _get_queue_service()
+    docs = [_schema_to_dict(d) for d in qs.doctors.values()]
+    if department_id:
+        docs = [d for d in docs if d.get("department_id") == department_id]
+    return docs
+
+
+def get_combos() -> list[dict]:
+    """Return the exact same health combo packages as Web UI `/api/v1/kiosk/combos`."""
+    live = _api_json("GET", "/kiosk/combos")
+    if isinstance(live, list):
+        return live
+    qs = _get_queue_service()
+    return [_schema_to_dict(c) for c in qs.health_combos.values()]
+
+
+def get_queue_board() -> dict:
+    """Return the exact same live queue board as Web UI `/api/v1/queue/board`."""
+    live = _api_json("GET", "/queue/board")
+    if isinstance(live, dict) and "waiting_queue" in live:
+        return live
+    qs = _get_queue_service()
+    return _schema_to_dict(qs.get_queue_board())
+
+
+def send_voice_chat(
+    session_id: Optional[str],
+    message: str,
+    screen_context: Optional[dict] = None,
+) -> dict:
+    """Call the exact same AI Voice Assistant endpoint/service as the Web UI."""
+    payload = {
+        "session_id": session_id,
+        "message": message,
+        "screen_context": screen_context or {"page": "/cli", "step": "CLI Assistant"},
     }
-    key = dept_raw.lower().strip()
-    if key in mapping:
-        return mapping[key]
-    for k, v in mapping.items():
-        if k in key or key in k:
-            return v
-    return ("dep_gen", "General")
+    live = _api_json("POST", "/ai_voice/chat", payload=payload, timeout=20.0)
+    if isinstance(live, dict) and "reply" in live:
+        return live
+
+    from app.services.ai_voice.voice_service import generate_voice_response
+    return generate_voice_response(session_id, message, screen_context=payload["screen_context"])
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-#  ASCII QR Code renderer
-# ═══════════════════════════════════════════════════════════════════════════════
+def _resolve_dept(dept_raw: str) -> tuple[str, str]:
+    """Resolve department ID and canonical name from live Web UI department catalog."""
+    depts = get_departments()
+    key = (dept_raw or "dep_gen").strip().lower()
+
+    # Exact id, code, or name match
+    for d in depts:
+        if key in (
+            str(d.get("id", "")).lower(),
+            str(d.get("code", "")).lower(),
+            str(d.get("name", "")).lower(),
+        ):
+            return d["id"], d["name"]
+
+    # Common aliases
+    aliases = {
+        "general": "dep_gen", "gen": "dep_gen", "medicine": "dep_gen",
+        "cardio": "dep_card", "heart": "dep_card",
+        "ped": "dep_ped", "pediatric": "dep_ped", "child": "dep_ped",
+        "ortho": "dep_ortho", "bone": "dep_ortho",
+        "neuro": "dep_neuro", "brain": "dep_neuro",
+        "eye": "dep_ophta", "dep_eye": "dep_ophta", "ophta": "dep_ophta", "ophthalmology": "dep_ophta",
+        "ent": "dep_ent",
+        "derm": "dep_derm", "skin": "dep_derm",
+        "gyn": "dep_gyn", "gynae": "dep_gyn", "gynaecology": "dep_gyn",
+        "gastro": "dep_gastro", "stomach": "dep_gastro",
+        "onc": "dep_onc", "oncology": "dep_onc",
+        "pulm": "dep_pulm", "lungs": "dep_pulm",
+        "psy": "dep_psych", "dep_psy": "dep_psych", "psych": "dep_psych",
+        "uro": "dep_uro", "kidney": "dep_uro",
+        "pharm": "dep_pharm", "pharmacy": "dep_pharm", "rx": "dep_pharm",
+        "emg": "dep_emg", "emergency": "dep_emg",
+    }
+    if key in aliases:
+        target = aliases[key]
+        for d in depts:
+            if d.get("id") == target:
+                return d["id"], d["name"]
+
+    # Substring fallback
+    for d in depts:
+        dname = str(d.get("name", "")).lower()
+        did = str(d.get("id", "")).lower()
+        if key in dname or dname in key or key in did:
+            return d["id"], d["name"]
+
+    for d in depts:
+        if d.get("id") == "dep_gen":
+            return d["id"], d["name"]
+    return ("dep_gen", "General Medicine")
+
+
+# ── Web UI URL & Receipt Helpers (matching DigitalTicketCard.tsx) ─────────────
+
+def build_receipt_url(ticket: dict, host: str = "http://localhost:3000") -> str:
+    """
+    Build the exact same `/receipt?id=...&d=...` URL as Web UI `DigitalTicketCard.tsx`
+    `buildReceiptUrl(ticket)`.
+    """
+    tid = ticket.get("ticket_id", "UNKNOWN")
+    compact = {
+        "id": tid,
+        "tk": ticket.get("token_number") or ticket.get("token", ""),
+        "pn": ticket.get("patient_name") or ticket.get("patient", "Patient"),
+        "dp": ticket.get("department_name") or ticket.get("dept_name", "General Medicine"),
+        "dr": ticket.get("doctor_name") or "Duty Specialist",
+        "rm": ticket.get("room_number") or "Desk A",
+        "ec": ticket.get("estimated_call_time") or "~5-10 mins",
+        "pl": ticket.get("priority_level") or "STANDARD",
+        "fee": float(ticket.get("total_fee", ticket.get("fee", 35.0)) or 0.0),
+        "st": ticket.get("status") or "WAITING",
+    }
+    try:
+        raw_json = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+        encoded = base64.b64encode(raw_json.encode("utf-8")).decode("ascii")
+        return f"{host.rstrip('/')}/receipt?id={urllib.parse.quote(str(tid))}&d={urllib.parse.quote(encoded)}"
+    except Exception:
+        return f"{host.rstrip('/')}/receipt?id={urllib.parse.quote(str(tid))}"
+
+
+def format_ticket_receipt_message(ticket: dict, qr_url: str = "") -> str:
+    """
+    Exact Python port of Web UI `DigitalTicketCard.tsx`'s `formatTicketReceiptMessage()`.
+    """
+    doc = str(ticket.get("doctor_name") or "").strip()
+    doc_name = (doc if doc.startswith("Dr.") else f"Dr. {doc}") if doc else ""
+    room = str(ticket.get("room_number") or "").strip()
+    room_str = (room if room.lower().startswith("room") else f"Room {room}") if room else ""
+    token_num = ticket.get("token_number") or ticket.get("token", "")
+    parts = [p for p in (f"Token: {token_num}", doc_name, room_str) if p]
+    ctx = " | ".join(parts)
+    href = qr_url or build_receipt_url(ticket)
+    return f"Here is your digital receipt ({ctx}). Click [DOWNLOAD PDF]({href}) to save it."
+
+
+def normalize_ticket_dict(ticket: dict, age: Any = "", supabase_synced: bool = False, message: str = "") -> dict:
+    """Return a dict containing all Web UI `QueueTicket` fields + CLI convenience aliases."""
+    tid = ticket.get("ticket_id", "")
+    token = ticket.get("token_number") or ticket.get("token", "")
+    dept_id = ticket.get("department_id", "dep_gen")
+    dept_name = ticket.get("department_name") or ticket.get("dept_name", "General Medicine")
+    doc_id = ticket.get("doctor_id")
+    doc_name = str(ticket.get("doctor_name") or "Duty Specialist").strip()
+    if doc_name and doc_name != "Duty Specialist" and not doc_name.startswith("Dr."):
+        doc_name = f"Dr. {doc_name}"
+    room_num = str(ticket.get("room_number") or "Desk A").strip()
+    if room_num and room_num.isdigit():
+        room_num = f"Room {room_num}"
+    pname = ticket.get("patient_name") or ticket.get("patient", "Guest Patient")
+    phone = ticket.get("patient_phone") or ticket.get("phone") or ""
+    status = ticket.get("status") or "WAITING"
+    priority = ticket.get("priority_level") or "STANDARD"
+    triage_score = int(ticket.get("triage_score", 1) or 1)
+    combos = ticket.get("combos_selected") or []
+    total_fee = float(ticket.get("total_fee", ticket.get("fee", 35.0)) or 0.0)
+    created_at = ticket.get("created_at") or ""
+    est_call = ticket.get("estimated_call_time") or "~5-10 mins"
+    pdf_url = ticket.get("receipt_pdf_url") or ""
+    if pdf_url and "YOUR_PROJECT" in str(pdf_url):
+        pdf_url = ""
+
+    return {
+        "ok": bool(tid and token),
+        "ticket_id": tid,
+        "token_number": token,
+        "token": token,
+        "department_id": dept_id,
+        "department_name": dept_name,
+        "dept_name": dept_name,
+        "doctor_id": doc_id,
+        "doctor_name": doc_name,
+        "room_number": room_num,
+        "patient_name": pname,
+        "patient": pname,
+        "patient_phone": phone,
+        "phone": phone,
+        "age": age,
+        "status": status,
+        "priority_level": priority,
+        "triage_score": triage_score,
+        "combos_selected": combos,
+        "total_fee": total_fee,
+        "fee": total_fee,
+        "created_at": created_at,
+        "estimated_call_time": est_call,
+        "receipt_pdf_url": pdf_url or None,
+        "supabase_synced": supabase_synced,
+        "message": message or f"Ticket {token} booked",
+    }
+
+
+# ── ASCII QR Code Renderer ────────────────────────────────────────────────────
 
 def ascii_qr(data_url: str, width: int = 35) -> list[str]:
-    """
-    Render a QR code as ASCII art lines using Unicode block chars.
-    Returns a list of strings (one per row). Falls back to empty on error.
-    Uses  ██  for dark and spaces for light modules.
-    """
+    """Render a QR code as compact Unicode half-block ASCII lines for terminal."""
     try:
         import qrcode
         qr = qrcode.QRCode(
@@ -180,11 +363,9 @@ def ascii_qr(data_url: str, width: int = 35) -> list[str]:
         )
         qr.add_data(data_url)
         qr.make(fit=True)
-        matrix = qr.modules  # list of list of bool
+        matrix = qr.modules
 
         lines = []
-        # Walk in steps of 2 rows using Unicode half-block chars for compact rendering
-        # ▀ = top half filled, ▄ = bottom half filled, █ = full, ' ' = empty
         for r in range(0, len(matrix), 2):
             row_top = matrix[r]
             row_bot = matrix[r + 1] if r + 1 < len(matrix) else [False] * len(row_top)
@@ -204,8 +385,7 @@ def ascii_qr(data_url: str, width: int = 35) -> list[str]:
         return []
 
 
-def print_ascii_qr(data_url: str, label: str = "Scan QR"):
-    """Print QR code as ASCII art with a plain border and label."""
+def print_ascii_qr(data_url: str, label: str = "Scan QR to open this digital receipt"):
     lines = ascii_qr(data_url)
     if not lines:
         return
@@ -214,372 +394,340 @@ def print_ascii_qr(data_url: str, label: str = "Scan QR"):
     for ln in lines:
         print("  |  " + ln + "  |")
     print("  +" + "-" * w + "+")
-    print(f"  {('  ' + label):^{w + 2}}")
+    print(f"  {label:^{w + 2}}")
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-#  1. BOOK TICKET  (Supabase + Local fallback)
-# ═══════════════════════════════════════════════════════════════════════════════
+# ── 1. BOOK TICKET (100% Web UI Parity via API or queue_service) ──────────────
+
+def _parse_int(val: Any, default: int) -> int:
+    try:
+        return int(float(str(val).strip()))
+    except Exception:
+        return default
+
 
 def book_ticket(action_data: dict) -> dict:
     """
-    Book a ticket — pushes directly to Supabase `tickets` table.
-    Falls back to local SQLite if Supabase is unreachable.
-
-    Returns: {ok, ticket_id, token, dept_name, patient, phone, age, fee,
-              supabase_synced, message}
+    Book a ticket using the exact same backend pipeline as Web UI (`/api/v1/kiosk/ticket`
+    or `queue_service.create_ticket`).
     """
-    dept_raw = action_data.get("dept_id") or action_data.get("dept", "dep_gen")
-    dept_id, dept_name = _resolve_dept(dept_raw)
-    pname = action_data.get("patient_name", "Patient")
-    phone = action_data.get("phone", "")
-    age   = action_data.get("age", "")
-    doctor_id = action_data.get("doctor_id", "")
-    doctor_name = action_data.get("doctor_name", "")
-    fee   = float(action_data.get("fee", 35.00))
+    dept_raw = action_data.get("department_id") or action_data.get("dept_id") or action_data.get("dept", "dep_gen")
+    dept_id, _ = _resolve_dept(str(dept_raw))
 
-    token = f"T{uuid.uuid4().hex[:4].upper()}"
-    ticket_id = f"TKT-{uuid.uuid4().hex[:8].upper()}"
-    now = datetime.now(timezone.utc).isoformat()
-    expires = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
+    doctor_id = action_data.get("doctor_id") or None
+    combo_ids = action_data.get("combo_package_ids") or action_data.get("combos") or []
+    if isinstance(combo_ids, str):
+        combo_ids = [c.strip() for c in combo_ids.split(",") if c.strip()]
 
-    ticket_record = {
-        "ticket_id":       ticket_id,
-        "token_number":    token,
-        "department_id":   dept_id,
-        "department_name": dept_name,
-        "doctor_id":       doctor_id or None,
-        "doctor_name":     doctor_name or None,
-        "patient_name":    pname,
-        "patient_phone":   phone,
-        "status":          "WAITING",
-        "priority_level":  "EMERGENCY" if dept_id == "dep_emg" else "STANDARD",
-        "triage_score":    5 if dept_id == "dep_emg" else 1,
-        "total_fee":       fee,
-        "created_at":      now,
-        "expires_at":      expires,
+    pname = str(action_data.get("patient_name") or action_data.get("name") or "Guest Patient").strip()
+    if pname.lower() in ("", "patient", "<name>", "unknown", "none", "guest"):
+        pname = "Guest Patient"
+
+    phone = str(action_data.get("phone") or action_data.get("patient_phone") or "0000000000").strip() or "0000000000"
+    age = _parse_int(action_data.get("age"), 35)
+    gender = str(action_data.get("gender") or "Unknown")
+    insurance_member = bool(action_data.get("insurance_member", False))
+    priority_hint = str(action_data.get("priority") or action_data.get("priority_level") or "").upper()
+
+    vitals_payload = action_data.get("vitals")
+    if vitals_payload is None and (priority_hint == "EMERGENCY" or dept_id == "dep_emg"):
+        vitals_payload = {
+            "systolic_bp": 120,
+            "diastolic_bp": 80,
+            "heart_rate": 120,
+            "temperature_c": 39.0,
+            "pain_score": 9,
+            "symptoms": ["Emergency Triage"],
+        }
+
+    req_payload = {
+        "department_id": dept_id,
+        "doctor_id": doctor_id,
+        "combo_package_ids": combo_ids,
+        "vitals": vitals_payload,
+        "patient": {
+            "national_id": action_data.get("national_id") or f"ID-{abs(hash(pname + phone)) % 900000 + 100000}",
+            "full_name": pname,
+            "phone": phone,
+            "age": age,
+            "gender": gender,
+            "insurance_member": insurance_member,
+        },
+        "payment_method": action_data.get("payment_method") or "EXPRESS_KIOSK",
     }
 
-    result = {
-        "ok": False,
-        "ticket_id": ticket_id,
-        "token": token,
-        "dept_name": dept_name,
-        "patient": pname,
-        "phone": phone,
-        "age": age,
-        "fee": fee,
-        "supabase_synced": False,
-        "message": "",
-    }
-
-    # Try Supabase first
-    sb = _sb_request("POST", "tickets", ticket_record)
-    if sb["ok"]:
-        result["ok"] = True
-        result["supabase_synced"] = True
-        result["message"] = f"Ticket {token} booked -> Supabase [CLOUD]"
-    else:
-        # Fallback to local SQLite
-        try:
-            from ritmo.booking import book_ticket_local
-            local_msg = book_ticket_local(action_data)
-            result["ok"] = True
-            result["message"] = local_msg + " (Local only — Supabase unreachable)"
-        except Exception as e:
-            result["message"] = f"Booking failed entirely: {e}"
-
-    if result.get("ok") and phone:
-        try:
-            sys.path.insert(0, str(ROOT_DIR / "rekov"))
-            from app.services.whatsapp_service import send_whatsapp_dm_async
-
-            wa_msg = (
-                f"Rekov MediVERSE Check-In Confirmed!\n"
-                f"Hello {pname}, your queue ticket is ready.\n\n"
-                f"Token: {token}\n"
-                f"Department: {dept_name}\n"
-                f"Total Fee: Rs. {float(fee):.2f}\n"
-                f"Ticket ID: {ticket_id}"
+    # 1. Prefer live Web UI server if running so counters & queue board stay in sync
+    api_base = _detect_api_base()
+    if api_base:
+        live_ticket = _api_json("POST", "/kiosk/ticket", payload=req_payload, api_base=api_base, timeout=12.0)
+        if isinstance(live_ticket, dict) and live_ticket.get("ticket_id"):
+            sb_url, _ = _sb_creds()
+            return normalize_ticket_dict(
+                live_ticket,
+                age=age,
+                supabase_synced=bool(sb_url),
+                message=f"Ticket {live_ticket.get('token_number')} booked -> Web UI API",
             )
-            send_whatsapp_dm_async(phone, wa_msg)
-        except Exception:
-            pass
 
-    return result
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-#  2. GENERATE RECEIPT (HTML + QR Code + Storage upload)
-# ═══════════════════════════════════════════════════════════════════════════════
-
-def _ensure_qrcode():
-    """Install qrcode + pillow if missing."""
+    # 2. Direct in-process call to exact same Web UI QueueService
     try:
-        import qrcode
+        from app.schemas.kiosk_schemas import PatientRegistration, TicketCreateRequest, VitalsInput
+        from app.services.sync_service import run_sync_cycle
+
+        qs = _get_queue_service()
+        vitals_obj = VitalsInput(**vitals_payload) if isinstance(vitals_payload, dict) else None
+        req_obj = TicketCreateRequest(
+            department_id=dept_id,
+            doctor_id=doctor_id,
+            combo_package_ids=combo_ids,
+            vitals=vitals_obj,
+            patient=PatientRegistration(**req_payload["patient"]),
+            payment_method=req_payload["payment_method"],
+        )
+        t_schema = qs.create_ticket(req_obj)
+        t_dict = _schema_to_dict(t_schema)
+
+        # Ensure PDFs, QR, and Supabase sync finish cleanly in standalone CLI mode
+        receipt_info = generate_receipt(t_dict)
+        if receipt_info.get("storage_url"):
+            t_dict["receipt_pdf_url"] = receipt_info["storage_url"]
+
+        sb_synced = False
+        try:
+            sync_res = run_sync_cycle()
+            sb_synced = bool(sync_res.get("supabase_connected") and sync_res.get("synced_in_run", 0) >= 0)
+            # Verify ticket actually synced
+            from app.core.database import SessionLocal, TicketModel
+            db = SessionLocal()
+            try:
+                rec = db.query(TicketModel).filter(TicketModel.ticket_id == t_dict["ticket_id"]).first()
+                if rec is not None:
+                    sb_synced = bool(rec.synced)
+            finally:
+                db.close()
+        except Exception:
+            sb_synced = False
+
+        msg = (
+            f"Ticket {t_dict['token_number']} booked -> Supabase [CLOUD]"
+            if sb_synced
+            else f"Ticket {t_dict['token_number']} booked (Saved locally in SQLite)"
+        )
+        return normalize_ticket_dict(t_dict, age=age, supabase_synced=sb_synced, message=msg)
+    except Exception as e:
+        return {
+            "ok": False,
+            "ticket_id": "",
+            "token_number": "",
+            "token": "",
+            "department_id": dept_id,
+            "department_name": "",
+            "dept_name": "",
+            "doctor_name": "Duty Specialist",
+            "room_number": "Desk A",
+            "patient_name": pname,
+            "patient": pname,
+            "phone": phone,
+            "age": age,
+            "fee": 0.0,
+            "total_fee": 0.0,
+            "supabase_synced": False,
+            "message": f"Booking failed: {e}",
+        }
+
+
+# ── 2. GENERATE RECEIPT (PDF + QR + Web UI URL + Supabase Storage) ────────────
+
+def _ensure_qrcode() -> bool:
+    try:
+        import qrcode  # noqa: F401
         return True
     except ImportError:
         import subprocess
         subprocess.check_call(
             [sys.executable, "-m", "pip", "install", "qrcode[pil]", "--quiet"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         return True
-
-
-def _generate_qr_png(data_url: str, out_path: Path) -> bool:
-    """Generate a QR code PNG that encodes `data_url`."""
-    try:
-        _ensure_qrcode()
-        import qrcode
-        qr = qrcode.QRCode(version=1, box_size=8, border=2)
-        qr.add_data(data_url)
-        qr.make(fit=True)
-        img = qr.make_image(fill_color="black", back_color="white")
-        img.save(str(out_path))
-        return True
-    except Exception:
-        return False
 
 
 def generate_receipt(ticket_data: dict) -> dict:
     """
-    Generate an HTML receipt + QR code PNG for a booked ticket.
-    Uploads HTML + QR to Supabase Storage bucket `receipts`.
-    The QR encodes the public storage URL (or REST fallback).
-
-    Returns: {ok, html_path, qr_path, public_url, storage_url, receipt_synced, ascii_qr_lines}
+    Generate the exact same Patient/Hospital PDF receipts (`pdf_service.generate_receipts`),
+    QR code (`rekov/data/qr_codes/{ticket_id}_qr.png`), and Web UI receipt URL as the Web UI.
     """
-    tid   = ticket_data.get("ticket_id", "UNKNOWN")
-    token = ticket_data.get("token", "T0000")
-    dept  = ticket_data.get("dept_name", "General")
-    pname = ticket_data.get("patient", "Patient")
-    phone = ticket_data.get("phone", "")
-    age   = ticket_data.get("age", "")
-    fee   = ticket_data.get("fee", 35.0)
-    now   = datetime.now().strftime("%Y-%m-%d %H:%M")
+    norm = normalize_ticket_dict(ticket_data, age=ticket_data.get("age", ""))
+    tid = norm["ticket_id"] or "UNKNOWN"
+
+    from app.schemas.kiosk_schemas import QueueTicket
+    from app.services.pdf_service import OUR_DIR, USER_DIR, generate_receipts
+    from app.services.storage_service import upload_receipt
+
+    qt = QueueTicket(
+        ticket_id=tid,
+        token_number=norm["token_number"] or "GEN-101",
+        department_id=norm["department_id"],
+        department_name=norm["department_name"],
+        doctor_id=norm.get("doctor_id"),
+        doctor_name=norm["doctor_name"],
+        room_number=norm["room_number"],
+        patient_name=norm["patient_name"],
+        patient_phone=norm["patient_phone"],
+        status=norm["status"],
+        priority_level=norm["priority_level"],
+        triage_score=norm["triage_score"],
+        combos_selected=norm["combos_selected"],
+        total_fee=norm["total_fee"],
+        created_at=norm["created_at"] or "",
+        estimated_call_time=norm["estimated_call_time"],
+        receipt_pdf_url=norm.get("receipt_pdf_url"),
+    )
+
+    user_pdf = Path(USER_DIR) / f"{tid}_user.pdf"
+    our_pdf = Path(OUR_DIR) / f"{tid}_our.pdf"
+    if not (user_pdf.exists() and our_pdf.exists()):
+        user_path_str, our_path_str = generate_receipts(qt)
+        user_pdf = Path(user_path_str)
+        our_pdf = Path(our_path_str)
 
     sb_url, sb_key = _sb_creds()
-
-    # ── Paths ──────────────────────────────────────────────────────────────────
-    receipt_dir = RECEIPTS_DIR / tid
-    receipt_dir.mkdir(parents=True, exist_ok=True)
-    html_path = receipt_dir / "receipt.html"
-    qr_path   = receipt_dir / "qr.png"
-
-    # ── Generate QR PNG first with a temp URL ─────────────────────────────────
-    # We'll encode the final storage URL into QR after upload.
-    # For now build a Supabase REST URL as placeholder.
-    if sb_url and sb_key:
-        rest_url = (
-            f"{sb_url.rstrip('/')}/rest/v1/tickets"
-            f"?ticket_id=eq.{tid}&select=*&apikey={sb_key}"
-        )
-        storage_html_path = f"user/{tid}_receipt.html"
-        # The final public URL after upload
-        expected_storage_url = (
-            f"{sb_url.rstrip('/')}/storage/v1/object/public/receipts/{storage_html_path}"
-        )
-        qr_target = expected_storage_url   # QR points at the actual receipt HTML
-    else:
-        rest_url = f"REKOV-TICKET:{tid}"
-        storage_html_path = None
-        expected_storage_url = None
-        qr_target = rest_url
-
-    # Generate QR PNG
-    _ensure_qrcode()
-    qr_ok = _generate_qr_png(qr_target, qr_path)
-
-    # Generate ASCII QR for terminal
-    ascii_lines = ascii_qr(qr_target) if qr_target else []
-
-    # ── Build HTML receipt ────────────────────────────────────────────────────
-    if qr_ok:
-        import base64
-        qr_b64 = base64.b64encode(qr_path.read_bytes()).decode()
-        qr_img_tag = f'<img src="data:image/png;base64,{qr_b64}" width="180" height="180" alt="QR Code">'
-    else:
-        qr_img_tag = ""
-
-    html = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>REKOV Receipt — {tid}</title>
-<style>
-  * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-  body {{
-    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-    background: #0a0a0a; color: #e0e0e0;
-    display: flex; justify-content: center; align-items: center;
-    min-height: 100vh; padding: 20px;
-  }}
-  .receipt {{
-    background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
-    border: 1px solid #00d4aa40; border-radius: 16px;
-    max-width: 440px; width: 100%; padding: 32px;
-    box-shadow: 0 0 40px rgba(0,212,170,0.1);
-  }}
-  .header {{ text-align: center; margin-bottom: 24px; }}
-  .header h1 {{ color: #00d4aa; font-size: 28px; letter-spacing: 3px; }}
-  .header p {{ color: #888; font-size: 12px; margin-top: 4px; }}
-  .divider {{
-    border: none; height: 1px;
-    background: linear-gradient(90deg, transparent, #00d4aa40, transparent);
-    margin: 16px 0;
-  }}
-  .token-box {{
-    text-align: center; padding: 16px;
-    background: #00d4aa15; border-radius: 12px; margin: 16px 0;
-  }}
-  .token-box .token {{ font-size: 36px; font-weight: 800; color: #00d4aa; letter-spacing: 4px; }}
-  .token-box .label {{ color: #888; font-size: 11px; text-transform: uppercase; }}
-  .row {{ display: flex; justify-content: space-between; padding: 8px 0; }}
-  .row .key {{ color: #888; font-size: 13px; }}
-  .row .val {{ color: #e0e0e0; font-size: 13px; font-weight: 600; }}
-  .qr-section {{ text-align: center; margin-top: 20px; }}
-  .qr-section img {{ border-radius: 8px; background: #fff; padding: 8px; }}
-  .qr-section p {{ color: #666; font-size: 10px; margin-top: 8px; }}
-  .qr-section a {{ color: #00d4aa; font-size: 10px; word-break: break-all; }}
-  .footer {{
-    text-align: center; margin-top: 20px;
-    color: #555; font-size: 10px; line-height: 1.6;
-  }}
-  .status {{
-    display: inline-block; padding: 4px 12px; border-radius: 20px;
-    font-size: 11px; font-weight: 700; text-transform: uppercase;
-    background: #00d4aa20; color: #00d4aa; margin-top: 8px;
-  }}
-  .fee-box {{
-    text-align: center; margin: 12px 0; padding: 12px;
-    background: #e6b80015; border: 1px solid #e6b80030; border-radius: 8px;
-  }}
-  .fee-box .amount {{ font-size: 24px; font-weight: 800; color: #e6b800; }}
-  .fee-box .label {{ font-size: 11px; color: #888; }}
-  @media print {{
-    body {{ background: #fff; }}
-    .receipt {{ box-shadow: none; border: 2px solid #333; }}
-  }}
-</style>
-</head>
-<body>
-<div class="receipt">
-  <div class="header">
-    <h1>REKOV</h1>
-    <p>Hospital Management System — Digital Receipt</p>
-  </div>
-  <hr class="divider">
-  <div class="token-box">
-    <div class="label">Your Token Number</div>
-    <div class="token">{token}</div>
-    <span class="status">WAITING</span>
-  </div>
-  <hr class="divider">
-  <div class="row"><span class="key">Ticket ID</span><span class="val">{tid}</span></div>
-  <div class="row"><span class="key">Patient</span><span class="val">{pname}</span></div>
-  <div class="row"><span class="key">Phone</span><span class="val">{phone or '—'}</span></div>
-  <div class="row"><span class="key">Age</span><span class="val">{age or '—'}</span></div>
-  <div class="row"><span class="key">Department</span><span class="val">{dept}</span></div>
-  <hr class="divider">
-  <div class="fee-box">
-    <div class="label">Consultation Fee</div>
-    <div class="amount">₹{fee:.2f}</div>
-  </div>
-  <hr class="divider">
-  <div class="row"><span class="key">Date</span><span class="val">{now}</span></div>
-  <div class="row"><span class="key">Valid For</span><span class="val">24 Hours</span></div>
-  <hr class="divider">
-  <div class="qr-section">
-    {qr_img_tag}
-    <p>Scan QR to open this receipt from any device</p>
-    <br>
-    <a href="{qr_target}">{qr_target[:60]}...</a>
-  </div>
-  <hr class="divider">
-  <div class="footer">
-    REKOV &copy; pheonix14 &mdash; github.com/pheonix14/rekov<br>
-    Generated by RITMO AI &bull; This is a digital receipt
-  </div>
-</div>
-</body>
-</html>"""
-
-    html_path.write_text(html, encoding="utf-8")
-
-    # ── Upload to Supabase Storage ─────────────────────────────────────────────
     storage_url = None
     receipt_synced = False
     if sb_url and sb_key:
-        # Upload QR PNG to storage (image/png is always accepted)
-        if qr_ok:
-            qr_storage_path = f"qr/{tid}_qr.png"
-            qr_store_url = _upload_to_storage(qr_path, "receipts", qr_storage_path)
-            if qr_store_url:
-                storage_url = qr_store_url
-                receipt_synced = True
-                # Patch receipt_pdf_url with the QR public URL
-                _sb_request(
-                    "PATCH",
-                    f"tickets?ticket_id=eq.{tid}",
-                    {"receipt_pdf_url": qr_store_url},
-                    prefer="return=minimal",
-                )
+        pub_url = upload_receipt(str(user_pdf), "receipts", f"user/{tid}_user.pdf")
+        upload_receipt(str(our_pdf), "receipts", f"our/{tid}_our.pdf")
+        if pub_url:
+            storage_url = pub_url
+            receipt_synced = True
+            try:
+                from app.core.database import SessionLocal, TicketModel
+                db = SessionLocal()
+                try:
+                    t_db = db.query(TicketModel).filter(TicketModel.ticket_id == tid).first()
+                    if t_db:
+                        t_db.receipt_pdf_url = pub_url
+                        t_db.synced = False
+                        db.add(t_db)
+                        db.commit()
+                finally:
+                    db.close()
+            except Exception:
+                pass
 
-    # Fallback: if no storage, just patch with REST URL
-    if not receipt_synced and sb_url and sb_key:
-        _sb_request(
-            "PATCH",
-            f"tickets?ticket_id=eq.{tid}",
-            {"receipt_pdf_url": rest_url},
-            prefer="return=minimal",
-        )
+    web_receipt_url = build_receipt_url(norm)
+    qr_target = storage_url or web_receipt_url
 
-    final_url = storage_url or rest_url
+    qr_dir = REKOV_DIR / "data" / "qr_codes"
+    qr_dir.mkdir(parents=True, exist_ok=True)
+    qr_path = qr_dir / f"{tid}_qr.png"
+
+    qr_ok = False
+    try:
+        _ensure_qrcode()
+        import qrcode
+        qr_img = qrcode.make(qr_target)
+        qr_img.save(str(qr_path))
+        qr_ok = True
+        if sb_url and sb_key:
+            upload_receipt(str(qr_path), "receipts", f"qr/{tid}_qr.png")
+    except Exception:
+        qr_ok = False
+
+    ascii_lines = ascii_qr(qr_target) if qr_target else []
+    chat_msg = format_ticket_receipt_message(norm, qr_target)
 
     return {
         "ok": True,
-        "html_path": str(html_path),
+        "pdf_path": str(user_pdf),
+        "our_pdf_path": str(our_pdf),
+        "html_path": str(user_pdf),  # backwards-compatible key for callers that open receipt file
         "qr_path": str(qr_path) if qr_ok else None,
-        "public_url": final_url,
+        "public_url": qr_target,
+        "web_receipt_url": web_receipt_url,
         "storage_url": storage_url,
         "receipt_synced": receipt_synced,
         "ascii_qr_lines": ascii_lines,
-        "message": f"Receipt saved → {html_path.name}",
+        "chat_message": chat_msg,
+        "message": f"Receipt saved -> {user_pdf.name}",
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-#  3. FETCH TICKET (from Supabase)
-# ═══════════════════════════════════════════════════════════════════════════════
+# ── 3. FETCH TICKET ───────────────────────────────────────────────────────────
 
 def get_ticket(ticket_id: str) -> dict:
-    """Fetch a single ticket from Supabase by ticket_id."""
-    res = _sb_request("GET", f"tickets?ticket_id=eq.{ticket_id}&select=*")
-    if res["ok"] and res["data"] and len(res["data"]) > 0:
-        return {"ok": True, "ticket": res["data"][0]}
-    return {"ok": False, "ticket": None, "error": res.get("error", "Not found")}
+    """Fetch a single ticket from live API or local SQLite / Supabase."""
+    live = _api_json("GET", f"/queue/ticket/{urllib.parse.quote(ticket_id)}")
+    if isinstance(live, dict) and live.get("ticket_id"):
+        return {"ok": True, "ticket": live}
+    try:
+        qs = _get_queue_service()
+        t = qs.get_ticket(ticket_id)
+        if t:
+            return {"ok": True, "ticket": _schema_to_dict(t)}
+    except Exception as e:
+        return {"ok": False, "ticket": None, "error": str(e)}
+    return {"ok": False, "ticket": None, "error": "Not found"}
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-#  CLI self-test
-# ═══════════════════════════════════════════════════════════════════════════════
+# ── 4. TERMINAL TICKET CARD (Exact Web UI DigitalTicketCard Layout) ───────────
 
-if __name__ == "__main__":
-    print("=== TicketFlow Self-Test ===")
-    result = book_ticket({
-        "dept_id": "dep_gen",
-        "patient_name": "Test Patient",
-        "phone": "9876543210",
-        "age": "25",
-    })
-    print(json.dumps({k: v for k, v in result.items()}, indent=2))
+def print_web_ui_ticket_card(ticket: dict, receipt_info: Optional[dict] = None) -> None:
+    """
+    Print the EXACT same ticket fields, labels, order, and currency (₹) as
+    Web UI `TicketModal.tsx` + `DigitalTicketCard.tsx`.
+    """
+    t = normalize_ticket_dict(ticket)
+    combos_str = ", ".join(t["combos_selected"]) if t["combos_selected"] else "None"
+    receipt_url = (receipt_info or {}).get("public_url") or t.get("receipt_pdf_url") or build_receipt_url(t)
 
-    if result["ok"]:
-        receipt = generate_receipt(result)
-        print(json.dumps({k: v for k, v in receipt.items()
-                          if k not in ("ascii_qr_lines",)}, indent=2))
-        print("\nASCII QR Preview:")
-        for line in receipt.get("ascii_qr_lines", []):
-            print("  " + line)
+    R = "\x1b[0m"
+    GREEN = "\x1b[32;1m"
+    RED = "\x1b[31;1m"
+    YELLOW = "\x1b[33;1m"
+    CYAN = "\x1b[36;1m"
+    WHITE = "\x1b[97;1m"
+    DIM = "\x1b[2m"
+
+    W = 64
+    border = "+" + "-" * W + "+"
+
+    def row(label: str, val: str, color: str = WHITE) -> str:
+        max_val = W - 21
+        disp_val = val if len(val) <= max_val else (val[: max_val - 3] + "...")
+        pad = max(0, W - 20 - len(disp_val))
+        return f"  {RED}|{R}  {DIM}{label:<16}:{R} {color}{disp_val}{R}{' ' * pad}{RED}|{R}"
+
+    print()
+    print(f"  {RED}{border}{R}")
+    header_l = "DISPENSER SLOT • TICKET ISSUED"
+    header_r = "REKOV-KIOSK"
+    gap = max(1, W - 6 - len(header_l) - len(header_r))
+    print(f"  {RED}|{R}  {GREEN}*{R} {WHITE}{header_l}{R}{' ' * gap}{DIM}{header_r}{R}  {RED}|{R}")
+    print(f"  {RED}{border}{R}")
+    title = "CHECK-IN COMPLETE — Please take your ticket"
+    print(f"  {RED}|{R}  {WHITE}{title:<{W - 4}}{R}  {RED}|{R}")
+    token_line = f"YOUR TOKEN NUMBER: {t['token_number']}   [{t['priority_level']}]"
+    print(f"  {RED}|{R}  {GREEN}{token_line:<{W - 4}}{R}  {RED}|{R}")
+    print(f"  {RED}{border}{R}")
+    print(row("Reference ID", str(t["ticket_id"])))
+    print(row("Patient", str(t["patient_name"])))
+    print(row("Department", str(t["department_name"])))
+    print(row("Doctor", str(t["doctor_name"])))
+    print(row("Room", str(t["room_number"])))
+    print(row("Est. Call Time", str(t["estimated_call_time"])))
+    print(row("Total Fee", f"₹{t['total_fee']:.2f}", YELLOW))
+    if t["combos_selected"]:
+        print(row("Packages", combos_str[:W - 22]))
+    print(row("Status", str(t["status"]), GREEN))
+    print(f"  {RED}{border}{R}")
+    print()
+
+    if t.get("supabase_synced"):
+        print(f"  {GREEN}[OK] Stored in Supabase - accessible from any device.{R}")
+    else:
+        print(f"  {YELLOW}[!]  Saved locally in SQLite (rekov/data/database/local.db).{R}")
+    print(f"  {DIM}Receipt URL :{R} {CYAN}{receipt_url[:80]}{'...' if len(receipt_url) > 80 else ''}{R}")
+    if receipt_info and receipt_info.get("pdf_path"):
+        print(f"  {DIM}PDF Receipt :{R} {CYAN}{receipt_info['pdf_path']}{R}")
+    print()

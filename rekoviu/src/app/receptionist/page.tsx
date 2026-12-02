@@ -1,31 +1,35 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { MediVERSENav } from '@/components/common/MediVERSENav';
 import { Scanner } from '@yudiel/react-qr-scanner';
 import { api, fetchSyncStatus, triggerSync, sendTicketWhatsApp } from '@/services/api';
 import { useCurrency } from '@/contexts/CurrencyContext';
 import { RdbManagerPanel } from '@/components/receptionist/RdbManagerPanel';
-
-const DEPARTMENTS_LIST = [
-  { code: 'gen', name: 'General Clinic / OPD', doctor: 'Dr. Marcus Vance (doc_1)', pin: '12345', room: 'Room 101' },
-  { code: 'card', name: 'Cardiology', doctor: 'Dr. Elena Rostova (doc_2)', pin: '12345', room: 'Room 204' },
-  { code: 'ped', name: 'Pediatrics', doctor: 'Dr. Aris Thorne (doc_3)', pin: '12345', room: 'Room 108' },
-  { code: 'ortho', name: 'Orthopedics', doctor: 'Dr. Sarah Jenkins (doc_4)', pin: '12345', room: 'Room 302' },
-  { code: 'neuro', name: 'Neurology', doctor: 'Dr. Jonathan Blake (doc_5)', pin: '12345', room: 'Room 401' },
-  { code: 'emg', name: 'Emergency Triage', doctor: 'Dr. Clara Oswald (doc_6)', pin: '12345', room: 'ER Bay 1' },
-  { code: 'derm', name: 'Dermatology', doctor: 'Dr. Priya Sharma (doc_7)', pin: '12345', room: 'Room 205' },
-  { code: 'ent', name: 'ENT & Audiology', doctor: 'Dr. Kevin Zhao (doc_8)', pin: '12345', room: 'Room 110' },
-  { code: 'reception', name: 'Receptionist Desk', doctor: 'Main Desk (reception)', pin: 'reception', room: 'Front Lobby' }
-];
+import { CloudApiKeysPanel } from '@/components/receptionist/CloudApiKeysPanel';
+import {
+  ReceptionistMenuItem,
+  DEFAULT_RECEPTIONIST_MENU,
+} from '@/components/receptionist/ReceptionistBurgerMenu';
+import { ReceptionistHistoryAudit } from '@/components/receptionist/ReceptionistHistoryAudit';
 
 export default function ReceptionistPage() {
   const router = useRouter();
   const { formatPrice } = useCurrency();
-  const [activeTab, setActiveTab] = useState<'queue' | 'rdbmanager' | 'files' | 'scan' | 'timetable' | 'departments' | 'backup'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'history' | 'rdbmanager' | 'apikeys' | 'files' | 'scan' | 'timetable' | 'departments' | 'backup'>('queue');
+  const [burgerOpen, setBurgerOpen] = useState(false);
+  const [menuItems, setMenuItems] = useState<ReceptionistMenuItem[]>(DEFAULT_RECEPTIONIST_MENU);
+  const [autosaveEnabled, setAutosaveEnabled] = useState(true);
+  const [autosaveLabel, setAutosaveLabel] = useState('AUTOSAVE READY');
+  const menuSaveTimerRef = useRef<any>(null);
+  const editSaveTimerRef = useRef<any>(null);
+  const scheduleSaveTimersRef = useRef<Record<string, any>>({});
+  const [queueScope, setQueueScope] = useState<'live' | 'all'>('live');
+  const [dataSourceTag, setDataSourceTag] = useState<string>('LIVE SQLITE');
   
   const [doctors, setDoctors] = useState<any[]>([]);
+  const [departments, setDepartments] = useState<any[]>([]);
   const [scanResult, setScanResult] = useState<string | null>(null);
   const [aiSummary, setAiSummary] = useState<string>('');
   const [loadingSummary, setLoadingSummary] = useState(false);
@@ -49,10 +53,10 @@ export default function ReceptionistPage() {
   const [fileLoading, setFileLoading] = useState(false);
 
 
-  // Supabase & Offline Backup Sync State
+  // Supabase & Offline Backup Sync State (hydrated strictly from live API)
   const [syncStatus, setSyncStatus] = useState<any>({
-    supabase_configured: true,
-    supabase_connected: true,
+    supabase_configured: false,
+    supabase_connected: false,
     total_tickets: 0,
     synced_count: 0,
     unsynced_count: 0,
@@ -70,8 +74,59 @@ export default function ReceptionistPage() {
     } else {
       fetchDoctors();
       loadSyncStatus();
+      loadMenuConfig();
     }
+    const onDbMutated = () => {
+      fetchDoctors();
+      loadSyncStatus();
+    };
+    window.addEventListener('receptionist-db-mutated', onDbMutated);
+    return () => window.removeEventListener('receptionist-db-mutated', onDbMutated);
   }, [router]);
+
+  const loadMenuConfig = async () => {
+    const stripRemovedItems = (items: ReceptionistMenuItem[]) =>
+      items.filter((it) => it.id !== 'ai' && it.target_tab !== 'ai');
+    try {
+      const cfg = await api.get('/receptionist/menu-config');
+      if (cfg && Array.isArray(cfg.items) && cfg.items.length > 0) {
+        setMenuItems(stripRemovedItems(cfg.items));
+        if (typeof cfg.autosave_enabled === 'boolean') {
+          setAutosaveEnabled(cfg.autosave_enabled);
+        }
+        return;
+      }
+    } catch {}
+    try {
+      const cached = localStorage.getItem('rec_burger_menu_cfg');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+          setMenuItems(stripRemovedItems(parsed.items));
+        }
+      }
+    } catch {}
+  };
+
+  const persistMenuConfig = (nextItems: ReceptionistMenuItem[], nextAutosave: boolean) => {
+    setMenuItems(nextItems);
+    setAutosaveEnabled(nextAutosave);
+    try {
+      localStorage.setItem('rec_burger_menu_cfg', JSON.stringify({ items: nextItems, autosave_enabled: nextAutosave }));
+    } catch {}
+    if (!nextAutosave) return;
+    if (menuSaveTimerRef.current) clearTimeout(menuSaveTimerRef.current);
+    setAutosaveLabel('AUTOSAVING MENU...');
+    menuSaveTimerRef.current = setTimeout(async () => {
+      try {
+        await api.put('/receptionist/menu-config', { items: nextItems, autosave_enabled: nextAutosave });
+        const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        setAutosaveLabel(`AUTOSAVED ${ts}`);
+      } catch {
+        setAutosaveLabel('SAVED LOCALLY (FALLBACK)');
+      }
+    }, 650);
+  };
 
   // Periodic refresh for queue and sync status
   useEffect(() => {
@@ -79,20 +134,61 @@ export default function ReceptionistPage() {
       loadSyncStatus();
     }, 8000);
     return () => clearInterval(interval);
-  }, []);
+  }, [searchQuery, queueScope]);
 
-  const loadSyncStatus = async () => {
+  const loadSyncStatus = async (queryOverride?: string, scopeOverride?: 'live' | 'all') => {
+    const activeQ = (queryOverride !== undefined ? queryOverride : searchQuery).trim();
+    const activeScope = scopeOverride || queueScope;
     try {
       const data = await fetchSyncStatus();
       if (data) {
-        if (searchQuery) {
-          // If searching, hit the search API for tickets
-          const searchRes = await api.get(`/receptionist/tickets/search?query=${encodeURIComponent(searchQuery)}`);
-          data.recent_tickets = searchRes;
+        if (activeQ) {
+          try {
+            const searchRes = await api.get(`/receptionist/tickets/search?query=${encodeURIComponent(activeQ)}`);
+            data.recent_tickets = searchRes;
+            setDataSourceTag('LIVE SEARCH');
+          } catch {
+            // Fallback 1: resilient merged archive search
+            try {
+              const allRes = await api.get('/receptionist/tickets/all');
+              const qLow = activeQ.toLowerCase();
+              data.recent_tickets = (allRes.tickets || []).filter((t: any) =>
+                `${t.ticket_id || ''} ${t.token_number || ''} ${t.patient_name || ''} ${t.patient_phone || ''}`
+                  .toLowerCase()
+                  .includes(qLow)
+              );
+              setDataSourceTag(`FALLBACK (${String(allRes.source || 'ARCHIVE').toUpperCase()})`);
+            } catch {
+              // Fallback 2: filter current in-memory tickets
+              const qLow = activeQ.toLowerCase();
+              data.recent_tickets = (syncStatus.recent_tickets || []).filter((t: any) =>
+                `${t.ticket_id || ''} ${t.token_number || ''} ${t.patient_name || ''} ${t.patient_phone || ''}`
+                  .toLowerCase()
+                  .includes(qLow)
+              );
+              setDataSourceTag('CLIENT CACHE FALLBACK');
+            }
+          }
+        } else if (activeScope === 'all') {
+          try {
+            const allRes = await api.get('/receptionist/tickets/all');
+            data.recent_tickets = allRes.tickets || [];
+            setDataSourceTag(`ALL RECORDS (${String(allRes.source || 'SQLITE').toUpperCase()})`);
+          } catch {
+            const liveRes = await api.get('/receptionist/tickets/live').catch(() => []);
+            data.recent_tickets = liveRes;
+            setDataSourceTag('LIVE QUEUE FALLBACK');
+          }
         } else {
-          // Otherwise get the live queue
-          const liveRes = await api.get('/receptionist/tickets/live');
-          data.recent_tickets = liveRes;
+          try {
+            const liveRes = await api.get('/receptionist/tickets/live');
+            data.recent_tickets = liveRes;
+            setDataSourceTag('LIVE SQLITE');
+          } catch {
+            const allRes = await api.get('/receptionist/tickets/all').catch(() => ({ tickets: syncStatus.recent_tickets || [] }));
+            data.recent_tickets = allRes.tickets || [];
+            setDataSourceTag('ARCHIVE FALLBACK');
+          }
         }
         setSyncStatus(data);
       }
@@ -106,7 +202,7 @@ export default function ReceptionistPage() {
     setSyncFeedback(null);
     try {
       const res = await triggerSync();
-      setSyncFeedback(`Successfully synchronized! ${res.synced_in_run || 0} tickets synced to Supabase. ${res.total_offline_backups || 0} offline JSON snapshots verified.`);
+      setSyncFeedback(`Successfully synchronized! ${res.synced_in_run || 0} tickets pushed to Cloud DB. ${res.total_offline_backups || 0} offline JSON snapshots verified.`);
       await loadSyncStatus();
     } catch (e) {
       setSyncFeedback('Sync completed locally. Offline backup saved.');
@@ -119,21 +215,48 @@ export default function ReceptionistPage() {
 
   const fetchDoctors = async () => {
     try {
-      const res = await api.get('/kiosk/doctors');
-      setDoctors(res);
+      const [docsRes, deptsRes] = await Promise.all([
+        api.get('/kiosk/doctors').catch(() => []),
+        api.get('/kiosk/departments').catch(() => []),
+      ]);
+      if (Array.isArray(docsRes)) setDoctors(docsRes);
+      if (Array.isArray(deptsRes)) setDepartments(deptsRes);
     } catch (e) {
       console.error(e);
     }
   };
 
-  const handleUpdateSchedule = async (doctorId: string, newSchedule: string) => {
+  const handleUpdateSchedule = async (doctorId: string, newSchedule: string, silent = false) => {
+    setAutosaveLabel('AUTOSAVING ROSTER...');
     try {
       await api.post(`/doctors/${doctorId}/schedule`, { shift_schedule: newSchedule });
-      alert('Schedule updated successfully!');
+      await api.post('/receptionist/audit-logs', {
+        action: 'DOCTOR_SCHEDULE_AUTOSAVE',
+        entity: doctorId,
+        after: newSchedule,
+        details: `Updated shift schedule for ${doctorId} to "${newSchedule}"`,
+      }).catch(() => {});
+      const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setAutosaveLabel(`AUTOSAVED ${ts}`);
+      if (!silent) {
+        setSyncFeedback(`Saved roster schedule for ${doctorId}`);
+        setTimeout(() => setSyncFeedback(null), 3500);
+      }
       fetchDoctors();
-    } catch (e) {
-      alert('Failed to update schedule');
+    } catch {
+      setAutosaveLabel('ROSTER SAVE FAILED');
     }
+  };
+
+  const handleScheduleChangeDebounced = (doctorId: string, val: string) => {
+    if (!autosaveEnabled) return;
+    setAutosaveLabel('EDITING...');
+    if (scheduleSaveTimersRef.current[doctorId]) {
+      clearTimeout(scheduleSaveTimersRef.current[doctorId]);
+    }
+    scheduleSaveTimersRef.current[doctorId] = setTimeout(() => {
+      handleUpdateSchedule(doctorId, val, true);
+    }, 750);
   };
 
   const onScan = async (result: any) => {
@@ -173,18 +296,41 @@ export default function ReceptionistPage() {
     }
   };
 
-  const handleSaveEdit = async () => {
-    if (!editingTicket) return;
+  const persistPatientEdit = async (ticket: any, name: string, phone: string, closeAfter = false) => {
+    if (!ticket) return;
+    setAutosaveLabel('AUTOSAVING...');
     try {
-      await api.put(`/receptionist/patients/${editingTicket.ticket_id}`, {
-        patient_name: editName,
-        patient_phone: editPhone
+      await api.put(`/receptionist/patients/${ticket.ticket_id}`, {
+        patient_name: name,
+        patient_phone: phone,
       });
-      setEditingTicket(null);
+      const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setAutosaveLabel(`AUTOSAVED ${ts}`);
+      if (closeAfter) setEditingTicket(null);
       loadSyncStatus();
-    } catch (e) {
-      alert('Failed to save patient info');
+    } catch {
+      try {
+        localStorage.setItem(`rec_draft_${ticket.ticket_id}`, JSON.stringify({ patient_name: name, patient_phone: phone }));
+      } catch {}
+      setAutosaveLabel('SAVED LOCALLY (FALLBACK)');
     }
+  };
+
+  const handleSaveEdit = async () => {
+    await persistPatientEdit(editingTicket, editName, editPhone, true);
+  };
+
+  const handleInlinePatientChange = (field: 'name' | 'phone', val: string) => {
+    const nextName = field === 'name' ? val : editName;
+    const nextPhone = field === 'phone' ? val : editPhone;
+    if (field === 'name') setEditName(val);
+    else setEditPhone(val);
+    if (!autosaveEnabled || !editingTicket) return;
+    setAutosaveLabel('EDITING...');
+    if (editSaveTimerRef.current) clearTimeout(editSaveTimerRef.current);
+    editSaveTimerRef.current = setTimeout(() => {
+      persistPatientEdit(editingTicket, nextName, nextPhone, false);
+    }, 650);
   };
 
   const openEdit = (ticket: any) => {
@@ -244,112 +390,151 @@ export default function ReceptionistPage() {
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg-main)', color: 'var(--text-primary)', fontFamily: "'Space Grotesk'" }}>
       <MediVERSENav currentModule="receptionist" />
-      
-      <main style={{ padding: '120px 5% 60px', maxWidth: 1200, margin: '0 auto' }}>
-        {/* Header Title */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 20, marginBottom: 30 }}>
+
+      <main style={{ padding: '86px 24px 48px', maxWidth: 1660, width: '100%', margin: '0 auto' }}>
+        {/* Clean Original Header Row */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16, marginBottom: 20 }}>
           <div>
-            <h1 style={{ fontFamily: "'Bebas Neue'", fontSize: 56, letterSpacing: '.05em', margin: 0 }}>
+            <h1 style={{ fontFamily: "'Bebas Neue'", fontSize: 44, letterSpacing: '.04em', margin: 0, lineHeight: 1.05 }}>
               RECEPTIONIST CONTROL DESK
             </h1>
-            <p style={{ color: 'var(--text-secondary)', margin: '6px 0 0 0', fontSize: 15 }}>
-              Patient Queue • Supabase Cloud Sync • Offline JSON Storage • Staff Credentials
+            <p style={{ color: 'var(--text-secondary)', margin: '4px 0 0 0', fontSize: 13 }}>
+              Patient Queue | Cloud DB Sync | Offline JSON Storage | RDB &amp; API Keys Vault
             </p>
           </div>
 
-          {/* Sync Trigger Button */}
-          <button
-            onClick={handleManualSync}
-            disabled={isSyncing}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              padding: '14px 24px',
-              background: isSyncing ? 'rgba(52, 199, 89, 0.2)' : '#34c759',
-              color: isSyncing ? '#34c759' : '#000',
-              border: isSyncing ? '1px solid #34c759' : 'none',
-              fontWeight: 800,
-              fontFamily: "'Space Grotesk'",
-              borderRadius: 8,
-              cursor: isSyncing ? 'wait' : 'pointer',
-              letterSpacing: '.05em',
-              textTransform: 'uppercase',
-              boxShadow: '0 4px 14px rgba(52, 199, 89, 0.3)',
-              transition: 'all 0.2s'
-            }}
-          >
-            <span>{isSyncing ? 'SYNCING DATA...' : 'SYNC TO SUPABASE & BACKUP NOW'}</span>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+
+            {/* Sync Trigger Button */}
+            <button
+              onClick={handleManualSync}
+              disabled={isSyncing}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '11px 20px',
+                background: isSyncing ? 'rgba(52, 199, 89, 0.2)' : '#34c759',
+                color: isSyncing ? '#34c759' : '#000',
+                border: isSyncing ? '1px solid #34c759' : 'none',
+                fontWeight: 800,
+                fontFamily: "'Space Grotesk'",
+                fontSize: 12,
+                borderRadius: 8,
+                cursor: isSyncing ? 'wait' : 'pointer',
+                letterSpacing: '.05em',
+                textTransform: 'uppercase',
+                boxShadow: '0 4px 12px rgba(52, 199, 89, 0.25)',
+                transition: 'all 0.2s'
+              }}
+            >
+              <span>{isSyncing ? 'SYNCING DATA...' : 'SYNC TO CLOUD & BACKUP NOW'}</span>
+            </button>
+
+            {/* Receptionist Sign Out Button -> Restores Normal User AI Chat */}
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  localStorage.removeItem('auth_token');
+                  localStorage.removeItem('user_role');
+                  localStorage.removeItem('user_id');
+                  localStorage.removeItem('user_name');
+                } catch {}
+                window.dispatchEvent(new Event('mediverse-role-change'));
+                router.push('/');
+              }}
+              title="Sign out Receptionist and restore normal user AI voice chat"
+              style={{
+                padding: '11px 18px',
+                background: 'rgba(217, 22, 54, 0.16)',
+                color: '#ff5c77',
+                border: '1px solid rgba(217, 22, 54, 0.7)',
+                fontWeight: 800,
+                fontFamily: "'Space Grotesk'",
+                fontSize: 12,
+                borderRadius: 8,
+                cursor: 'pointer',
+                letterSpacing: '.05em',
+                textTransform: 'uppercase',
+              }}
+            >
+              SIGN OUT (NORMAL AI)
+            </button>
+          </div>
         </div>
 
-        {/* Live Supabase & Offline Backup Status Banner */}
+        {/* Live Cloud DB & Offline Backup Status Banner */}
         <div style={{
           background: 'var(--bg-card)',
           border: '1px solid var(--border-color)',
-          borderRadius: 14,
-          padding: '20px 24px',
-          marginBottom: 32,
+          borderRadius: 12,
+          padding: '14px 20px',
+          marginBottom: 18,
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-          gap: 16
+          gap: 14
         }}>
-          {/* Supabase Status */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          {/* Cloud DB Status */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div style={{
-              width: 14, height: 14, borderRadius: '50%',
+              width: 10, height: 10, borderRadius: '50%',
               background: syncStatus.supabase_connected ? '#34c759' : '#ff3b30',
-              boxShadow: syncStatus.supabase_connected ? '0 0 10px #34c759' : '0 0 10px #ff3b30'
+              boxShadow: syncStatus.supabase_connected ? '0 0 8px #34c759' : '0 0 8px #ff3b30',
+              flexShrink: 0,
             }} />
             <div>
-              <div style={{ fontSize: 12, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Supabase Cloud DB</div>
-              <div style={{ fontSize: 15, fontWeight: 700, color: syncStatus.supabase_connected ? '#34c759' : '#ff3b30' }}>
-                {syncStatus.supabase_connected ? '● CONNECTED & LIVE' : '○ OFFLINE (FALLBACK)'}
+              <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Cloud Database</div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: syncStatus.supabase_connected ? '#34c759' : '#ff3b30' }}>
+                {syncStatus.supabase_connected ? 'CONNECTED & LIVE' : 'OFFLINE (FALLBACK)'}
               </div>
             </div>
           </div>
 
           {/* Local Offline Backup */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div style={{
-              width: 14, height: 14, borderRadius: '50%',
+              width: 10, height: 10, borderRadius: '50%',
               background: '#007aff',
-              boxShadow: '0 0 10px #007aff'
+              boxShadow: '0 0 8px #007aff',
+              flexShrink: 0,
             }} />
             <div>
-              <div style={{ fontSize: 12, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Local Offline Backups</div>
-              <div style={{ fontSize: 15, fontWeight: 700, color: '#007aff' }}>
+              <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Local Offline Backups</div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: '#3897ff' }}>
                 [BACKUP] {syncStatus.offline_backups_count || 0} JSON Snapshots Active
               </div>
             </div>
           </div>
 
           {/* Queue Count */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div style={{
-              width: 14, height: 14, borderRadius: '50%',
+              width: 10, height: 10, borderRadius: '50%',
               background: '#D91636',
-              boxShadow: '0 0 10px #D91636'
+              boxShadow: '0 0 8px #D91636',
+              flexShrink: 0,
             }} />
             <div>
-              <div style={{ fontSize: 12, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Total Patients Registered</div>
-              <div style={{ fontSize: 15, fontWeight: 700 }}>
+              <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Total Patients Registered</div>
+              <div style={{ fontSize: 14, fontWeight: 700 }}>
                 {syncStatus.total_tickets || 0} Tickets ({syncStatus.synced_count || 0} Synced)
               </div>
             </div>
           </div>
 
           {/* Default Currency Badge */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div style={{
-              width: 14, height: 14, borderRadius: '50%',
+              width: 10, height: 10, borderRadius: '50%',
               background: '#ffd60a',
-              boxShadow: '0 0 10px #ffd60a'
+              boxShadow: '0 0 8px #ffd60a',
+              flexShrink: 0,
             }} />
             <div>
-              <div style={{ fontSize: 12, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Billing Currency</div>
-              <div style={{ fontSize: 15, fontWeight: 700, color: '#ffd60a' }}>
-                ₹ INR (Rupees Default)
+              <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Billing Currency</div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: '#ffd60a' }}>
+                INR (Rupees Default)
               </div>
             </div>
           </div>
@@ -361,9 +546,9 @@ export default function ReceptionistPage() {
             background: 'rgba(52, 199, 89, 0.15)',
             border: '1px solid #34c759',
             color: '#34c759',
-            padding: '14px 20px',
+            padding: '12px 18px',
             borderRadius: 8,
-            marginBottom: 24,
+            marginBottom: 18,
             fontWeight: 700,
             display: 'flex',
             alignItems: 'center',
@@ -374,33 +559,55 @@ export default function ReceptionistPage() {
           </div>
         )}
 
-        {/* Navigation Tabs */}
-        <div style={{ display: 'flex', gap: 12, marginBottom: 30, flexWrap: 'wrap' }}>
+        {/* Full-Width Control Desk Navigation Tabs (Qwen DB runs as a global Receptionist-only floating popup) */}
+        <div style={{ display: 'flex', gap: 8, marginBottom: 22, flexWrap: 'wrap' }}>
           {[
             { id: 'queue', label: 'Live Queue & Sync' },
-            { id: 'rdbmanager', label: '🗄️ RDB Manager & Analyzer' },
-            { id: 'files', label: '📁 Receptionist File Manager' },
+            { id: 'rdbmanager', label: 'RDB Manager & Analyzer' },
+            { id: 'apikeys', label: 'API & Keys' },
+            { id: 'files', label: 'File Manager' },
             { id: 'scan', label: 'Scan Patient QR' },
             { id: 'timetable', label: 'Doctor Timetables' },
             { id: 'departments', label: 'Dept Staff & Logins' },
-            { id: 'backup', label: 'Offline Backup System' }
-          ].map(tab => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              style={{
-                flex: 1, minWidth: 160, padding: '14px 18px', border: '1px solid var(--border-color)',
-                background: activeTab === tab.id ? '#D91636' : 'var(--bg-card)',
-                color: activeTab === tab.id ? '#fff' : 'var(--text-primary)', 
-                fontFamily: "'Space Grotesk'", fontWeight: 700, textTransform: 'uppercase',
-                fontSize: 14, letterSpacing: '.05em', cursor: 'pointer', transition: 'all 0.2s',
-                borderRadius: 8
-              }}
-            >
-              {tab.label}
-            </button>
-          ))}
+            { id: 'backup', label: 'Offline Backup' },
+            { id: 'history', label: 'History & Audit' },
+          ].map((tab) => {
+            const isCurr = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as any)}
+                style={{
+                  flex: '1 1 130px',
+                  padding: '11px 12px',
+                  border: `1px solid ${isCurr ? '#D91636' : 'var(--border-color)'}`,
+                  background: isCurr ? '#D91636' : 'var(--bg-card)',
+                  color: isCurr ? '#fff' : 'var(--text-primary)',
+                  fontFamily: "'Space Grotesk'", fontWeight: 700, textTransform: 'uppercase',
+                  fontSize: 11.5, letterSpacing: '.04em', cursor: 'pointer', transition: 'all 0.2s',
+                  borderRadius: 8
+                }}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
+
+        {/* TAB: HISTORY & AUDIT LOGGER */}
+        {activeTab === 'history' && (
+          <ReceptionistHistoryAudit
+            autosaveEnabled={autosaveEnabled}
+            onAutosaveStatus={setAutosaveLabel}
+            onStatusChange={handleStatusChange}
+            onSendWhatsApp={handleSendTicketWhatsApp}
+          />
+        )}
+
+        {/* TAB: CLOUD API KEYS & SECRET VAULT */}
+        {activeTab === 'apikeys' && (
+          <CloudApiKeysPanel />
+        )}
 
         {/* TAB: RDB MANAGER & CSV ANALYZER */}
         {activeTab === 'rdbmanager' && (
@@ -409,30 +616,63 @@ export default function ReceptionistPage() {
 
         {/* TAB 1: LIVE QUEUE & SYNC */}
         {activeTab === 'queue' && (
-          <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', padding: 30, borderRadius: 16 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
+          <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', padding: 26, borderRadius: 14 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18, flexWrap: 'wrap', gap: 12 }}>
               <div>
-                <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 32, margin: 0 }}>PATIENT REGISTRATION & SYNC QUEUE</h2>
-                <p style={{ color: 'var(--text-secondary)', margin: '4px 0 0 0', fontSize: 14 }}>
-                  Real-time synchronization status between Local SQLite, Offline JSON, and Supabase Cloud.
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 30, margin: 0 }}>PATIENT REGISTRATION &amp; SYNC QUEUE</h2>
+                  <span style={{ fontSize: 10, fontWeight: 800, padding: '3px 8px', borderRadius: 4, background: 'rgba(52, 199, 89, 0.14)', color: '#34c759', border: '1px solid rgba(52, 199, 89, 0.35)' }}>
+                    {dataSourceTag}
+                  </span>
+                </div>
+                <p style={{ color: 'var(--text-secondary)', margin: '4px 0 0 0', fontSize: 13 }}>
+                  Real-time synchronization across Local SQLite, Offline JSON Snapshots, and Cloud Database.
                 </p>
               </div>
-              <div style={{ display: 'flex', gap: 12 }}>
-                <input 
-                  type="text" 
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <div style={{ display: 'flex', border: '1px solid var(--border-color)', borderRadius: 6, overflow: 'hidden' }}>
+                  <button
+                    type="button"
+                    onClick={() => { setQueueScope('live'); loadSyncStatus(searchQuery, 'live'); }}
+                    style={{
+                      padding: '8px 12px', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 700,
+                      background: queueScope === 'live' ? '#D91636' : 'var(--bg-main)',
+                      color: queueScope === 'live' ? '#fff' : 'var(--text-secondary)',
+                    }}
+                  >
+                    Active Queue
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setQueueScope('all'); loadSyncStatus(searchQuery, 'all'); }}
+                    style={{
+                      padding: '8px 12px', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 700,
+                      background: queueScope === 'all' ? '#D91636' : 'var(--bg-main)',
+                      color: queueScope === 'all' ? '#fff' : 'var(--text-secondary)',
+                    }}
+                  >
+                    All / History
+                  </button>
+                </div>
+                <input
+                  type="text"
                   placeholder="Search by ID, Name, Phone..."
                   value={searchQuery}
-                  onChange={e => { setSearchQuery(e.target.value); loadSyncStatus(); }}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setSearchQuery(val);
+                    loadSyncStatus(val);
+                  }}
                   style={{
-                    padding: '8px 12px', background: 'var(--bg-main)', border: '1px solid var(--border-color)', 
-                    borderRadius: 6, color: '#fff', fontFamily: "'Space Grotesk'", width: 250
+                    padding: '8px 12px', background: 'var(--bg-main)', border: '1px solid var(--border-color)',
+                    borderRadius: 6, color: '#fff', fontFamily: "'Space Grotesk'", width: 240, fontSize: 13
                   }}
                 />
                 <button
-                  onClick={loadSyncStatus}
+                  onClick={() => loadSyncStatus()}
                   style={{
                     background: 'var(--bg-main)', border: '1px solid var(--border-color)', color: 'var(--text-primary)',
-                    padding: '8px 16px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 600
+                    padding: '8px 14px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 12
                   }}
                 >
                   Refresh Queue
@@ -465,11 +705,11 @@ export default function ReceptionistPage() {
                         <td style={{ padding: '14px 16px' }}>
                           {editingTicket?.ticket_id === ticket.ticket_id ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                              <input type="text" value={editName} onChange={e => setEditName(e.target.value)} style={{ padding: 4, background: '#000', color: '#fff', border: '1px solid var(--border-color)' }} />
-                              <input type="text" value={editPhone} onChange={e => setEditPhone(e.target.value)} style={{ padding: 4, background: '#000', color: '#fff', border: '1px solid var(--border-color)' }} />
-                              <div style={{ display: 'flex', gap: 8 }}>
-                                <button onClick={handleSaveEdit} style={{ background: '#34c759', border: 'none', borderRadius: 4, color: '#fff', padding: '4px 8px', cursor: 'pointer' }}>Save</button>
-                                <button onClick={() => setEditingTicket(null)} style={{ background: '#333', border: 'none', borderRadius: 4, color: '#fff', padding: '4px 8px', cursor: 'pointer' }}>Cancel</button>
+                              <input type="text" value={editName} onChange={e => handleInlinePatientChange('name', e.target.value)} style={{ padding: 5, background: '#000', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 4 }} />
+                              <input type="text" value={editPhone} onChange={e => handleInlinePatientChange('phone', e.target.value)} style={{ padding: 5, background: '#000', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 4 }} />
+                              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                                <button onClick={handleSaveEdit} style={{ background: '#34c759', border: 'none', borderRadius: 4, color: '#000', fontWeight: 700, padding: '4px 10px', cursor: 'pointer' }}>Save &amp; Done</button>
+                                <button onClick={() => setEditingTicket(null)} style={{ background: '#333', border: 'none', borderRadius: 4, color: '#fff', padding: '4px 8px', cursor: 'pointer' }}>Close</button>
                               </div>
                             </div>
                           ) : (
@@ -526,11 +766,11 @@ export default function ReceptionistPage() {
                                 <button onClick={() => handleStatusChange(ticket.ticket_id, 'SUCCESS')} style={{
                                   background: 'rgba(52, 199, 89, 0.1)', border: '1px solid #34c759', color: '#34c759', 
                                   padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 12
-                                }}>✓ Success</button>
+                                }}>Success</button>
                                 <button onClick={() => handleStatusChange(ticket.ticket_id, 'FAILED')} style={{
                                   background: 'rgba(255, 59, 48, 0.1)', border: '1px solid #ff3b30', color: '#ff3b30', 
                                   padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 12
-                                }}>✕ Fail</button>
+                                }}>Fail</button>
                               </>
                             )}
                           </div>
@@ -550,8 +790,8 @@ export default function ReceptionistPage() {
             {/* Header */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16, marginBottom: 24 }}>
               <div>
-                <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 36, letterSpacing: '.06em', margin: 0, display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span>📁</span> RECEPTIONIST FILE MANAGEMENT SYSTEM
+                <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 34, letterSpacing: '.06em', margin: 0 }}>
+                  RECEPTIONIST FILE MANAGEMENT SYSTEM
                 </h2>
                 <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginTop: 4 }}>
                   Dedicated repository: <code style={{ color: '#007aff', background: 'rgba(0,122,255,0.1)', padding: '2px 8px', borderRadius: 4 }}>data/receptionist/</code>
@@ -567,7 +807,7 @@ export default function ReceptionistPage() {
                     color: 'var(--text-primary)', borderRadius: 8, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 13
                   }}
                 >
-                  {fileLoading ? 'Refreshing...' : '↻ Refresh Files'}
+                  {fileLoading ? 'Refreshing...' : 'Refresh Files'}
                 </button>
 
                 <button
@@ -585,15 +825,15 @@ export default function ReceptionistPage() {
               </div>
             </div>
 
-            {/* Folder / Category Stat Cards */}
+            {/* Folder / Category Stat Cards (0 emojis) */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14, marginBottom: 28 }}>
               {[
-                { cat: 'all', label: 'All Files', count: receptionistFiles.total_files || 0, icon: '📁', size: receptionistFiles.total_size_formatted || '0 B' },
-                { cat: 'rdbmanager', label: 'RDB Manager (CSV)', count: receptionistFiles.counts?.rdbmanager || 0, icon: '🗄️', folder: 'rdbmanager/' },
-                { cat: 'tickets', label: 'Tickets Archive', count: receptionistFiles.counts?.tickets || 0, icon: '🎫', folder: 'tickets/' },
-                { cat: 'reports', label: 'Shift Reports', count: receptionistFiles.counts?.reports || 0, icon: '📊', folder: 'reports/' },
-                { cat: 'receipts', label: 'Patient Receipts', count: receptionistFiles.counts?.receipts || 0, icon: '🧾', folder: 'receipts/' },
-                { cat: 'logs', label: 'Audit & Activity Logs', count: receptionistFiles.counts?.logs || 0, icon: '📜', folder: 'logs/' }
+                { cat: 'all', label: 'All Files', count: receptionistFiles.total_files || 0, tag: 'ALL', size: receptionistFiles.total_size_formatted || '0 B' },
+                { cat: 'rdbmanager', label: 'RDB Manager (CSV)', count: receptionistFiles.counts?.rdbmanager || 0, tag: 'RDB', folder: 'rdbmanager/' },
+                { cat: 'tickets', label: 'Tickets Archive', count: receptionistFiles.counts?.tickets || 0, tag: 'TCK', folder: 'tickets/' },
+                { cat: 'reports', label: 'Shift Reports', count: receptionistFiles.counts?.reports || 0, tag: 'RPT', folder: 'reports/' },
+                { cat: 'receipts', label: 'Patient Receipts', count: receptionistFiles.counts?.receipts || 0, tag: 'RCP', folder: 'receipts/' },
+                { cat: 'logs', label: 'Audit & Activity Logs', count: receptionistFiles.counts?.logs || 0, tag: 'LOG', folder: 'logs/' }
               ].map(card => {
                 const isActive = fileCategory === card.cat;
                 return (
@@ -609,7 +849,12 @@ export default function ReceptionistPage() {
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                      <span style={{ fontSize: 24 }}>{card.icon}</span>
+                      <span style={{
+                        fontSize: 11, fontWeight: 800, padding: '3px 8px', borderRadius: 4,
+                        background: isActive ? '#D91636' : 'rgba(255,255,255,0.08)',
+                        color: isActive ? '#fff' : 'var(--text-secondary)',
+                        letterSpacing: '0.06em',
+                      }}>{card.tag}</span>
                       <span style={{ fontSize: 18, fontWeight: 800, color: isActive ? '#D91636' : 'var(--text-primary)' }}>
                         {card.count}
                       </span>
@@ -691,7 +936,9 @@ export default function ReceptionistPage() {
                         <tr key={f.rel_path} style={{ borderBottom: '1px solid var(--border-color)', transition: 'background 0.15s' }}>
                           <td style={{ padding: '12px 16px', fontWeight: 600 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                              <span>{f.category === 'reports' ? '📊' : f.category === 'tickets' ? '🎫' : f.category === 'receipts' ? '🧾' : '📜'}</span>
+                              <span style={{ fontSize: 10, fontWeight: 800, padding: '2px 6px', borderRadius: 4, background: 'rgba(255,255,255,0.08)', color: 'var(--text-secondary)' }}>
+                                {f.category === 'reports' ? 'RPT' : f.category === 'tickets' ? 'TCK' : f.category === 'receipts' ? 'RCP' : f.category === 'rdbmanager' ? 'CSV' : 'LOG'}
+                              </span>
                               <span style={{ wordBreak: 'break-all' }}>{f.name}</span>
                             </div>
                           </td>
@@ -840,15 +1087,16 @@ export default function ReceptionistPage() {
                     <p style={{ fontSize: 13, color: '#34c759', margin: '4px 0 0 0', fontWeight: 600 }}>Fee: {formatPrice(doc.consultation_fee || 500)}</p>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <input 
-                      type="text" 
+                    <input
+                      type="text"
                       defaultValue={doc.shift_schedule || ''}
                       placeholder="e.g. 09:00 AM - 05:00 PM"
-                      onBlur={(e) => handleUpdateSchedule(doc.id, e.target.value)}
+                      onChange={(e) => handleScheduleChangeDebounced(doc.id, e.target.value)}
+                      onBlur={(e) => handleUpdateSchedule(doc.id, e.target.value, true)}
                       style={{ padding: '8px 12px', borderRadius: 4, border: '1px solid var(--border-color)', background: 'var(--bg-input)', color: 'var(--text-primary)', fontFamily: "'Space Grotesk'" }}
                     />
-                    <span style={{ fontSize: 'clamp(14px, 1.4vw, 18px)', color: doc.is_available ? '#34c759' : '#ff3b30' }}>
-                      {doc.is_available ? '● PRESENT' : '● ABSENT'}
+                    <span style={{ fontSize: 'clamp(14px, 1.4vw, 18px)', fontWeight: 700, color: doc.is_available ? '#34c759' : '#ff3b30' }}>
+                      {doc.is_available ? 'PRESENT' : 'ABSENT'}
                     </span>
                   </div>
                 </div>
@@ -857,68 +1105,78 @@ export default function ReceptionistPage() {
           </div>
         )}
 
-        {/* TAB 4: DEPARTMENTS & STAFF LOGINS */}
+        {/* TAB 4: LIVE DEPARTMENTS & DIRECTORY (Synced from CSV & RDB Manager) */}
         {activeTab === 'departments' && (
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', padding: 30, borderRadius: 16 }}>
-            <div style={{ marginBottom: 24 }}>
-              <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 32, margin: 0 }}>HOSPITAL DEPARTMENTS & EASY LOGIN DIRECTORY</h2>
-              <p style={{ color: 'var(--text-secondary)', margin: '6px 0 0 0', fontSize: 14 }}>
-                All staff logins are standardized for speed. Username can be the department code or doctor ID, and PIN is <strong>12345</strong>.
-              </p>
+            <div style={{ marginBottom: 24, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+              <div>
+                <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 32, margin: 0 }}>HOSPITAL DEPARTMENTS &amp; LIVE DIRECTORY</h2>
+                <p style={{ color: 'var(--text-secondary)', margin: '6px 0 0 0', fontSize: 14 }}>
+                  Synced live with <code>departments.csv</code> &amp; <code>doctors.csv</code>. Manage categories anytime in the <strong>RDB Manager</strong> tab.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('rdbmanager')}
+                style={{
+                  background: '#D91636', border: 'none', color: '#fff', padding: '10px 16px',
+                  borderRadius: 8, cursor: 'pointer', fontSize: 13, fontWeight: 700
+                }}
+              >
+                + Manage Categories in RDB Manager
+              </button>
             </div>
 
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
                 <thead>
                   <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)', fontSize: 13, textTransform: 'uppercase' }}>
-                    <th style={{ padding: '12px 16px' }}>Department</th>
-                    <th style={{ padding: '12px 16px' }}>Shortcut Username</th>
-                    <th style={{ padding: '12px 16px' }}>Default PIN</th>
-                    <th style={{ padding: '12px 16px' }}>Assigned Room</th>
-                    <th style={{ padding: '12px 16px' }}>Staff / Doctor</th>
-                    <th style={{ padding: '12px 16px' }}>Action</th>
+                    <th style={{ padding: '12px 16px' }}>Category / Department</th>
+                    <th style={{ padding: '12px 16px' }}>Code</th>
+                    <th style={{ padding: '12px 16px' }}>Wait Time</th>
+                    <th style={{ padding: '12px 16px' }}>Assigned Doctors</th>
+                    <th style={{ padding: '12px 16px' }}>Rooms &amp; Fees</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {DEPARTMENTS_LIST.map((dept, i) => (
-                    <tr key={dept.code} style={{ borderBottom: '1px solid var(--border-color)', fontSize: 14 }}>
-                      <td style={{ padding: '14px 16px', fontWeight: 700 }}>
-                        {dept.name}
-                      </td>
-                      <td style={{ padding: '14px 16px' }}>
-                        <code style={{ background: 'var(--bg-input)', padding: '4px 8px', borderRadius: 4, color: '#D91636', fontWeight: 700, fontSize: 14 }}>
-                          {dept.code}
-                        </code>
-                      </td>
-                      <td style={{ padding: '14px 16px' }}>
-                        <code style={{ background: 'var(--bg-input)', padding: '4px 8px', borderRadius: 4, color: '#34c759', fontWeight: 700, fontSize: 14 }}>
-                          {dept.pin}
-                        </code>
-                      </td>
-                      <td style={{ padding: '14px 16px', color: 'var(--text-secondary)' }}>
-                        {dept.room}
-                      </td>
-                      <td style={{ padding: '14px 16px', color: 'var(--text-secondary)' }}>
-                        {dept.doctor}
-                      </td>
-                      <td style={{ padding: '14px 16px' }}>
-                        <button
-                          onClick={() => {
-                            localStorage.setItem('user_role', dept.code === 'rec' ? 'RECEPTIONIST' : 'DOCTOR');
-                            localStorage.setItem('user_id', dept.code === 'rec' ? 'rec_1' : `doc_${dept.code}`);
-                            localStorage.setItem('user_name', dept.doctor);
-                            router.push(dept.code === 'rec' ? '/receptionist' : '/doctor-desk');
-                          }}
-                          style={{
-                            background: 'none', border: '1px solid var(--border-color)', color: 'var(--text-primary)',
-                            padding: '6px 12px', borderRadius: 4, cursor: 'pointer', fontSize: 12, fontWeight: 700
-                          }}
-                        >
-                          Quick Switch
-                        </button>
+                  {departments.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                        No departments loaded yet. Click Refresh or add one in RDB Manager.
                       </td>
                     </tr>
-                  ))}
+                  ) : departments.map((dept: any) => {
+                    const deptDocs = doctors.filter((d: any) => d.department_id === dept.id);
+                    const leadSummary = deptDocs.length > 0
+                      ? deptDocs.slice(0, 2).map((d: any) => d.name).join(', ') + (deptDocs.length > 2 ? ` (+${deptDocs.length - 2})` : '')
+                      : 'No doctors assigned yet';
+                    const roomsFees = deptDocs.length > 0
+                      ? deptDocs.slice(0, 2).map((d: any) => `${d.room_number} (${formatPrice(d.consultation_fee || 0)})`).join(' • ')
+                      : dept.description || '--';
+                    return (
+                      <tr key={dept.id} style={{ borderBottom: '1px solid var(--border-color)', fontSize: 14 }}>
+                        <td style={{ padding: '14px 16px', fontWeight: 700 }}>
+                          {dept.name}
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 400 }}>{dept.id}</div>
+                        </td>
+                        <td style={{ padding: '14px 16px' }}>
+                          <code style={{ background: 'var(--bg-input)', padding: '4px 8px', borderRadius: 4, color: '#D91636', fontWeight: 700, fontSize: 14 }}>
+                            {dept.code}
+                          </code>
+                        </td>
+                        <td style={{ padding: '14px 16px', color: 'var(--text-primary)', fontWeight: 600 }}>
+                          ~{dept.wait_time_minutes} min
+                        </td>
+                        <td style={{ padding: '14px 16px', color: 'var(--text-secondary)' }}>
+                          <span style={{ color: '#34c759', fontWeight: 700, marginRight: 6 }}>{deptDocs.length}</span>
+                          {leadSummary}
+                        </td>
+                        <td style={{ padding: '14px 16px', color: 'var(--text-secondary)', fontSize: 13 }}>
+                          {roomsFees}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -930,7 +1188,7 @@ export default function ReceptionistPage() {
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', padding: 30, borderRadius: 16 }}>
             <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 32, marginBottom: 12 }}>LOCAL OFFLINE BACKUP STORAGE</h2>
             <p style={{ color: 'var(--text-secondary)', marginBottom: 24, fontSize: 15, lineHeight: 1.6 }}>
-              In compliance with hospital resilience requirements, all patient encounters, triage results, and bills are instantly saved to local disk as JSON snapshots under <code style={{ color: '#007aff' }}>data/backup_offline/</code> before being synced to Supabase Cloud.
+              In compliance with hospital resilience requirements, all patient encounters, triage results, and bills are instantly saved to local disk as JSON snapshots under <code style={{ color: '#007aff' }}>data/backup_offline/</code> before being synced to Cloud Database.
             </p>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20, marginBottom: 30 }}>
@@ -949,7 +1207,7 @@ export default function ReceptionistPage() {
               </div>
 
               <div style={{ background: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: 10, padding: 20 }}>
-                <div style={{ fontSize: 13, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Supabase Synchronization</div>
+                <div style={{ fontSize: 13, textTransform: 'uppercase', color: 'var(--text-secondary)', fontWeight: 700 }}>Cloud Synchronization</div>
                 <div style={{ fontSize: 16, fontWeight: 700, color: syncStatus.supabase_connected ? '#34c759' : '#ff3b30', marginTop: 10 }}>
                   {syncStatus.supabase_connected ? '[OK] Cloud Sync Operational' : '[OFFLINE] Standalone Local Mode'}
                 </div>
@@ -969,7 +1227,6 @@ export default function ReceptionistPage() {
             </button>
           </div>
         )}
-
       </main>
     </div>
   );

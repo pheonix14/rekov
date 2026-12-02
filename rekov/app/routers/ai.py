@@ -49,42 +49,55 @@ def get_ai_summary(ticket_id: str):
             or os.getenv("HUGGINGFACE_API_KEY")
             or os.getenv("HF_TOKEN")
         )
-        if not hf_api_token:
-            return AISummaryResponse(summary="[Offline Mode] Patient has a triage score of " + str(ticket.triage_score) + " and selected " + str(ticket.combos_selected))
-
-        API_URL = "https://router.huggingface.co/v1/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {hf_api_token}",
-            "Content-Type": "application/json"
-        }
-        
-        qwen_models = [
-            "Qwen/Qwen2.5-72B-Instruct",
-            "Qwen/Qwen2.5-Coder-32B-Instruct"
-        ]
-
-        for model_name in qwen_models:
-            try:
-                response = requests.post(API_URL, headers=headers, json={
-                    "model": model_name,
-                    "messages": [
-                        {"role": "system", "content": "You are a medical assistant. Provide a very brief, professional 2-sentence clinical summary for a doctor."},
-                        {"role": "user", "content": f"Patient Name: {ticket.patient_name}\nTriage Score: {ticket.triage_score}\nCombos Selected: {ticket.combos_selected}\nPriority: {ticket.priority_level}"}
-                    ],
-                    "max_tokens": 60,
-                    "temperature": 0.2
-                }, timeout=10)
-
-                if response.status_code == 200:
-                    result = response.json()
-                    choices = result.get("choices", [])
-                    if choices and "message" in choices[0] and "content" in choices[0]["message"]:
-                        summary = choices[0]["message"]["content"].strip()
-                        return AISummaryResponse(summary=summary)
-            except Exception as e:
-                print(f"[AI Summary] Error with {model_name}: {e}")
+        if hf_api_token and len(hf_api_token) > 10 and not hf_api_token.startswith("YOUR_"):
+            API_URL = "https://router.huggingface.co/v1/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {hf_api_token}",
+                "Content-Type": "application/json"
+            }
             
-        # Fallback if API fails or model is loading
+            qwen_models = [
+                "Qwen/Qwen2.5-72B-Instruct",
+                "Qwen/Qwen2.5-Coder-32B-Instruct"
+            ]
+
+            for model_name in qwen_models:
+                try:
+                    response = requests.post(API_URL, headers=headers, json={
+                        "model": model_name,
+                        "messages": [
+                            {"role": "system", "content": "You are a medical assistant. Provide a very brief, professional 2-sentence clinical summary for a doctor."},
+                            {"role": "user", "content": f"Patient Name: {ticket.patient_name}\nTriage Score: {ticket.triage_score}\nCombos Selected: {ticket.combos_selected}\nPriority: {ticket.priority_level}"}
+                        ],
+                        "max_tokens": 60,
+                        "temperature": 0.2
+                    }, timeout=5)
+
+                    if response.status_code == 200:
+                        result = response.json()
+                        choices = result.get("choices", [])
+                        if choices and "message" in choices[0] and "content" in choices[0]["message"]:
+                            summary = choices[0]["message"]["content"].strip()
+                            return AISummaryResponse(summary=summary)
+                except Exception as e:
+                    print(f"[AI Summary] Error with {model_name}: {e}")
+
+        # Offline local Qwen fallback before rule string
+        try:
+            from app.services.ai_voice.llm_brain import generate_llm_reply
+            local_sum, _ = generate_llm_reply(
+                system_prompt="You are a medical assistant. Give a brief 2-sentence clinical summary for the doctor.",
+                history=[],
+                user_message=f"Patient: {ticket.patient_name}, Dept: {ticket.department_name}, Priority: {ticket.priority_level}, Triage: {ticket.triage_score}, Combos: {ticket.combos_selected}",
+                hf_token="",
+                offline_only=True,
+            )
+            if local_sum:
+                return AISummaryResponse(summary=local_sum)
+        except Exception as local_err:
+            print(f"[AI Summary] Local Qwen fallback error: {local_err}")
+
+        # Rule fallback if API & local model fail
         return AISummaryResponse(summary=f"Patient {ticket.patient_name} requires attention for {ticket.combos_selected}. Triage level: {ticket.priority_level}.")
 
     finally:
@@ -110,22 +123,6 @@ def parse_identity(request: ParseIdentityRequest):
         or os.getenv("HF_TOKEN")
     )
 
-    # Basic fallback if API is not available
-    if not hf_api_token:
-        # Simple fallback parsing
-        if request.field == "phone":
-            import re
-            digits = re.sub(r"\D", "", request.text)
-            return ParseIdentityResponse(extracted=digits[-10:] if digits else "")
-        else:
-            return ParseIdentityResponse(extracted=request.text)
-
-    API_URL = "https://router.huggingface.co/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {hf_api_token}",
-        "Content-Type": "application/json"
-    }
-
     if request.field == "name":
         system_prompt = (
             "Extract ONLY the person's full name from the input text. "
@@ -142,35 +139,63 @@ def parse_identity(request: ParseIdentityRequest):
             "Output NOTHING else. No spaces, no symbols."
         )
 
-    qwen_models = [
-        "Qwen/Qwen2.5-72B-Instruct",
-        "Qwen/Qwen2.5-Coder-32B-Instruct"
-    ]
+    if hf_api_token and len(hf_api_token) > 10 and not hf_api_token.startswith("YOUR_"):
+        API_URL = "https://router.huggingface.co/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {hf_api_token}",
+            "Content-Type": "application/json"
+        }
 
-    for model_name in qwen_models:
-        try:
-            response = requests.post(API_URL, headers=headers, json={
-                "model": model_name,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": request.text}
-                ],
-                "max_tokens": 30,
-                "temperature": 0.1
-            }, timeout=10)
+        qwen_models = [
+            "Qwen/Qwen2.5-72B-Instruct",
+            "Qwen/Qwen2.5-Coder-32B-Instruct"
+        ]
 
-            if response.status_code == 200:
-                result = response.json()
-                choices = result.get("choices", [])
-                if choices and "message" in choices[0] and "content" in choices[0]["message"]:
-                    extracted = choices[0]["message"]["content"].strip()
-                    # Final cleanup
-                    if request.field == "phone":
-                        import re
-                        extracted = re.sub(r"\D", "", extracted)[-10:]
-                    return ParseIdentityResponse(extracted=extracted)
-        except Exception as e:
-            print(f"[AI Parse Identity] Error with {model_name}: {e}")
+        for model_name in qwen_models:
+            try:
+                response = requests.post(API_URL, headers=headers, json={
+                    "model": model_name,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": request.text}
+                    ],
+                    "max_tokens": 30,
+                    "temperature": 0.1
+                }, timeout=5)
+
+                if response.status_code == 200:
+                    result = response.json()
+                    choices = result.get("choices", [])
+                    if choices and "message" in choices[0] and "content" in choices[0]["message"]:
+                        extracted = choices[0]["message"]["content"].strip()
+                        if request.field == "phone":
+                            import re
+                            extracted = re.sub(r"\D", "", extracted)[-10:]
+                        return ParseIdentityResponse(extracted=extracted)
+            except Exception as e:
+                print(f"[AI Parse Identity] Error with {model_name}: {e}")
+
+    # Offline local Qwen fallback before regex fallback
+    try:
+        from app.services.ai_voice.llm_brain import generate_llm_reply
+        local_ext, _ = generate_llm_reply(
+            system_prompt=system_prompt,
+            history=[],
+            user_message=request.text,
+            hf_token="",
+            offline_only=True,
+        )
+        if local_ext:
+            extracted = local_ext.strip().strip("'\"")
+            if request.field == "phone":
+                import re
+                digits = re.sub(r"\D", "", extracted)
+                if digits:
+                    return ParseIdentityResponse(extracted=digits[-10:])
+            elif extracted and len(extracted.split()) <= 5:
+                return ParseIdentityResponse(extracted=extracted)
+    except Exception as local_err:
+        print(f"[AI Parse Identity] Local Qwen fallback error: {local_err}")
 
     # Fallback if both fail
     if request.field == "phone":

@@ -71,6 +71,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[FAILED] Awake System: {e}")
 
+    # Start RSS (Ranking & Scheduling System) daemon
+    try:
+        from rss import start_rss_scheduler
+        start_rss_scheduler()
+        print("[SUCCESS] RSS Ranking Scheduler started (5 calls x 90s auto-promotion).")
+    except Exception as e:
+        print(f"[FAILED] RSS Ranking Scheduler: {e}")
+
     print("--------------------------------------\n")
     yield
     # Shutdown
@@ -100,6 +108,7 @@ from app.routers import kiosk, queue, doctor, health, auth, receptionist, settin
 from app.routers import session_log as session_log_router
 from app.routers import mobile_session as mobile_session_router
 from app.routers import awake as awake_router
+from app.routers import rss as rss_router
 from rekovbot.telegram.router import router as telegram_router
 from rekovbot.whatsapp.router import router as whatsapp_router
 
@@ -116,6 +125,7 @@ app.include_router(ai_voice.router, prefix=f"{settings.API_V1_STR}")
 app.include_router(session_log_router.router, prefix=f"{settings.API_V1_STR}")
 app.include_router(mobile_session_router.router, prefix=f"{settings.API_V1_STR}")
 app.include_router(awake_router.router, prefix=f"{settings.API_V1_STR}")
+app.include_router(rss_router.router, prefix=f"{settings.API_V1_STR}")
 app.include_router(telegram_router, prefix=f"{settings.API_V1_STR}/bot")
 app.include_router(whatsapp_router, prefix=f"{settings.API_V1_STR}/bot")
 

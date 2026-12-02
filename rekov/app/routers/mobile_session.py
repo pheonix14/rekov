@@ -12,10 +12,13 @@ Enables the Smart QR pairing flow:
 import uuid
 import json
 import os
+import re
+from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.core.database import SessionLocal, MobileSession
@@ -110,7 +113,16 @@ def get_session(session_id: str):
     try:
         s = db.query(MobileSession).filter(MobileSession.session_id == session_id).first()
         if not s:
-            raise HTTPException(status_code=404, detail="Session not found")
+            now = datetime.utcnow()
+            s = MobileSession(
+                session_id=session_id,
+                status="PENDING",
+                created_at=now,
+                expires_at=now + timedelta(hours=2),
+            )
+            db.add(s)
+            db.commit()
+            db.refresh(s)
         
         # Auto-expire if past time and still PENDING
         if s.status == "PENDING" and datetime.utcnow() > s.expires_at:
@@ -129,7 +141,16 @@ def submit_session(session_id: str, payload: SessionSubmitRequest):
     try:
         s = db.query(MobileSession).filter(MobileSession.session_id == session_id).first()
         if not s:
-            raise HTTPException(status_code=404, detail="Session not found")
+            now = datetime.utcnow()
+            s = MobileSession(
+                session_id=session_id,
+                status="PENDING",
+                created_at=now,
+                expires_at=now + timedelta(hours=2),
+            )
+            db.add(s)
+            db.commit()
+            db.refresh(s)
         if s.status == "EXPIRED":
             raise HTTPException(status_code=410, detail="Session has expired. Please scan a fresh QR code.")
         
@@ -170,18 +191,34 @@ async def upload_document(
     try:
         s = db.query(MobileSession).filter(MobileSession.session_id == session_id).first()
         if not s:
-            raise HTTPException(status_code=404, detail="Session not found")
+            now = datetime.utcnow()
+            s = MobileSession(
+                session_id=session_id,
+                status="PENDING",
+                created_at=now,
+                expires_at=now + timedelta(hours=2),
+            )
+            db.add(s)
+            db.commit()
+            db.refresh(s)
         
         file_bytes = await file.read()
-        
-        # Determine mime type from filename
-        filename = file.filename or f"doc_{uuid.uuid4().hex[:8]}"
-        ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "bin"
+
+        # Sanitize filename and store canonical local copy for direct serving & WhatsApp dispatch
+        raw_name = os.path.basename(file.filename or f"doc_{uuid.uuid4().hex[:8]}")
+        filename = re.sub(r"[^a-zA-Z0-9._\-]", "_", raw_name) or f"doc_{uuid.uuid4().hex[:8]}"
         content_type = file.content_type or "application/octet-stream"
-        
-        dest_path = f"patient-docs/{session_id}/{uuid.uuid4().hex[:8]}_{filename}"
-        
+
+        backend_dir = Path(__file__).resolve().parents[2]
+        local_dir = backend_dir / "data" / "patient_docs" / session_id
+        local_dir.mkdir(parents=True, exist_ok=True)
+        local_path = local_dir / filename
+        with open(local_path, "wb") as f:
+            f.write(file_bytes)
+
+        local_api_url = f"/api/v1/sessions/{session_id}/files/{filename}"
         public_url = None
+        dest_path = f"patient-docs/{session_id}/{uuid.uuid4().hex[:8]}_{filename}"
         supabase = get_supabase_client()
         if supabase:
             try:
@@ -192,16 +229,9 @@ async def upload_document(
                 )
                 public_url = supabase.storage.from_("patient-documents").get_public_url(dest_path)
             except Exception as e:
-                print(f"[DOC UPLOAD] Supabase error: {e}")
-        
-        # Fallback: save locally if Supabase not available
-        if not public_url:
-            local_dir = os.path.join(os.path.dirname(__file__), "..", "..", "data", "patient_docs", session_id)
-            os.makedirs(local_dir, exist_ok=True)
-            local_path = os.path.join(local_dir, filename)
-            with open(local_path, "wb") as f:
-                f.write(file_bytes)
-            public_url = f"/local-doc/{session_id}/{filename}"  # served as static or placeholder
+                print(f"[DOC UPLOAD] Supabase storage fallback to local API route: {e}")
+
+        resolved_url = public_url or local_api_url
 
         # Append to documents list
         docs = []
@@ -209,13 +239,33 @@ async def upload_document(
             docs = json.loads(s.documents or "[]")
         except Exception:
             pass
-        docs.append({"name": filename, "url": public_url, "type": doc_type})
+        docs.append({
+            "name": filename,
+            "url": resolved_url,
+            "download_url": local_api_url,
+            "local_path": str(local_path),
+            "type": doc_type,
+        })
         s.documents = json.dumps(docs)
         db.commit()
-        
-        return {"success": True, "url": public_url, "name": filename, "type": doc_type}
+
+        return {"success": True, "url": resolved_url, "download_url": local_api_url, "name": filename, "type": doc_type}
     finally:
         db.close()
+
+
+@router.get("/{session_id}/files/{filename}")
+def download_session_document(session_id: str, filename: str):
+    """Serve an uploaded patient document from local disk with path-traversal protection."""
+    safe_sid = re.sub(r"[^a-zA-Z0-9._\-]", "", session_id or "")
+    safe_name = os.path.basename(filename or "")
+    if not safe_sid or not safe_name:
+        raise HTTPException(status_code=400, detail="Invalid session or filename")
+    base_dir = (Path(__file__).resolve().parents[2] / "data" / "patient_docs" / safe_sid).resolve()
+    target = (base_dir / safe_name).resolve()
+    if not str(target).startswith(str(base_dir)) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Document not found")
+    return FileResponse(str(target), filename=target.name)
 
 
 @router.get("/{session_id}/documents")
@@ -225,7 +275,16 @@ def get_documents(session_id: str):
     try:
         s = db.query(MobileSession).filter(MobileSession.session_id == session_id).first()
         if not s:
-            raise HTTPException(status_code=404, detail="Session not found")
+            now = datetime.utcnow()
+            s = MobileSession(
+                session_id=session_id,
+                status="PENDING",
+                created_at=now,
+                expires_at=now + timedelta(hours=2),
+            )
+            db.add(s)
+            db.commit()
+            db.refresh(s)
         docs = []
         try:
             docs = json.loads(s.documents or "[]")

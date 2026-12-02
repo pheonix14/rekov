@@ -15,6 +15,7 @@ import {
   Doctor,
   HealthComboPackage,
   VitalsInput,
+  AttachedDocument,
   QueueTicket,
   TicketCreateRequest,
 } from '@/types';
@@ -35,6 +36,8 @@ export interface DatabaseUploadState {
 
 export interface KioskTransitionState {
   active: boolean;
+  progress: number;
+  stageText?: string;
   title: string;
   subtitle: string;
   fromStep?: string;
@@ -44,14 +47,21 @@ export interface KioskTransitionState {
 
 export interface StepTimestamps {
   identity?: string;
+  details?: string;
   service?: string;
   doctor?: string;
   vitals?: string;
 }
 
+const KIOSK_NAV_HANDOFF_KEY = 'rekov_nav_handoff_v1';
+
 interface StoredKioskState {
+  sessionId?: string;
   patientName: string;
   patientPhone: string;
+  patientAge: number | null;
+  patientGender: string;
+  attachedDocs: AttachedDocument[];
   selectedDepId: string | null;
   selectedDocId: string | null;
   selectedCombos: string[];
@@ -59,6 +69,26 @@ interface StoredKioskState {
   savedAt: StepTimestamps;
   lastSyncedAt?: string;
 }
+
+const normalizeKioskPath = (p?: string | null): string => {
+  if (!p) return '';
+  const noQuery = p.split('?')[0];
+  return noQuery.length > 1 && noQuery.endsWith('/') ? noQuery.slice(0, -1) : noQuery;
+};
+
+const clampNum = (val: number, min: number, max: number, fallback: number): number => {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+};
+
+const KIOSK_STEP_PATHS = [
+  '/kiosk/identity',
+  '/kiosk/details',
+  '/kiosk/service',
+  '/kiosk/doctor',
+  '/kiosk/vitals',
+];
 
 const DEFAULT_VITALS: VitalsInput = {
   systolic_bp: 120,
@@ -79,6 +109,9 @@ interface KioskContextValue {
   // Recorded form data
   patientName: string;
   patientPhone: string;
+  patientAge: number | null;
+  patientGender: string;
+  attachedDocs: AttachedDocument[];
   selectedDepId: string | null;
   selectedDocId: string | null;
   selectedCombos: string[];
@@ -88,6 +121,10 @@ interface KioskContextValue {
 
   // Setters
   updateIdentity: (field: 'name' | 'phone', val: string) => void;
+  updateDetails: (fields: { age?: number | null; gender?: string }) => void;
+  addAttachedDoc: (doc: AttachedDocument) => void;
+  removeAttachedDoc: (index: number) => void;
+  setAttachedDocs: (docs: AttachedDocument[]) => void;
   selectDepartment: (depId: string) => void;
   selectDoctor: (docId: string | null) => void;
   toggleCombo: (id: string) => void;
@@ -102,6 +139,7 @@ interface KioskContextValue {
   getTotalFee: () => number;
   buildServerPayload: (skipVitals?: boolean) => TicketCreateRequest;
   isIdentityComplete: boolean;
+  isDetailsComplete: boolean;
   isServiceComplete: boolean;
   isDoctorComplete: boolean;
   isVitalsComplete: boolean;
@@ -144,6 +182,12 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
 
   const [patientName, setPatientName] = useState('');
   const [patientPhone, setPatientPhone] = useState('');
+  const [patientAge, setPatientAge] = useState<number | null>(null);
+  const [patientGender, setPatientGender] = useState<string>('');
+  const [attachedDocs, setAttachedDocs] = useState<AttachedDocument[]>([]);
+  const [patientNationalId, setPatientNationalId] = useState<string>('');
+  const [insuranceMember, setInsuranceMember] = useState<boolean>(false);
+  const [insuranceId, setInsuranceId] = useState<string | undefined>(undefined);
   const [selectedDepId, setSelectedDepId] = useState<string | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [selectedCombos, setSelectedCombos] = useState<string[]>([]);
@@ -161,14 +205,41 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
   });
   const [transition, setTransition] = useState<KioskTransitionState>({
     active: false,
+    progress: 0,
+    stageText: '',
     title: '',
     subtitle: '',
   });
 
   const hydratedRef = useRef(false);
   const logTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTargetRef = useRef<string | null>(null);
+  const transitionActiveRef = useRef(false);
+  const transitionTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const transitionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const transitionRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const transitionCompleteRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // ── 1. Always start a fresh session on KioskProvider mount (entry or reload) ──
+  const clearTransitionTimers = useCallback(() => {
+    if (transitionTimerRef.current) {
+      clearInterval(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    if (transitionTimeoutRef.current) {
+      clearTimeout(transitionTimeoutRef.current);
+      transitionTimeoutRef.current = null;
+    }
+    if (transitionRetryRef.current) {
+      clearTimeout(transitionRetryRef.current);
+      transitionRetryRef.current = null;
+    }
+    if (transitionCompleteRef.current) {
+      clearTimeout(transitionCompleteRef.current);
+      transitionCompleteRef.current = null;
+    }
+  }, []);
+
+  // ── 1. Always start a fresh session on KioskProvider mount (or restore fallback handoff) ──
   useEffect(() => {
     const freshId =
       typeof crypto !== 'undefined' && crypto.randomUUID
@@ -176,6 +247,30 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
         : `kiosk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
     if (typeof window !== 'undefined') {
+      try {
+        const handoffRaw = sessionStorage.getItem(KIOSK_NAV_HANDOFF_KEY);
+        if (handoffRaw) {
+          sessionStorage.removeItem(KIOSK_NAV_HANDOFF_KEY);
+          const handoff = JSON.parse(handoffRaw) as StoredKioskState;
+          if (handoff && handoff.sessionId) {
+            setSessionId(handoff.sessionId);
+            if (handoff.patientName) setPatientName(handoff.patientName);
+            if (handoff.patientPhone) setPatientPhone(handoff.patientPhone);
+            if (handoff.patientAge !== undefined) setPatientAge(handoff.patientAge);
+            if (handoff.patientGender) setPatientGender(handoff.patientGender);
+            if (Array.isArray(handoff.attachedDocs)) setAttachedDocs(handoff.attachedDocs);
+            if (handoff.selectedDepId) setSelectedDepId(handoff.selectedDepId);
+            if (handoff.selectedDocId) setSelectedDocId(handoff.selectedDocId);
+            if (Array.isArray(handoff.selectedCombos)) setSelectedCombos(handoff.selectedCombos);
+            if (handoff.vitals) setVitals(handoff.vitals);
+            if (handoff.savedAt) setSavedAt(handoff.savedAt);
+            return;
+          }
+        }
+      } catch {
+        // ignore invalid handoff
+      }
+
       // Wipe any stale kiosk session keys so reload / returning from Home never resurrects old data
       try {
         sessionStorage.removeItem('rekov_active_kiosk_session');
@@ -192,13 +287,54 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
 
     setSessionId(freshId);
 
+    const currentClean = normalizeKioskPath(pathname);
     // On browser reload or direct deep-link without an active in-memory session,
     // reset cleanly to /kiosk/identity with the fresh session ID
-    if (pathname && pathname.startsWith('/kiosk') && pathname !== '/kiosk') {
-      router.replace(`/kiosk/identity?session=${freshId}`, { scroll: false });
+    if (currentClean === '/kiosk/identity' && typeof window !== 'undefined') {
+      // Avoid extra Next.js RSC round-trip when already on /kiosk/identity
+      window.history.replaceState(null, '', `/kiosk/identity/?session=${freshId}`);
+    } else if (currentClean.startsWith('/kiosk') && currentClean !== '/kiosk') {
+      router.replace(`/kiosk/identity/?session=${freshId}`, { scroll: false });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Prefetch all 5 kiosk step routes both bare and with active session so Continue clicks move immediately
+  useEffect(() => {
+    const t = setTimeout(() => {
+      for (const p of KIOSK_STEP_PATHS) {
+        try {
+          router.prefetch(`${p}/`);
+          if (sessionId) router.prefetch(`${p}/?session=${sessionId}`);
+        } catch {
+          // ignore prefetch failures
+        }
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [sessionId, router]);
+
+  useEffect(() => clearTransitionTimers, [clearTransitionTimers]);
+
+  // Complete transition loading bar as soon as Next.js commits the destination pathname
+  useEffect(() => {
+    const pending = pendingTargetRef.current;
+    if (!pending) return;
+    if (normalizeKioskPath(pathname) === pending) {
+      pendingTargetRef.current = null;
+      clearTransitionTimers();
+      setTransition((prev) => ({
+        ...prev,
+        active: true,
+        progress: 100,
+        stageText: 'Step loaded — opening screen...',
+      }));
+      transitionCompleteRef.current = setTimeout(() => {
+        transitionActiveRef.current = false;
+        setTransition((prev) => ({ ...prev, active: false, progress: 0 }));
+      }, 130);
+    }
+  }, [pathname, clearTransitionTimers]);
 
   // ── 2. Consume one-time voice / QR prefills (never stale sessionStorage) ───
   useEffect(() => {
@@ -241,9 +377,25 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     }
   }, [sessionId]);
 
-  // ── 3. Load catalog once across all kiosk pages ────────────────────────────
+  // ── 3. Load catalog once across all kiosk pages (instant cache + silent refresh)
   useEffect(() => {
     let active = true;
+    const CATALOG_CACHE_KEY = 'rekov_catalog_cache_v1';
+    try {
+      const cachedRaw = sessionStorage.getItem(CATALOG_CACHE_KEY);
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw);
+        if (Array.isArray(cached?.deps) && cached.deps.length > 0) {
+          setDepartments(cached.deps);
+          setDoctors(cached.docs || []);
+          setCombos(cached.cmbs || []);
+          setLoadingCatalog(false);
+        }
+      }
+    } catch {
+      // ignore cache parse errors
+    }
+
     async function loadCatalog() {
       try {
         const [deps, docs, cmbs] = await Promise.all([
@@ -255,6 +407,11 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
         setDepartments(deps);
         setDoctors(docs);
         setCombos(cmbs);
+        try {
+          sessionStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ deps, docs, cmbs }));
+        } catch {
+          // ignore storage quota errors
+        }
       } finally {
         if (active) setLoadingCatalog(false);
       }
@@ -303,6 +460,38 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     [sessionId, pathname, patientName, patientPhone]
   );
 
+  const updateDetails = useCallback(
+    (fields: { age?: number | null; gender?: string }) => {
+      const nextAge = fields.age !== undefined ? fields.age : patientAge;
+      const nextGender = fields.gender !== undefined ? fields.gender : patientGender;
+      if (fields.age !== undefined) setPatientAge(fields.age);
+      if (fields.gender !== undefined) setPatientGender(fields.gender);
+
+      if (sessionId) {
+        logSessionEvent({
+          session_id: sessionId,
+          event_type: 'input',
+          page: '/kiosk/details',
+          element: 'patient-details',
+          extra: { age: nextAge, gender: nextGender },
+        });
+        setLastSyncedAt(new Date().toISOString());
+      }
+    },
+    [sessionId, patientAge, patientGender]
+  );
+
+  const addAttachedDoc = useCallback((doc: AttachedDocument) => {
+    setAttachedDocs((prev) => {
+      if (prev.some((d) => d.name === doc.name && d.url === doc.url)) return prev;
+      return [...prev, doc];
+    });
+  }, []);
+
+  const removeAttachedDoc = useCallback((index: number) => {
+    setAttachedDocs((prev) => prev.filter((_, idx) => idx !== index));
+  }, []);
+
   // Sync real-time step and navigation changes with Voice AI
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -310,12 +499,14 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     const doc = doctors.find(d => d.id === selectedDocId)?.name || '';
     const stepLabel = pathname?.includes('identity')
       ? 'Step 1: Patient Identity'
+      : pathname?.includes('details')
+      ? 'Step 2: Age, Gender & Documents'
       : pathname?.includes('service')
-      ? 'Step 2: Select Service'
+      ? 'Step 3: Select Service'
       : pathname?.includes('doctor')
-      ? 'Step 3: Choose Doctor'
+      ? 'Step 4: Choose Doctor'
       : pathname?.includes('vitals')
-      ? 'Step 4: Record Vitals'
+      ? 'Step 5: Record Vitals'
       : 'Kiosk';
 
     window.dispatchEvent(
@@ -333,7 +524,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     );
   }, [pathname, patientName, patientPhone, selectedDepId, selectedDocId, departments, doctors]);
 
-  // Listen for Voice AI two-way actions (e.g. AI fills in patient details)
+  // Listen for Voice AI two-way actions & Document Scanner auto-fill
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -346,8 +537,31 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
+    const handleApplyScan = (e: any) => {
+      const d = e.detail || {};
+      if (d.patient_name) setPatientName(String(d.patient_name));
+      if (d.phone) setPatientPhone(String(d.phone));
+      if (typeof d.age === 'number' && d.age > 0) setPatientAge(d.age);
+      if (d.gender) setPatientGender(String(d.gender));
+      if (d.national_id) setPatientNationalId(String(d.national_id));
+      if (typeof d.insurance_member === 'boolean') setInsuranceMember(d.insurance_member);
+      if (d.insurance_id) setInsuranceId(String(d.insurance_id));
+      if (d.department_id) setSelectedDepId(String(d.department_id));
+      if (d.vitals || (Array.isArray(d.symptoms) && d.symptoms.length > 0)) {
+        setVitals((prev) => ({
+          ...prev,
+          ...(d.vitals || {}),
+          symptoms: Array.isArray(d.symptoms) && d.symptoms.length > 0 ? d.symptoms : prev.symptoms,
+        }));
+      }
+    };
+
     window.addEventListener('kiosk-fill-field', handleFillField);
-    return () => window.removeEventListener('kiosk-fill-field', handleFillField);
+    window.addEventListener('kiosk-apply-scan', handleApplyScan);
+    return () => {
+      window.removeEventListener('kiosk-fill-field', handleFillField);
+      window.removeEventListener('kiosk-apply-scan', handleApplyScan);
+    };
   }, [updateIdentity]);
 
   const selectDepartment = useCallback(
@@ -445,6 +659,9 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
   }, [getBaseFee, getCombosTotal]);
 
   const isIdentityComplete = Boolean(patientName.trim() && patientPhone.trim());
+  const isDetailsComplete = Boolean(
+    patientAge !== null && patientAge >= 1 && patientAge <= 120 && patientGender.trim().length > 0
+  );
   const isServiceComplete = Boolean(selectedDepId);
   const isDoctorComplete = Boolean(savedAt.doctor || (isServiceComplete && selectedCombos.length > 0));
   const isVitalsComplete = Boolean(savedAt.vitals);
@@ -457,30 +674,33 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
         doctor_id: selectedDocId || undefined,
         combo_package_ids: selectedCombos,
         vitals: skipVitals
-          ? {
-              systolic_bp: 0,
-              diastolic_bp: 0,
-              heart_rate: 0,
-              temperature_c: 0,
-              pain_score: 0,
-              symptoms: [],
-            }
-          : vitals,
+          ? undefined
+          : {
+              systolic_bp: Math.round(clampNum(vitals.systolic_bp, 60, 240, 120)),
+              diastolic_bp: Math.round(clampNum(vitals.diastolic_bp, 40, 140, 80)),
+              heart_rate: Math.round(clampNum(vitals.heart_rate, 40, 220, 75)),
+              temperature_c: Number(clampNum(vitals.temperature_c, 34, 42, 36.8).toFixed(1)),
+              pain_score: Math.round(clampNum(vitals.pain_score, 0, 10, 0)),
+              symptoms: vitals.symptoms || [],
+            },
         patient: {
-          national_id: 'ID-' + Math.floor(100000 + Math.random() * 900000),
+          national_id: patientNationalId || 'ID-' + Math.floor(100000 + Math.random() * 900000),
           full_name: patientName.trim() || 'Guest Patient',
           phone: patientPhone.trim() || '0000000000',
-          age: 35,
-          gender: 'Unknown',
-          insurance_member: false,
+          age: patientAge !== null && patientAge >= 1 ? patientAge : 35,
+          gender: patientGender || 'Other',
+          insurance_member: insuranceMember,
+          insurance_id: insuranceId,
         },
-        payment_method: 'EXPRESS_KIOSK',
+        payment_method: 'EXPRESS_CARD',
+        session_id: sessionId || undefined,
+        attached_docs: attachedDocs,
       };
     },
-    [selectedDepId, selectedDocId, selectedCombos, vitals, patientName, patientPhone]
+    [selectedDepId, selectedDocId, selectedCombos, vitals, patientName, patientPhone, patientAge, patientGender, patientNationalId, insuranceMember, insuranceId, sessionId, attachedDocs]
   );
 
-  // ── Animated Page Transition ───────────────────────────────────────────────
+  // ── Animated Page Transition (real pathname-tracked progress bar + guaranteed non-stick fallback)
   const navigateWithTransition = useCallback(
     async (
       targetPath: string,
@@ -493,13 +713,25 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
         delayMs?: number;
       }
     ) => {
-      const nowIso = new Date().toISOString();
-      if (opts?.recordStep) {
-        setSavedAt((prev) => ({ ...prev, [opts.recordStep!]: nowIso }));
+      const cleanTarget = normalizeKioskPath(targetPath);
+      if (transitionActiveRef.current || normalizeKioskPath(pathname) === cleanTarget) {
+        return;
       }
+
+      const nowIso = new Date().toISOString();
+      const nextSavedAt = opts?.recordStep ? { ...savedAt, [opts.recordStep]: nowIso } : savedAt;
+      if (opts?.recordStep) {
+        setSavedAt(nextSavedAt);
+      }
+
+      clearTransitionTimers();
+      transitionActiveRef.current = true;
+      pendingTargetRef.current = cleanTarget;
 
       setTransition({
         active: true,
+        progress: 24,
+        stageText: 'Saving step data & loading next step...',
         title: opts?.title || 'RECORDING & LOADING...',
         subtitle: opts?.subtitle || 'Saving session state and preparing next page',
         fromStep: opts?.fromStep,
@@ -507,48 +739,121 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
         mode: 'step',
       });
 
-      // Record snapshot to backend session logger
+      // Animate bar smoothly up toward 92% until Next.js commits destination route
+      transitionTimerRef.current = setInterval(() => {
+        setTransition((prev) => {
+          if (!prev.active || prev.progress >= 92) return prev;
+          const inc = prev.progress < 58 ? 8 : prev.progress < 80 ? 4 : 1.5;
+          const next = Math.min(92, prev.progress + inc);
+          const stageText =
+            next < 48
+              ? 'Saving step data...'
+              : next < 76
+              ? 'Loading next step interface...'
+              : 'Rendering view...';
+          return { ...prev, progress: next, stageText };
+        });
+      }, 40);
+
+      // Fire session audit asynchronously so navigation is never blocked
       if (sessionId) {
-        logSessionEvent({
+        void logSessionEvent({
           session_id: sessionId,
           event_type: 'navigate',
           page: pathname || '/kiosk',
-          element: `goto-${targetPath}`,
+          element: `goto-${cleanTarget}`,
           extra: {
             from: pathname,
-            to: targetPath,
+            to: cleanTarget,
             recorded: {
               has_identity: isIdentityComplete,
+              has_details: isDetailsComplete,
               department_id: selectedDepId,
               doctor_id: selectedDocId || 'duty_specialist',
               combos_count: selectedCombos.length,
+              docs_count: attachedDocs.length,
               server_ready: isServerReady,
             },
           },
-        }).then(() => {
-          setLastSyncedAt(new Date().toISOString());
-        });
+        })
+          .then(() => {
+            setLastSyncedAt(new Date().toISOString());
+          })
+          .catch(() => {});
       }
 
-      const waitMs = opts?.delayMs ?? 650;
-      await new Promise((res) => setTimeout(res, waitMs));
+      const dest = sessionId ? `${cleanTarget}/?session=${sessionId}` : `${cleanTarget}/`;
 
-      const dest = sessionId ? `${targetPath}?session=${sessionId}` : targetPath;
-      router.push(dest);
+      try {
+        router.prefetch(`${cleanTarget}/`);
+        router.prefetch(dest);
+      } catch {
+        // ignore
+      }
 
-      // Keep overlay briefly while new page mounts, then fade away
-      setTimeout(() => {
-        setTransition((prev) => ({ ...prev, active: false }));
-      }, 280);
+      // Paint loader frame first so loading bar renders reliably across every step, then trigger route transition
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => router.push(dest));
+      } else {
+        router.push(dest);
+      }
+
+      // Retry router push quickly if client router didn't swap yet
+      transitionRetryRef.current = setTimeout(() => {
+        if (pendingTargetRef.current === cleanTarget) {
+          router.push(dest);
+        }
+      }, 950);
+
+      // Hard failsafe: never leave user stuck on old step — preserve in-flight state and hard navigate if router stalls
+      transitionTimeoutRef.current = setTimeout(() => {
+        if (pendingTargetRef.current === cleanTarget) {
+          pendingTargetRef.current = null;
+          clearTransitionTimers();
+          transitionActiveRef.current = false;
+          if (typeof window !== 'undefined') {
+            try {
+              const snapshot: StoredKioskState = {
+                sessionId,
+                patientName,
+                patientPhone,
+                patientAge,
+                patientGender,
+                attachedDocs,
+                selectedDepId,
+                selectedDocId,
+                selectedCombos,
+                vitals,
+                savedAt: nextSavedAt,
+              };
+              sessionStorage.setItem(KIOSK_NAV_HANDOFF_KEY, JSON.stringify(snapshot));
+            } catch {
+              // ignore
+            }
+            window.location.assign(dest);
+            return;
+          }
+          setTransition((prev) => ({ ...prev, active: false, progress: 0 }));
+        }
+      }, 2600);
     },
     [
       sessionId,
       pathname,
       router,
+      clearTransitionTimers,
+      savedAt,
+      patientName,
+      patientPhone,
+      patientAge,
+      patientGender,
+      attachedDocs,
+      vitals,
       isIdentityComplete,
+      isDetailsComplete,
       selectedDepId,
       selectedDocId,
-      selectedCombos.length,
+      selectedCombos,
       isServerReady,
     ]
   );
@@ -587,7 +892,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
           if (next >= 15 && next < 35) {
             stage = 'Encrypting patient identity & triage vitals payload...';
           } else if (next >= 35 && next < 60) {
-            stage = 'Writing encounter record to primary SQLite & Supabase database...';
+            stage = 'Writing encounter record to primary SQLite & Cloud database...';
           } else if (next >= 60 && next < 80) {
             stage = 'Assigning physician encounter, room number & queue token...';
           } else if (next >= 80) {
@@ -601,14 +906,14 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
             stage,
           };
         });
-      }, 55);
+      }, 35);
 
       try {
         const payload = buildServerPayload(skipVitals);
-        // Minimum upload animation time so user sees the progress bar filling in real time
+        // Brief minimum progress animation so user sees live upload bar reach 100%
         const [newTicket] = await Promise.all([
           createTicket(payload),
-          new Promise((res) => setTimeout(res, 1600)),
+          new Promise((res) => setTimeout(res, 650)),
         ]);
 
         clearInterval(progressTimer);
@@ -621,8 +926,8 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
           isComplete: true,
         });
 
-        // Let user see 100% and green checkmark before revealing the ticket
-        await new Promise((res) => setTimeout(res, 750));
+        // Let user see 100% and checkmark briefly before revealing the ticket
+        await new Promise((res) => setTimeout(res, 320));
 
         setSavedAt((prev) => ({ ...prev, vitals: new Date().toISOString() }));
         setUploadState({
@@ -656,8 +961,8 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
         setUploadState({
           isOpen: true,
           progress: 100,
-          stage: 'Sync error. Falling back to local queue mode...',
-          isComplete: true,
+          stage: err instanceof Error ? `Check-in failed: ${err.message}` : 'Check-in failed. Please retry.',
+          isComplete: false,
         });
         setTimeout(() => {
           setUploadState({ isOpen: false, progress: 0, stage: '', isComplete: false });
@@ -691,6 +996,9 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
     setSessionId(newId);
     setPatientName('');
     setPatientPhone('');
+    setPatientAge(null);
+    setPatientGender('');
+    setAttachedDocs([]);
     setSelectedDepId(null);
     setSelectedDocId(null);
     setSelectedCombos([]);
@@ -704,18 +1012,22 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       stage: '',
       isComplete: false,
     });
-    router.push(`/kiosk/identity?session=${newId}`);
+    router.push(`/kiosk/identity/?session=${newId}`);
   }, [sessionId, router]);
 
   const goHomeAndReset = useCallback(() => {
     if (typeof window !== 'undefined') {
       sessionStorage.removeItem('rekov_active_kiosk_session');
+      sessionStorage.removeItem(KIOSK_NAV_HANDOFF_KEY);
       if (sessionId) {
         sessionStorage.removeItem(`rekov_kiosk_state_${sessionId}`);
       }
     }
     setPatientName('');
     setPatientPhone('');
+    setPatientAge(null);
+    setPatientGender('');
+    setAttachedDocs([]);
     setSelectedDepId(null);
     setSelectedDocId(null);
     setSelectedCombos([]);
@@ -735,6 +1047,9 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       loadingCatalog,
       patientName,
       patientPhone,
+      patientAge,
+      patientGender,
+      attachedDocs,
       selectedDepId,
       selectedDocId,
       selectedCombos,
@@ -742,6 +1057,10 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       savedAt,
       lastSyncedAt,
       updateIdentity,
+      updateDetails,
+      addAttachedDoc,
+      removeAttachedDoc,
+      setAttachedDocs,
       selectDepartment,
       selectDoctor,
       toggleCombo,
@@ -754,6 +1073,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       getTotalFee,
       buildServerPayload,
       isIdentityComplete,
+      isDetailsComplete,
       isServiceComplete,
       isDoctorComplete,
       isVitalsComplete,
@@ -775,6 +1095,9 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       loadingCatalog,
       patientName,
       patientPhone,
+      patientAge,
+      patientGender,
+      attachedDocs,
       selectedDepId,
       selectedDocId,
       selectedCombos,
@@ -782,6 +1105,9 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       savedAt,
       lastSyncedAt,
       updateIdentity,
+      updateDetails,
+      addAttachedDoc,
+      removeAttachedDoc,
       selectDepartment,
       selectDoctor,
       toggleCombo,
@@ -794,6 +1120,7 @@ export function KioskProvider({ children }: { children: React.ReactNode }) {
       getTotalFee,
       buildServerPayload,
       isIdentityComplete,
+      isDetailsComplete,
       isServiceComplete,
       isDoctorComplete,
       isVitalsComplete,

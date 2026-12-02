@@ -44,6 +44,13 @@ class TicketModel(Base):
     estimated_call_time = Column(String)
     synced = Column(Boolean, default=False) # For offline -> Supabase sync
     receipt_pdf_url = Column(String, nullable=True) # Public URL to Supabase PDF receipt
+    call_attempts = Column(Integer, default=0)
+    last_called_at = Column(DateTime, nullable=True)
+    next_call_at = Column(DateTime, nullable=True)
+    rss_score = Column(Float, default=0.0)
+    rss_rank = Column(Integer, default=0)
+    no_show_count = Column(Integer, default=0)
+    promotion_note = Column(String, nullable=True)
 
 class WhatsappSession(Base):
     __tablename__ = "whatsapp_sessions"
@@ -134,6 +141,20 @@ def init_db():
                     conn.execute(text("ALTER TABLE tickets ADD COLUMN expires_at DATETIME"))
                 if "receipt_pdf_url" not in columns:
                     conn.execute(text("ALTER TABLE tickets ADD COLUMN receipt_pdf_url VARCHAR"))
+                if "call_attempts" not in columns:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN call_attempts INTEGER DEFAULT 0"))
+                if "last_called_at" not in columns:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN last_called_at DATETIME"))
+                if "next_call_at" not in columns:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN next_call_at DATETIME"))
+                if "rss_score" not in columns:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN rss_score FLOAT DEFAULT 0.0"))
+                if "rss_rank" not in columns:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN rss_rank INTEGER DEFAULT 0"))
+                if "no_show_count" not in columns:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN no_show_count INTEGER DEFAULT 0"))
+                if "promotion_note" not in columns:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN promotion_note VARCHAR"))
                 conn.commit()
             
             # Clean up expired receipts older than 24 hours

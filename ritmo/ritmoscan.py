@@ -40,7 +40,10 @@ from typing import Optional
 # ── Paths ─────────────────────────────────────────────────────────────────────
 RITMO_DIR = Path(__file__).resolve().parent
 ROOT_DIR  = RITMO_DIR.parent
-sys.path.insert(0, str(ROOT_DIR))
+REKOV_DIR = ROOT_DIR / "rekov"
+for _p in (str(ROOT_DIR), str(REKOV_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 # ── ANSI ──────────────────────────────────────────────────────────────────────
 GREEN   = "\x1b[32;1m"
@@ -127,11 +130,11 @@ def _sb_get(creds: dict, table: str, params: str = "", timeout: int = 10) -> dic
 
 def _offline_query(query_fn) -> dict:
     """
-    Run query_fn(session) → list of dicts against local SQLite.
+    Run query_fn(session) -> list of dicts against the canonical Web UI local SQLite DB.
     Returns {"ok": bool, "data": list, "error": str|None, "source": "offline"}
     """
     try:
-        from base.database import SessionLocal
+        from app.core.database import SessionLocal
         db = SessionLocal()
         try:
             data = query_fn(db)
@@ -170,7 +173,7 @@ def scan_tickets(
     """
     params = f"limit={limit}&order=created_at.desc"
     if token:
-        params += f"&ticket_number=eq.{token}"
+        params += f"&or=(token_number.ilike.*{token}*,ticket_id.ilike.*{token}*)"
     if patient:
         params += f"&patient_name=ilike.*{patient}*"
     if status_filter:
@@ -179,18 +182,20 @@ def scan_tickets(
     result = _sb_get(creds, "tickets", params)
 
     if not result["ok"]:
-        # Offline fallback
+        # Offline fallback (canonical Web UI SQLite)
         def _q(db):
-            from base.models import TicketModel
-            from sqlalchemy import or_
+            from app.core.database import TicketModel
             q = db.query(TicketModel)
             if token:
-                q = q.filter(TicketModel.ticket_id == token)
+                q = q.filter(
+                    (TicketModel.token_number.ilike(f"%{token}%"))
+                    | (TicketModel.ticket_id.ilike(f"%{token}%"))
+                )
             if patient:
                 q = q.filter(TicketModel.patient_name.ilike(f"%{patient}%"))
             if status_filter:
                 q = q.filter(TicketModel.status == status_filter)
-            return [_row_to_dict(r) for r in q.order_by(TicketModel.created_at.desc()).limit(limit)]
+            return [_row_to_dict(r) for r in q.order_by(TicketModel.id.desc()).limit(limit)]
 
         fallback = _offline_query(_q)
         if fallback["ok"]:
@@ -201,20 +206,16 @@ def scan_tickets(
 
 
 def scan_departments(creds: dict) -> dict:
-    """Fetch all departments from Supabase (or offline from config)."""
+    """Fetch all departments from Supabase (or Web UI CSV catalog)."""
     result = _sb_get(creds, "departments", "order=name.asc")
     if not result["ok"] or not result["data"]:
-        # Offline: use hardcoded known departments from REKOV
-        result["data"] = [
-            {"id": "dep_gen",   "name": "General",      "room": "R-101"},
-            {"id": "dep_card",  "name": "Cardiology",   "room": "R-201"},
-            {"id": "dep_neuro", "name": "Neurology",    "room": "R-301"},
-            {"id": "dep_orth",  "name": "Orthopedics",  "room": "R-401"},
-            {"id": "dep_peds",  "name": "Pediatrics",   "room": "R-501"},
-            {"id": "dep_emg",   "name": "Emergency",    "room": "R-001"},
-        ]
-        result["source"]  = "offline_config"
-        result["ok"]      = True
+        try:
+            from ritmo.ticketflow import get_departments
+            result["data"] = get_departments()
+            result["source"] = "webui_catalog"
+            result["ok"] = True
+        except Exception as ex:
+            result["error"] = str(ex)
     return result
 
 
@@ -228,17 +229,20 @@ def scan_doctors(creds: dict, name: str = "", dept: str = "") -> dict:
 
     result = _sb_get(creds, "doctors", params)
     if not result["ok"] or not result["data"]:
-        # Offline: pull from local doctor_credentials
-        def _q(db):
-            from base.models import DoctorCredentials
-            q = db.query(DoctorCredentials)
+        try:
+            from ritmo.ticketflow import get_doctors
+            docs = get_doctors(dept or None)
             if name:
-                q = q.filter(DoctorCredentials.username.ilike(f"%{name}%"))
-            return [_row_to_dict(r) for r in q.limit(50)]
-        fallback = _offline_query(_q)
-        if fallback["ok"] and fallback["data"]:
-            fallback["supabase_error"] = result.get("error")
-            return fallback
+                nl = name.lower()
+                docs = [d for d in docs if nl in str(d.get("name", "")).lower()]
+            return {
+                "ok": True,
+                "data": docs[:50],
+                "source": "webui_catalog",
+                "supabase_error": result.get("error"),
+            }
+        except Exception:
+            pass
     return result
 
 
@@ -247,7 +251,7 @@ def scan_receipt(creds: dict, ticket_id: str) -> dict:
     Find the PDF receipt URL for a given ticket_id.
     Returns {"ok": bool, "pdf_url": str|None, "data": dict, "source": str}
     """
-    result = _sb_get(creds, "tickets", f"ticket_id=eq.{ticket_id}&select=ticket_id,patient_name,receipt_pdf_url,status")
+    result = _sb_get(creds, "tickets", f"ticket_id=eq.{ticket_id}&select=ticket_id,token_number,patient_name,receipt_pdf_url,status")
     pdf_url = None
     row     = {}
 
@@ -259,8 +263,10 @@ def scan_receipt(creds: dict, ticket_id: str) -> dict:
     elif not result["ok"]:
         # Offline fallback
         def _q(db):
-            from base.models import TicketModel
-            t = db.query(TicketModel).filter(TicketModel.ticket_id == ticket_id).first()
+            from app.core.database import TicketModel
+            t = db.query(TicketModel).filter(
+                (TicketModel.ticket_id == ticket_id) | (TicketModel.token_number == ticket_id)
+            ).first()
             return [_row_to_dict(t)] if t else []
         fallback = _offline_query(_q)
         if fallback["ok"] and fallback["data"]:
@@ -320,10 +326,11 @@ def _print_tickets(rows: list, source: str):
         status = r.get("status", "?")
         sc     = GREEN if status == "COMPLETED" else (RED if status == "CANCELLED" else YELLOW)
         print(
-            f"  {TEAL}{r.get('ticket_id','?'):<12}{RESET}"
-            f"  {sc}{status:<20}{RESET}"
+            f"  {CYAN}{r.get('token_number','?'):<10}{RESET}"
+            f"  {TEAL}{r.get('ticket_id','?'):<13}{RESET}"
+            f"  {sc}{status:<16}{RESET}"
             f"  {r.get('patient_name','?'):<18}"
-            f"  {DIM}{r.get('department_name', r.get('department_id','?')):<15}{RESET}"
+            f"  {DIM}{r.get('department_name', r.get('department_id','?')):<18}{RESET}"
             f"  {DIM}{ts}{RESET}"
         )
     print()
@@ -333,10 +340,12 @@ def _print_departments(rows: list, source: str):
     print(hdr(f"Departments  ({len(rows)} — source: {source})"))
     print()
     for r in rows:
+        code = r.get("code", "")
+        wait_m = r.get("wait_time_minutes", "?")
         print(
             f"  {CYAN}{r.get('id', r.get('department_id','?')):<12}{RESET}"
-            f"  {r.get('name','?'):<20}"
-            f"  {DIM}Room: {r.get('room','?')}{RESET}"
+            f"  {r.get('name','?'):<22}"
+            f"  {DIM}[{code}] Wait: ~{wait_m}m{RESET}"
         )
     print()
 
@@ -345,10 +354,12 @@ def _print_doctors(rows: list, source: str):
     print(hdr(f"Doctors  ({len(rows)} — source: {source})"))
     print()
     for r in rows:
+        room = r.get("room_number", "TBD")
+        fee = r.get("consultation_fee", 35.0)
         print(
-            f"  {TEAL}{r.get('doctor_id', r.get('id','?')):<12}{RESET}"
+            f"  {TEAL}{r.get('doctor_id', r.get('id','?')):<10}{RESET}"
             f"  {r.get('name', r.get('username','?')):<25}"
-            f"  {DIM}{r.get('department_id','')}{RESET}"
+            f"  {DIM}{r.get('department_id','')} · {room} · ₹{float(fee):.0f}{RESET}"
         )
     print()
 
@@ -390,9 +401,9 @@ def _print_status(creds: dict):
         else:
             print(err(f"Supabase REST failed: {r['error']}"))
 
-    # Local SQLite
+    # Local SQLite (canonical Web UI DB)
     try:
-        from base.database import DB_PATH
+        from app.core.database import DB_PATH
         if os.path.exists(DB_PATH):
             size = os.path.getsize(DB_PATH) / 1024
             print(ok(f"Local SQLite at {DB_PATH}  ({size:.0f} KB)"))

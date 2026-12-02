@@ -11,93 +11,125 @@ function getApiBase(): string {
 const getBaseUrl = () => getApiBase();
 const API_BASE = getApiBase();
 
-export async function fetchDepartments(): Promise<Department[]> {
+function readCachedJson<T>(key: string): T | null {
+  if (typeof window === 'undefined') return null;
   try {
-    const res = await fetch(`${API_BASE}/kiosk/departments`, { cache: 'no-store' });
-    if (!res.ok) throw new Error('Failed to fetch departments');
-    return await res.json();
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedJson(key: string, data: unknown): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(key, JSON.stringify(data));
+  } catch {}
+}
+
+export async function fetchDepartments(): Promise<Department[]> {
+  const baseUrl = getApiBase();
+  try {
+    const res = await fetch(`${baseUrl}/kiosk/departments`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`Failed to fetch departments (${res.status})`);
+    const data: Department[] = await res.json();
+    if (Array.isArray(data) && data.length > 0) writeCachedJson('rekov_cached_departments', data);
+    return data;
   } catch (err) {
-    console.warn('Backend API unreachable, using client fallback catalog:', err);
-    return [
-      { id: 'dep_gen', name: 'General Clinic', code: 'GEN', description: 'Routine checkups & prescriptions', active_doctors_count: 3, wait_time_minutes: 5 },
-      { id: 'dep_card', name: 'Cardiology', code: 'CARD', description: 'Heart health & ECG diagnostics', active_doctors_count: 2, wait_time_minutes: 12 },
-      { id: 'dep_ped', name: 'Pediatrics', code: 'PED', description: 'Child care Express counter', active_doctors_count: 2, wait_time_minutes: 8 },
-      { id: 'dep_ortho', name: 'Orthopedics', code: 'ORTH', description: 'Joint & bone injury consults', active_doctors_count: 1, wait_time_minutes: 15 },
-      { id: 'dep_pharm', name: 'Express Pharmacy', code: 'RX', description: 'Fast prescription pickup', active_doctors_count: 4, wait_time_minutes: 3 },
-      { id: 'dep_emg', name: 'Emergency Triage', code: 'EMG', description: 'Immediate acute triage', active_doctors_count: 3, wait_time_minutes: 0 }
-    ];
+    try {
+      const ovRes = await fetch(`${baseUrl}/receptionist/rdb/overview`, { cache: 'no-store' });
+      if (ovRes.ok) {
+        const ov = await ovRes.json();
+        if (Array.isArray(ov?.departments)) {
+          writeCachedJson('rekov_cached_departments', ov.departments);
+          return ov.departments;
+        }
+      }
+    } catch {}
+    const cached = readCachedJson<Department[]>('rekov_cached_departments');
+    if (cached && cached.length > 0) return cached;
+    throw err instanceof Error ? err : new Error('Failed to load live departments');
   }
 }
 
 export async function fetchDoctors(departmentId?: string): Promise<Doctor[]> {
+  const baseUrl = getApiBase();
+  const filterDocs = (docs: Doctor[]) => (departmentId ? docs.filter((d) => d.department_id === departmentId) : docs);
   try {
-    const url = departmentId 
-      ? `${API_BASE}/kiosk/doctors?department_id=${departmentId}`
-      : `${API_BASE}/kiosk/doctors`;
+    const url = departmentId
+      ? `${baseUrl}/kiosk/doctors?department_id=${encodeURIComponent(departmentId)}`
+      : `${baseUrl}/kiosk/doctors`;
     const res = await fetch(url, { cache: 'no-store' });
-    if (!res.ok) throw new Error('Failed to fetch doctors');
-    return await res.json();
+    if (!res.ok) throw new Error(`Failed to fetch doctors (${res.status})`);
+    const data: Doctor[] = await res.json();
+    if (!departmentId && Array.isArray(data)) writeCachedJson('rekov_cached_doctors', data);
+    return data;
   } catch (err) {
-    const docs: Doctor[] = [
-      { id: 'doc_1', name: 'Dr. Marcus Vance', department_id: 'dep_gen', specialty: 'Family Medicine Specialist', room_number: 'Room 101', is_available: true, estimated_wait_minutes: 5, consultation_fee: 35.0, rating: 4.9, experience_years: 12 },
-      { id: 'doc_2', name: 'Dr. Elena Rostova', department_id: 'dep_card', specialty: 'Cardiologist & ECG Expert', room_number: 'Room 204', is_available: true, estimated_wait_minutes: 10, consultation_fee: 65.0, rating: 4.95, experience_years: 16 },
-      { id: 'doc_3', name: 'Dr. Aris Thorne', department_id: 'dep_ped', specialty: 'Pediatric Specialist', room_number: 'Room 108', is_available: true, estimated_wait_minutes: 8, consultation_fee: 40.0, rating: 4.85, experience_years: 9 },
-      { id: 'doc_4', name: 'Dr. Sarah Jenkins', department_id: 'dep_ortho', specialty: 'Joint & Bone Specialist', room_number: 'Room 302', is_available: true, estimated_wait_minutes: 15, consultation_fee: 55.0, rating: 4.8, experience_years: 14 }
-    ];
-    return departmentId ? docs.filter(d => d.department_id === departmentId) : docs;
+    try {
+      const recRes = await fetch(`${baseUrl}/receptionist/rdb/overview`, { cache: 'no-store' });
+      if (recRes.ok) {
+        const ov = await recRes.json();
+        if (Array.isArray(ov?.doctors)) {
+          writeCachedJson('rekov_cached_doctors', ov.doctors);
+          return filterDocs(ov.doctors);
+        }
+      }
+    } catch {}
+    const cached = readCachedJson<Doctor[]>('rekov_cached_doctors');
+    if (cached && cached.length > 0) return filterDocs(cached);
+    throw err instanceof Error ? err : new Error('Failed to load live doctors');
   }
 }
 
 export async function fetchHealthCombos(): Promise<HealthComboPackage[]> {
+  const baseUrl = getApiBase();
   try {
-    const res = await fetch(`${API_BASE}/kiosk/combos`, { cache: 'no-store' });
-    if (!res.ok) throw new Error('Failed to fetch combos');
-    return await res.json();
+    const res = await fetch(`${baseUrl}/kiosk/combos`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`Failed to fetch combos (${res.status})`);
+    const data: HealthComboPackage[] = await res.json();
+    if (Array.isArray(data)) writeCachedJson('rekov_cached_combos', data);
+    return data;
   } catch (err) {
-    return [
-      { id: 'cmb_1', title: 'Vitals & BP Screening Combo', category: 'Quick Diagnostics', description: 'Digital BP, Pulse & BMI report', included_tests: ['Digital BP Check', 'Pulse Oximetry', 'BMI Index'], price: 15.0, priority_bump: 1 },
-      { id: 'cmb_2', title: 'Express Cardiac Shield Combo', category: 'Advanced Screening', description: '12-lead ECG & Lipid panel sample', included_tests: ['12-Lead ECG', 'Lipid Panel Sample', 'Cardio Vitals'], price: 45.0, priority_bump: 3 },
-      { id: 'cmb_3', title: 'Full Metabolic Lab Combo', category: 'Lab Diagnostics', description: 'Complete Blood Count & Glucose', included_tests: ['CBC Test', 'Fasting Glucose', 'Kidney Function'], price: 55.0, priority_bump: 2 }
-    ];
+    const cached = readCachedJson<HealthComboPackage[]>('rekov_cached_combos');
+    if (cached && cached.length > 0) return cached;
+    throw err instanceof Error ? err : new Error('Failed to load health packages');
   }
 }
 
 export async function createTicket(payload: TicketCreateRequest): Promise<QueueTicket> {
-  try {
-    const res = await fetch(`${API_BASE}/kiosk/ticket`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) throw new Error('Failed to create ticket');
-    return await res.json();
-  } catch (err) {
-    const randomCode = payload.department_id.substring(4, 7).toUpperCase();
-    const tokenNum = `${randomCode}-${Math.floor(100 + Math.random() * 900)}`;
-    return {
-      ticket_id: `tck-local-${Date.now()}`,
-      token_number: tokenNum,
-      department_id: payload.department_id,
-      department_name: payload.department_id.replace('dep_', '').toUpperCase() + ' Clinic',
-      doctor_name: payload.doctor_id ? 'Dr. Marcus Vance' : 'Duty Specialist',
-      room_number: 'Room 101',
-      patient_name: payload.patient.full_name,
-      patient_phone: payload.patient.phone || '',
-      status: 'WAITING',
-      priority_level: payload.vitals && payload.vitals.pain_score > 6 ? 'EMERGENCY' : 'STANDARD',
-      triage_score: payload.vitals ? payload.vitals.pain_score : 2,
-      combos_selected: payload.combo_package_ids.length > 0 ? ['Vitals & BP Screening Combo'] : [],
-      total_fee: 35.0,
-      created_at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-      estimated_call_time: '~5 mins'
-    };
+  const baseUrl = getApiBase();
+  const res = await fetch(`${baseUrl}/kiosk/ticket`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) {
+    let detail = `Failed to create ticket (${res.status})`;
+    try {
+      const errJson = await res.json();
+      if (Array.isArray(errJson?.detail)) {
+        detail = errJson.detail
+          .map((d: { loc?: unknown[]; msg?: string }) => {
+            const field = Array.isArray(d.loc) ? d.loc.slice(1).join('.') : '';
+            return field ? `${field}: ${d.msg || 'invalid'}` : (d.msg || 'invalid');
+          })
+          .join('; ');
+      } else if (errJson?.detail) {
+        detail = String(errJson.detail);
+      }
+    } catch {}
+    throw new Error(detail);
   }
+  const ticket: QueueTicket = await res.json();
+  writeCachedJson('current_ticket', ticket);
+  return ticket;
 }
 
 export async function getTicketStatus(ticketId: string): Promise<QueueTicket> {
   const baseUrl = getApiBase();
   try {
-    const res = await fetch(`${baseUrl}/receptionist/tickets/search?q=${encodeURIComponent(ticketId)}`, { cache: 'no-store' });
+    const res = await fetch(`${baseUrl}/receptionist/tickets/search?query=${encodeURIComponent(ticketId)}`, { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       const tickets: QueueTicket[] = data.tickets ?? data ?? [];
@@ -108,51 +140,67 @@ export async function getTicketStatus(ticketId: string): Promise<QueueTicket> {
   throw new Error(`Ticket ${ticketId} not found`);
 }
 
+export function getQueueStreamUrl(): string {
+  return `${getApiBase()}/queue/stream`;
+}
+
 export async function fetchQueueBoard(): Promise<QueueBoardResponse> {
+  const res = await fetch(`${getApiBase()}/queue/board`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Failed to fetch queue board (${res.status})`);
+  return await res.json();
+}
+
+export async function markPatientArrived(ticketId: string): Promise<QueueTicket | null> {
   try {
-    const res = await fetch(`${API_BASE}/queue/board`, { cache: 'no-store' });
-    if (!res.ok) throw new Error('Failed to fetch queue board');
+    const res = await fetch(`${getApiBase()}/rss/arrived/${encodeURIComponent(ticketId)}`, {
+      method: 'POST',
+    });
+    if (!res.ok) return null;
     return await res.json();
   } catch (err) {
-    return {
-      now_calling: {
-        ticket_id: 'demo-1',
-        token_number: 'GEN-101',
-        department_id: 'dep_gen',
-        department_name: 'General Clinic',
-        doctor_name: 'Dr. Marcus Vance',
-        room_number: 'Room 101',
-        patient_name: 'Alex Mercer',
-        status: 'NOW_CALLING',
-        priority_level: 'STANDARD',
-        triage_score: 2,
-        combos_selected: ['Vitals Combo'],
-        total_fee: 50.0,
-        created_at: '19:40:00',
-        estimated_call_time: 'Now'
-      },
-      recently_called: [],
-      waiting_queue: [
-        {
-          ticket_id: 'demo-2',
-          token_number: 'CARD-102',
-          department_id: 'dep_card',
-          department_name: 'Cardiology',
-          doctor_name: 'Dr. Elena Rostova',
-          room_number: 'Room 204',
-          patient_name: 'Sophia Martinez',
-          status: 'WAITING',
-          priority_level: 'URGENT',
-          triage_score: 6,
-          combos_selected: ['Express Cardiac Shield'],
-          total_fee: 110.0,
-          created_at: '19:42:00',
-          estimated_call_time: '6 mins'
-        }
-      ],
-      completed_today: 18,
-      average_wait_minutes: 5
-    };
+    console.error('Mark arrived error:', err);
+    return null;
+  }
+}
+
+export async function recallPatientNow(ticketId: string): Promise<any> {
+  try {
+    const res = await fetch(`${getApiBase()}/rss/recall/${encodeURIComponent(ticketId)}`, {
+      method: 'POST',
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (err) {
+    console.error('Recall error:', err);
+    return null;
+  }
+}
+
+export async function skipAndPromoteTicket(ticketId: string): Promise<any> {
+  try {
+    const res = await fetch(`${getApiBase()}/rss/skip/${encodeURIComponent(ticketId)}`, {
+      method: 'POST',
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (err) {
+    console.error('Skip & promote error:', err);
+    return null;
+  }
+}
+
+export async function seedDemoQueue1234(clearExisting = true): Promise<any> {
+  try {
+    const res = await fetch(`${getApiBase()}/rss/demo-1234`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clear_existing: clearExisting }),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (err) {
+    console.error('Seed demo queue error:', err);
+    return null;
   }
 }
 

@@ -1,14 +1,54 @@
 import os
 import asyncio
 import concurrent.futures
+import threading
+from collections import OrderedDict
+from pathlib import Path
 import requests
 import edge_tts
 from dotenv import load_dotenv
 
-load_dotenv()
+for _env_cand in (
+    Path(__file__).resolve().parents[4] / ".env",
+    Path(__file__).resolve().parents[3] / ".env",
+):
+    if _env_cand.is_file():
+        load_dotenv(_env_cand)
 
-ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY")
-DEFAULT_ELEVEN_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"  # Multilingual voice
+import time
+
+# Free-tier compatible built-in voice (Sarah - warm, calm hospital concierge, multilingual flash_v2_5)
+DEFAULT_ELEVEN_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID") or "EXAVITQu4vr4xnSDxMaL"
+_edge_tts_cooldown_until = 0.0
+_elevenlabs_cooldown_until = 0.0
+_tts_cache: "OrderedDict[tuple[str, str, str], bytes]" = OrderedDict()
+_tts_cache_lock = threading.Lock()
+_MAX_TTS_CACHE = 128
+
+
+def get_elevenlabs_api_key() -> str:
+    """Resolve active ElevenLabs API key dynamically from env or app settings."""
+    key = (os.getenv("ELEVENLABS_API_KEY") or os.getenv("ELEVENLABS_KEY") or "").strip()
+    if not key:
+        try:
+            from app.core.config import settings
+            key = (
+                getattr(settings, "ELEVENLABS_API_KEY", "")
+                or settings.CONFIG.get("ELEVENLABS_API_KEY", "")
+                or settings.CONFIG.get("elevenlabs_key", "")
+                or ""
+            ).strip()
+        except Exception:
+            key = ""
+    if not key or len(key) < 12 or key.upper().startswith(("YOUR_", "PLACEHOLDER")):
+        return ""
+    return key
+
+
+def get_elevenlabs_voice_id() -> str:
+    """Return configured built-in ElevenLabs voice ID."""
+    v = (os.getenv("ELEVENLABS_VOICE_ID") or DEFAULT_ELEVEN_VOICE_ID or "").strip()
+    return v if v else "EXAVITQu4vr4xnSDxMaL"
 
 def _detect_language(text: str) -> str:
     """Detect if text contains Devanagari or regional Indian scripts, or Hinglish patterns."""
@@ -50,6 +90,10 @@ async def _stream_edge_tts(text: str, voice: str) -> bytes:
 
 def generate_edge_tts_audio(text: str, voice: str | None = None) -> bytes | None:
     """Generate high-definition neural Indian English / Hindi voice audio using Edge-TTS."""
+    global _edge_tts_cooldown_until
+    if time.monotonic() < _edge_tts_cooldown_until:
+        return None
+
     clean = _clean_tts_text(text)
     if not clean:
         return None
@@ -71,43 +115,74 @@ def generate_edge_tts_audio(text: str, voice: str | None = None) -> bytes | None
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             return pool.submit(asyncio.run, _stream_edge_tts(clean, voice)).result(timeout=2)
     except Exception as e:
-        print(f"[TTS] Edge-TTS generation error: {e}")
+        print(f"[TTS] Edge-TTS generation error (cooling down 120s): {e}")
+        _edge_tts_cooldown_until = time.monotonic() + 120.0
         return None
+
+def _request_elevenlabs_tts(api_key: str, target_voice: str, clean_text: str) -> requests.Response:
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{target_voice}"
+    headers = {
+        "Accept": "audio/mpeg",
+        "Content-Type": "application/json",
+        "xi-api-key": api_key,
+    }
+    data = {
+        "text": clean_text,
+        "model_id": "eleven_flash_v2_5",
+        "voice_settings": {
+            "stability": 0.55,
+            "similarity_boost": 0.78,
+        },
+    }
+    return requests.post(url, json=data, headers=headers, timeout=6)
+
 
 def generate_tts_audio(text: str, voice_id: str | None = None) -> bytes | None:
     """
     Dual-layer TTS:
-    1. Uses ElevenLabs if API key is provided and functional.
-    2. Falls back seamlessly to Edge-TTS Neural Voices (hi-IN-SwaraNeural & en-IN-NeerjaNeural).
+    1. Uses ElevenLabs Flash v2.5 (low-latency multilingual EN-IN / HI) with in-memory prompt caching.
+    2. Falls back to Edge-TTS Neural Voices if ElevenLabs is unconfigured or cooling down.
     """
+    global _elevenlabs_cooldown_until
     clean = _clean_tts_text(text)
     if not clean:
         return None
 
-    # Try ElevenLabs ONLY if a real API key is configured
-    if ELEVENLABS_API_KEY and len(ELEVENLABS_API_KEY) > 10 and not ELEVENLABS_API_KEY.startswith("YOUR_"):
-        target_voice = voice_id or DEFAULT_ELEVEN_VOICE_ID
-        url = f"https://api.elevenlabs.io/v1/text-to-speech/{target_voice}"
-        headers = {
-            "Accept": "audio/mpeg",
-            "Content-Type": "application/json",
-            "xi-api-key": ELEVENLABS_API_KEY
-        }
-        data = {
-            "text": clean,
-            "model_id": "eleven_multilingual_v2",
-            "voice_settings": {
-                "stability": 0.5,
-                "similarity_boost": 0.75
-            }
-        }
-        try:
-            response = requests.post(url, json=data, headers=headers, timeout=12)
-            if response.status_code == 200:
-                return response.content
-            print(f"[TTS] ElevenLabs Error: {response.status_code} - {response.text}")
-        except Exception as e:
-            print(f"[TTS] ElevenLabs Connection Error: {e}")
+    api_key = get_elevenlabs_api_key()
+    if api_key and time.monotonic() >= _elevenlabs_cooldown_until:
+        default_voice = get_elevenlabs_voice_id()
+        target_voice = (voice_id or "").strip() or default_voice
+        cache_key = (target_voice, "eleven_flash_v2_5", clean)
 
-    # Fallback to high-quality Microsoft Edge Neural TTS
+        with _tts_cache_lock:
+            cached = _tts_cache.get(cache_key)
+            if cached:
+                _tts_cache.move_to_end(cache_key)
+                return cached
+
+        try:
+            response = _request_elevenlabs_tts(api_key, target_voice, clean)
+            # If caller requested a paid-library voice on a free key, retry seamlessly with built-in default voice
+            if response.status_code == 402 and target_voice != default_voice:
+                response = _request_elevenlabs_tts(api_key, default_voice, clean)
+                cache_key = (default_voice, "eleven_flash_v2_5", clean)
+
+            if response.status_code == 200 and response.content:
+                if len(clean) <= 260:
+                    with _tts_cache_lock:
+                        _tts_cache[cache_key] = response.content
+                        if len(_tts_cache) > _MAX_TTS_CACHE:
+                            _tts_cache.popitem(last=False)
+                return response.content
+
+            print(f"[TTS] ElevenLabs Error (cooling down): {response.status_code} - {response.text[:250]}")
+            if response.status_code in (401, 402, 403):
+                _elevenlabs_cooldown_until = time.monotonic() + 300.0
+            else:
+                _elevenlabs_cooldown_until = time.monotonic() + 45.0
+        except Exception as e:
+            print(f"[TTS] ElevenLabs Connection Error (cooling down 60s): {e}")
+            _elevenlabs_cooldown_until = time.monotonic() + 60.0
+
+    # Fallback to Microsoft Edge Neural TTS
     return generate_edge_tts_audio(clean, voice=voice_id)

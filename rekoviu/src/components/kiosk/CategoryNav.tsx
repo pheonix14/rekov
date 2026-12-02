@@ -44,7 +44,7 @@ export const CategoryNav: React.FC<CategoryNavProps> = ({ departments, selectedI
           text-align: center;
           cursor: pointer;
           border-radius: 12px;
-          padding: 26px 18px;
+          padding: 10px 12px;
           transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
           outline: none;
         }
@@ -87,8 +87,8 @@ export const CategoryNav: React.FC<CategoryNavProps> = ({ departments, selectedI
         className="category-scroll-container"
         style={{ 
           display: 'grid', 
-          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', 
-          gap: 16
+          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', 
+          gap: 9
         }}
       >
         {departments.map((dep) => {
@@ -115,8 +115,8 @@ export const CategoryNav: React.FC<CategoryNavProps> = ({ departments, selectedI
               }}
             >
               <span style={{
-                fontSize: 32,
-                marginBottom: 10,
+                fontSize: 20,
+                marginBottom: 3,
                 color: isSelected ? '#ff2d55' : '#ffffff',
                 filter: isSelected ? 'drop-shadow(0 0 8px rgba(217,22,54,0.6))' : 'none',
                 transition: 'color 0.2s'
@@ -125,20 +125,20 @@ export const CategoryNav: React.FC<CategoryNavProps> = ({ departments, selectedI
               </span>
               <h3 style={{
                 fontFamily: "'Space Grotesk'",
-                fontSize: 'clamp(17px, 1.7vw, 21px)',
+                fontSize: 'clamp(14.5px, 1.35vw, 18px)',
                 fontWeight: 700,
                 color: '#ffffff',
                 letterSpacing: '0.02em',
-                marginBottom: 6,
+                marginBottom: 2,
                 textShadow: '0 1px 2px rgba(0,0,0,0.8)'
               }}>
                 {dep.name}
               </h3>
               <p style={{
                 fontFamily: "'Space Grotesk'",
-                fontSize: 'clamp(13px, 1.35vw, 16px)',
+                fontSize: 'clamp(11.5px, 1.05vw, 13px)',
                 color: '#d1d5db',
-                lineHeight: 1.45,
+                lineHeight: 1.28,
                 fontWeight: 400,
                 textShadow: '0 1px 2px rgba(0,0,0,0.6)'
               }}>
@@ -149,12 +149,12 @@ export const CategoryNav: React.FC<CategoryNavProps> = ({ departments, selectedI
                   className="wait-badge"
                   style={{
                     position: 'absolute',
-                    top: 10,
-                    right: 10,
+                    top: 7,
+                    right: 8,
                     fontFamily: "'Space Grotesk'",
-                    fontSize: 'clamp(11px, 1.1vw, 14px)',
+                    fontSize: 'clamp(10.5px, 1vw, 13px)',
                     fontWeight: 700,
-                    padding: '3px 9px',
+                    padding: '2px 7px',
                     background: 'rgba(0, 0, 0, 0.85)',
                     border: '1px solid rgba(255, 255, 255, 0.22)',
                     borderRadius: 6,

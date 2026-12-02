@@ -101,6 +101,26 @@ async def analyze_voice_audio(file: UploadFile = File(...)):
         print("Voice Processing Error:", str(e))
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@router.post("/scan-document")
+async def scan_kiosk_document(file: UploadFile = File(...)):
+    """Scan an uploaded or camera-captured document/card, classify it, and extract auto-fill details."""
+    try:
+        file_bytes = await file.read()
+        if not file_bytes:
+            raise HTTPException(status_code=400, detail="Empty file")
+        from app.services.document_scanner import scan_document_bytes
+        return scan_document_bytes(
+            file_bytes=file_bytes,
+            filename=file.filename or "document.jpg",
+            content_type=file.content_type or "",
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        print("Document Scan Error:", str(e))
+        raise HTTPException(status_code=500, detail=str(e))
+
 @router.get("/history", response_model=List[QueueTicket])
 def get_patient_history(lookup: str):
     from app.core.database import SessionLocal, TicketModel

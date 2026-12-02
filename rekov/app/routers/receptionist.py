@@ -33,12 +33,49 @@ try:
 except Exception:
     pass
 
-def _log_receptionist_action(action: str, details: str = ""):
+AUDIT_JSONL_FILE = os.path.join(LOGS_DIR, "audit_history.jsonl")
+MENU_CONFIG_FILE = os.path.join(RECEPTIONIST_DIR, "menu_config.json")
+
+DEFAULT_RECEPTIONIST_MENU = [
+    {"id": "queue", "label": "Live Queue & Sync", "group": "OPERATIONS", "pinned": True, "visible": True, "editable": False},
+    {"id": "history", "label": "History & Audit Log", "group": "OPERATIONS", "pinned": True, "visible": True, "editable": False},
+    {"id": "rdbmanager", "label": "RDB Manager & Analyzer", "group": "DATA & CSV", "pinned": True, "visible": True, "editable": False},
+    {"id": "files", "label": "File Manager", "group": "DATA & CSV", "pinned": False, "visible": True, "editable": False},
+    {"id": "scan", "label": "Scan Patient QR", "group": "OPERATIONS", "pinned": False, "visible": True, "editable": False},
+    {"id": "timetable", "label": "Doctor Timetables", "group": "STAFF", "pinned": False, "visible": True, "editable": False},
+    {"id": "departments", "label": "Dept Staff & Logins", "group": "STAFF", "pinned": False, "visible": True, "editable": False},
+    {"id": "backup", "label": "Offline Backup", "group": "DATA & CSV", "pinned": False, "visible": True, "editable": False},
+]
+
+
+def _log_receptionist_action(
+    action: str,
+    details: str = "",
+    actor: str = "RECEPTIONIST",
+    entity: str = "",
+    before: str = "",
+    after: str = "",
+):
+    ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     try:
         log_file = os.path.join(LOGS_DIR, "receptionist_activity.log")
-        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with open(log_file, "a", encoding="utf-8") as f:
-            f.write(f"[{ts}] {action} - {details}\n")
+            f.write(f"[{ts}] [{actor}] {action} {f'({entity}) ' if entity else ''}- {details}\n")
+    except Exception:
+        pass
+    try:
+        entry = {
+            "id": f"aud_{uuid.uuid4().hex[:8]}",
+            "timestamp": ts,
+            "actor": actor or "RECEPTIONIST",
+            "action": action,
+            "entity": entity or "",
+            "before": before or "",
+            "after": after or "",
+            "details": details or "",
+        }
+        with open(AUDIT_JSONL_FILE, "a", encoding="utf-8") as jf:
+            jf.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
         pass
 
@@ -88,6 +125,33 @@ class TicketStatusUpdate(BaseModel):
 class PatientUpdateRequest(BaseModel):
     patient_name: Optional[str] = None
     patient_phone: Optional[str] = None
+
+class AuditEventRequest(BaseModel):
+    action: str
+    details: str = ""
+    actor: str = "RECEPTIONIST"
+    entity: str = ""
+    before: str = ""
+    after: str = ""
+
+class MenuItemConfig(BaseModel):
+    id: str
+    label: str
+    group: str = "OPERATIONS"
+    pinned: bool = False
+    visible: bool = True
+    editable: bool = False
+    target_tab: Optional[str] = None
+    note: Optional[str] = None
+
+class MenuConfigPayload(BaseModel):
+    items: List[MenuItemConfig]
+    autosave_enabled: bool = True
+
+class ReceptionistAiQueryRequest(BaseModel):
+    query: str
+    history: Optional[List[Dict[str, str]]] = None
+    use_qwen: Optional[bool] = True
 
 @router.get("/doctors", response_model=List[Doctor])
 def get_doctors():
@@ -161,6 +225,101 @@ def get_live_tickets():
     finally:
         db.close()
 
+def _load_all_tickets_resilient() -> tuple[List[dict], str]:
+    """Collect tickets from SQLite first, then fallback across offline JSON & receipts.csv."""
+    by_key: Dict[str, dict] = {}
+    source_used = "sqlite"
+
+    db = SessionLocal()
+    try:
+        rows = db.query(TicketModel).order_by(TicketModel.id.desc()).all()
+        for r in rows:
+            schema = queue_service._model_to_schema(r)
+            item = schema.dict() if hasattr(schema, "dict") else dict(schema.__dict__)
+            key = item.get("ticket_id") or item.get("token_number")
+            if key:
+                by_key[key] = item
+    except Exception:
+        source_used = "json_archive_fallback"
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+    backup_offline_dir = os.path.join(ROOT_DIR, "data", "backup_offline")
+    for folder, tag in ((TICKETS_DIR, "receptionist_json"), (backup_offline_dir, "offline_backup_json")):
+        if not os.path.isdir(folder):
+            continue
+        for fname in os.listdir(folder):
+            if not fname.endswith(".json"):
+                continue
+            fp = os.path.join(folder, fname)
+            try:
+                data = json.loads(open(fp, encoding="utf-8").read())
+                if isinstance(data, dict) and (data.get("ticket_id") or data.get("token_number")):
+                    key = data.get("ticket_id") or data.get("token_number")
+                    if key not in by_key:
+                        by_key[key] = data
+                        if source_used == "sqlite" and not by_key:
+                            source_used = tag
+                elif isinstance(data, list):
+                    for row in data:
+                        if isinstance(row, dict) and (row.get("ticket_id") or row.get("token_number")):
+                            key = row.get("ticket_id") or row.get("token_number")
+                            by_key.setdefault(key, row)
+            except Exception:
+                continue
+
+    receipts_csv = os.path.join(DATA_DIR, "receipts.csv")
+    if os.path.isfile(receipts_csv):
+        try:
+            with open(receipts_csv, mode="r", encoding="utf-8", errors="replace") as f:
+                for row in csv.DictReader(f):
+                    key = row.get("ticket_id") or row.get("token_number")
+                    if key and key not in by_key:
+                        by_key[key] = {
+                            "ticket_id": row.get("ticket_id", key),
+                            "token_number": row.get("token_number", key),
+                            "patient_name": row.get("patient_name", "Walk-in"),
+                            "patient_phone": row.get("patient_phone", ""),
+                            "department_id": row.get("department_id", ""),
+                            "department_name": row.get("department_name", row.get("department_id", "")),
+                            "doctor_name": row.get("doctor_name", ""),
+                            "status": row.get("status", "ARCHIVED"),
+                            "total_fee": float(row.get("total_fee", 0) or 0),
+                            "created_at": row.get("created_at", ""),
+                            "synced": str(row.get("synced", "")).lower() == "true",
+                        }
+            if source_used != "sqlite" and not by_key:
+                source_used = "receipts_csv_fallback"
+        except Exception:
+            pass
+
+    tickets = list(by_key.values())
+    tickets.sort(key=lambda t: str(t.get("created_at") or ""), reverse=True)
+    return tickets, source_used
+
+
+@router.get("/tickets/all")
+def get_all_tickets_resilient():
+    """Return merged tickets across SQLite and offline JSON/CSV fallback stores."""
+    tickets, source = _load_all_tickets_resilient()
+    return {"source": source, "count": len(tickets), "tickets": tickets}
+
+
+@router.post("/ai-helper")
+def receptionist_ai_helper(req: ReceptionistAiQueryRequest):
+    """Natural-language AI Helper & Qwen Whole-Database Q&A endpoint for ReceptionistMiniQwenChat."""
+    from app.services.receptionist_ai import handle_receptionist_ai_query
+    res = handle_receptionist_ai_query(
+        req.query,
+        history=req.history,
+        prefer_qwen=True if req.use_qwen is None else bool(req.use_qwen),
+    )
+    _log_receptionist_action("AI_HELPER_QUERY", f"query='{req.query[:80]}' intent={res.get('intent')} source={res.get('source')}")
+    return res
+
 @router.get("/tickets/history", response_model=List[QueueTicket])
 def get_ticket_history(limit: int = 50):
     db = SessionLocal()
@@ -176,11 +335,12 @@ def search_tickets(query: str = Query(..., min_length=1)):
     db = SessionLocal()
     try:
         q = query.strip()
-        # Search by ticket ID or token number
+        # Search by ticket ID, token number, patient name, or registration ref
         tickets = db.query(TicketModel).filter(
-            (TicketModel.ticket_id.ilike(f"%{q}%")) | 
+            (TicketModel.ticket_id.ilike(f"%{q}%")) |
             (TicketModel.token_number.ilike(f"%{q}%")) |
-            (TicketModel.patient_name.ilike(f"%{q}%"))
+            (TicketModel.patient_name.ilike(f"%{q}%")) |
+            (TicketModel.promotion_note.ilike(f"%{q}%"))
         ).all()
         
         # Search by phone number (strip spaces or special chars)
@@ -200,10 +360,29 @@ def search_tickets(query: str = Query(..., min_length=1)):
 def resolve_ticket(ticket_id: str, req: TicketStatusUpdate):
     if req.status not in ["SUCCESS", "FAILED", "WAITING", "COMPLETED"]:
         raise HTTPException(status_code=400, detail="Invalid status")
-        
+
+    prev_status = ""
+    db = SessionLocal()
+    try:
+        prev_row = db.query(TicketModel).filter(TicketModel.ticket_id == ticket_id).first()
+        if prev_row:
+            prev_status = prev_row.status or ""
+    except Exception:
+        pass
+    finally:
+        db.close()
+
     t = queue_service.update_status(ticket_id, req.status)
     if not t:
         raise HTTPException(status_code=404, detail="Ticket not found")
+    _archive_ticket_to_receptionist(t.dict() if hasattr(t, "dict") else t.__dict__)
+    _log_receptionist_action(
+        "TICKET_STATUS_CHANGE",
+        f"{t.token_number} ({t.patient_name}) status updated to {req.status}",
+        entity=t.token_number,
+        before=prev_status,
+        after=req.status,
+    )
     return t
 
 @router.put("/patients/{ticket_id}", response_model=QueueTicket)
@@ -216,22 +395,144 @@ def update_patient_details(ticket_id: str, req: PatientUpdateRequest):
             
         if not t:
             raise HTTPException(status_code=404, detail="Ticket/Patient not found")
-            
-        if req.patient_name:
-            t.patient_name = req.patient_name
-        if req.patient_phone:
-            t.patient_phone = req.patient_phone
+
+        before_snapshot = f"{t.patient_name} | {t.patient_phone}"
+        if req.patient_name is not None and req.patient_name.strip():
+            t.patient_name = req.patient_name.strip()
+        if req.patient_phone is not None:
+            t.patient_phone = req.patient_phone.strip()
             
         t.synced = False
         db.add(t)
         db.commit()
         db.refresh(t)
         schema_t = queue_service._model_to_schema(t)
+        after_snapshot = f"{t.patient_name} | {t.patient_phone}"
         _archive_ticket_to_receptionist(schema_t.dict() if hasattr(schema_t, 'dict') else schema_t.__dict__)
-        _log_receptionist_action("PATIENT_UPDATE", f"Updated details for ticket {ticket_id}")
+        _log_receptionist_action(
+            "PATIENT_AUTOSAVE",
+            f"Saved patient record for {t.token_number}",
+            entity=t.token_number,
+            before=before_snapshot,
+            after=after_snapshot,
+        )
         return schema_t
     finally:
         db.close()
+
+
+# =============================================================================
+#  RECEPTIONIST BURGER MENU CONFIG & STRUCTURED AUDIT LOGGER
+# =============================================================================
+
+@router.get("/menu-config")
+def get_receptionist_menu_config():
+    """Return editable receptionist burger menu items with fallback to defaults."""
+    if os.path.isfile(MENU_CONFIG_FILE):
+        try:
+            with open(MENU_CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("items"), list) and data["items"]:
+                data["items"] = [
+                    it for it in data["items"]
+                    if it.get("id") != "ai" and it.get("target_tab") != "ai"
+                ]
+                return data
+        except Exception:
+            pass
+    return {"items": DEFAULT_RECEPTIONIST_MENU, "autosave_enabled": True, "updated_at": None}
+
+
+@router.put("/menu-config")
+def save_receptionist_menu_config(payload: MenuConfigPayload):
+    """Persist receptionist burger menu customization (labels, order, pinned tabs)."""
+    now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    data = {
+        "items": [item.dict() for item in payload.items],
+        "autosave_enabled": payload.autosave_enabled,
+        "updated_at": now_ts,
+    }
+    with open(MENU_CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    _log_receptionist_action(
+        "MENU_CONFIG_AUTOSAVE",
+        f"Saved receptionist burger menu configuration ({len(data['items'])} items)",
+        entity="menu_config.json",
+    )
+    return data
+
+
+@router.get("/audit-logs")
+def get_receptionist_audit_logs(
+    limit: int = Query(150, ge=1, le=500),
+    action: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+):
+    """Return chronological structured audit log records (newest first)."""
+    entries: List[dict] = []
+    if os.path.isfile(AUDIT_JSONL_FILE):
+        try:
+            with open(AUDIT_JSONL_FILE, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entries.append(json.loads(line))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    # Fallback: parse plain activity log if audit JSONL is empty
+    if not entries:
+        legacy_log = os.path.join(LOGS_DIR, "receptionist_activity.log")
+        if os.path.isfile(legacy_log):
+            try:
+                with open(legacy_log, "r", encoding="utf-8", errors="replace") as f:
+                    for idx, line in enumerate(f):
+                        line = line.strip()
+                        if not line:
+                            continue
+                        entries.append({
+                            "id": f"leg_{idx}",
+                            "timestamp": line[1:20] if line.startswith("[") else "",
+                            "actor": "RECEPTIONIST",
+                            "action": "LEGACY_LOG",
+                            "entity": "",
+                            "before": "",
+                            "after": "",
+                            "details": line,
+                        })
+            except Exception:
+                pass
+
+    entries.reverse()
+    if action and action != "ALL":
+        act_u = action.upper()
+        entries = [e for e in entries if act_u in str(e.get("action", "")).upper()]
+    if search and search.strip():
+        q = search.strip().lower()
+        entries = [
+            e for e in entries
+            if q in f"{e.get('action', '')} {e.get('entity', '')} {e.get('details', '')} {e.get('before', '')} {e.get('after', '')}".lower()
+        ]
+
+    return {"total": len(entries), "logs": entries[:limit]}
+
+
+@router.post("/audit-logs")
+def create_receptionist_audit_log(req: AuditEventRequest):
+    """Record a custom structured audit log event from the Receptionist Control Desk."""
+    _log_receptionist_action(
+        req.action,
+        req.details,
+        actor=req.actor,
+        entity=req.entity,
+        before=req.before,
+        after=req.after,
+    )
+    return {"status": "ok"}
 
 
 # =============================================================================
@@ -620,6 +921,14 @@ def save_rdb_csv_table(req: RdbTableSaveRequest):
     _log_receptionist_action("RDB_TABLE_SAVED", f"Saved {len(req.rows)} rows to rdbmanager/{clean_name}")
     return {"status": "ok", "filename": clean_name, "rows_saved": len(req.rows)}
 
+def _recalculate_dept_doctor_counts():
+    """Keep active_doctors_count on every Department synchronized with live doctors."""
+    for dep in queue_service.departments.values():
+        dep.active_doctors_count = sum(
+            1 for d in queue_service.doctors.values() if d.department_id == dep.id and d.is_available
+        )
+
+
 @router.post("/rdb/doctors", response_model=Doctor)
 def rdb_create_doctor(req: RdbDoctorRequest):
     """Add a new customizable doctor and persist to CSV & RDB Manager."""
@@ -643,6 +952,7 @@ def rdb_create_doctor(req: RdbDoctorRequest):
         shift_schedule=req.shift_schedule,
     )
     queue_service.doctors[doc_id] = new_doc
+    _recalculate_dept_doctor_counts()
     queue_service.save_data()
     _log_receptionist_action("RDB_DOCTOR_ADDED", f"Added {new_doc.name} ({doc_id}) Fee={new_doc.consultation_fee}")
     return new_doc
@@ -668,6 +978,7 @@ def rdb_update_doctor(doc_id: str, req: RdbDoctorRequest):
     existing.arrival_time = req.arrival_time
     existing.shift_schedule = req.shift_schedule
 
+    _recalculate_dept_doctor_counts()
     queue_service.save_data()
     _log_receptionist_action("RDB_DOCTOR_UPDATED", f"Updated {existing.name} ({doc_id}) Fee={existing.consultation_fee}")
     return existing
@@ -678,6 +989,7 @@ def rdb_delete_doctor(doc_id: str):
     if doc_id not in queue_service.doctors:
         raise HTTPException(status_code=404, detail="Doctor not found")
     removed = queue_service.doctors.pop(doc_id)
+    _recalculate_dept_doctor_counts()
     queue_service.save_data()
     _log_receptionist_action("RDB_DOCTOR_DELETED", f"Deleted doctor {removed.name} ({doc_id})")
     return {"status": "ok", "deleted_id": doc_id}

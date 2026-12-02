@@ -23,19 +23,19 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
   const isSpeaking = isCallActive && callStatus === 'AI_SPEAKING';
   const isThinking = isCallActive && callStatus === 'AI_THINKING';
 
-  // State label according to user specification: GREEN ONLY WHEN IT CAN HEAR ME
-  let labelText = '- tap tap.';
+  // State label: GREEN ONLY WHEN ACTIVE AND HEARING USER; calm STANDBY waiting for "start chat"
+  let labelText = 'say "yes yes yes"';
   let dotColor = '#94a3b8';
   let badgeBorder = 'rgba(255, 255, 255, 0.15)';
   let badgeBg = 'rgba(16, 18, 22, 0.94)';
 
-  if (isCallActive) {
-    if (isMuted) {
-      labelText = 'muted .';
-      dotColor = '#ff3b30';
-      badgeBorder = 'rgba(255, 59, 48, 0.5)';
-      badgeBg = 'rgba(25, 12, 12, 0.94)';
-    } else if (isSpeaking) {
+  if (isMuted) {
+    labelText = 'mic muted';
+    dotColor = '#ff3b30';
+    badgeBorder = 'rgba(255, 59, 48, 0.5)';
+    badgeBg = 'rgba(25, 12, 12, 0.94)';
+  } else if (isCallActive) {
+    if (isSpeaking) {
       labelText = 'speaking .';
       dotColor = '#bf5af2';
       badgeBorder = 'rgba(191, 90, 242, 0.6)';
@@ -46,7 +46,6 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
       badgeBorder = 'rgba(255, 159, 10, 0.6)';
       badgeBg = 'rgba(30, 20, 10, 0.94)';
     } else if (isHearingUser) {
-      // 🟢 GREEN ONLY WHEN IT CAN HEAR ME!
       labelText = 'hearing you .';
       dotColor = '#30d158';
       badgeBorder = 'rgba(48, 209, 88, 0.7)';
@@ -61,12 +60,13 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
 
   const handleMicClick = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!isCallActive) {
-      startCall();
-    } else if (isMuted) {
+    if (isMuted) {
       toggleMute();
+    } else if (!isCallActive) {
+      startCall();
+      onExpand();
     } else {
-      toggleCall();
+      toggleMute();
     }
   };
 
@@ -110,11 +110,14 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
         </div>
       )}
 
-      {/* Compact Top-Right Status Pill Badge: shows "- tap tap." or "listening ." */}
+      {/* Compact Top-Right Status Pill Badge: standby say "start chat" or active state */}
       <button
         type="button"
-        onClick={onExpand}
-        title="Click to expand 24/7 Voice AI Chat"
+        onClick={() => {
+          if (!isCallActive && !isMuted) startCall();
+          onExpand();
+        }}
+        title='Say "start chat" or click to open Voice AI Chat'
         style={{
           display: 'flex',
           alignItems: 'center',

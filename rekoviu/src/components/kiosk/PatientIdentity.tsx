@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useGesture } from '@/contexts/GestureContext';
+import { DocumentScannerModal, DocumentScanResult } from './DocumentScannerModal';
 
 interface PatientIdentityProps {
   name: string;
@@ -29,6 +30,8 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
   const [activeField, setActiveField] = useState<'name' | 'phone'>('name');
   const [listening, setListening] = useState(false);
   const [liveText, setLiveText] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanSummary, setScanSummary] = useState<string | null>(null);
   const recognitionRef = useRef<any>(null);
 
   // ── Voice: continuous keep-alive until field loses focus ──────────────────
@@ -154,8 +157,22 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
   // ── Physical Keyboard Support for Seamless Typing ─────────────────────────
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // If user is directly typing in an HTML input/textarea, let native event handle it
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      // Never intercept keys typed inside inputs, overlays, FloatingBoard, or Document Scanner
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if (
+        e.target instanceof Element &&
+        (e.target.closest('[role="dialog"], [data-floating-board="true"], aside[aria-label="24/7 Voice AI Assistant Overlay"]') ||
+          (e.target as HTMLElement).isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[data-floating-board="true"], [role="dialog"][aria-label="Scan Document"]')) {
         return;
       }
 
@@ -208,8 +225,8 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
     background: 'rgba(12, 13, 18, 0.94)',
     border: '1.5px solid rgba(255, 255, 255, 0.18)',
     borderRadius: 14,
-    padding: '16px 20px',
-    marginBottom: 16,
+    padding: '12px 18px',
+    marginBottom: 10,
     cursor: 'pointer',
     backdropFilter: 'blur(16px)',
     WebkitBackdropFilter: 'blur(16px)',
@@ -332,7 +349,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
         minWidth: 320,
         background: 'rgba(255,255,255,0.04)',
         border: '1px solid var(--border-color)',
-        padding: '28px 28px',
+        padding: '14px 20px',
         borderRadius: 20,
         boxShadow: '0 12px 40px rgba(0,0,0,0.5)',
         display: 'flex',
@@ -343,24 +360,24 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
       }}>
 
         {/* ── Header ── */}
-        <div style={{ textAlign: 'center', marginBottom: 20 }}>
+        <div style={{ textAlign: 'center', marginBottom: 8 }}>
           <div style={{
-            width: 44,
-            height: 44,
+            width: 38,
+            height: 38,
             borderRadius: '50%',
             background: 'var(--text-primary)',
-            margin: '0 auto 12px',
+            margin: '0 auto 8px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             boxShadow: '0 0 20px rgba(255,255,255,0.2)'
           }}>
-            <span style={{ fontSize: 22, color: 'var(--bg-main)' }}>{'◈'}</span>
+            <span style={{ fontSize: 19, color: 'var(--bg-main)' }}>{'◈'}</span>
           </div>
-          <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 28, color: 'var(--text-primary)', letterSpacing: '.06em', margin: 0 }}>
+          <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 26, color: 'var(--text-primary)', letterSpacing: '.06em', margin: 0 }}>
             PATIENT DETAILS
           </h2>
-          <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(14px, 1.3vw, 16px)', color: 'var(--text-secondary)', marginTop: 6 }}>
+          <p style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(13px, 1.2vw, 15px)', color: 'var(--text-secondary)', marginTop: 4 }}>
             Enter your information to begin check-in.
           </p>
         </div>
@@ -506,34 +523,51 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
           </div>
         </div>
 
-        {/* ── ABHA Card ── */}
-        <div className="abha-card-btn" style={{
-          marginTop: 14,
-          padding: '14px 18px',
-          border: '1.5px dashed rgba(217, 22, 54, 0.4)',
-          background: 'rgba(217, 22, 54, 0.05)',
-          borderRadius: 12,
-          textAlign: 'center',
-          cursor: 'pointer',
-        }}>
+        {/* ── Scan Document ── */}
+        <button
+          type="button"
+          className="abha-card-btn"
+          onClick={() => setScannerOpen(true)}
+          style={{
+            marginTop: 8,
+            padding: '11px 16px',
+            border: '1.5px dashed rgba(217, 22, 54, 0.5)',
+            background: scanSummary ? 'rgba(48, 209, 88, 0.08)' : 'rgba(217, 22, 54, 0.06)',
+            borderColor: scanSummary ? 'rgba(48, 209, 88, 0.55)' : 'rgba(217, 22, 54, 0.5)',
+            borderRadius: 12,
+            textAlign: 'center',
+            cursor: 'pointer',
+            width: '100%',
+          }}
+        >
           <p style={{
             fontFamily: "'Space Grotesk'",
             fontSize: 'clamp(13px, 1.2vw, 15px)',
-            color: '#D91636',
+            color: scanSummary ? '#30d158' : '#D91636',
             fontWeight: 700,
-            letterSpacing: '.06em',
+            letterSpacing: '.08em',
             margin: 0
           }}>
-            SCAN ABHA CARD (OPTIONAL)
+            {scanSummary ? `SCANNED: ${scanSummary.toUpperCase()} • RESCAN DOCUMENT` : 'SCAN DOCUMENT'}
           </p>
-        </div>
+        </button>
+
+        <DocumentScannerModal
+          isOpen={scannerOpen}
+          onClose={() => setScannerOpen(false)}
+          onScanApplied={(scanRes: DocumentScanResult) => {
+            if (scanRes.patient_name) onChange('name', scanRes.patient_name);
+            if (scanRes.phone) onChange('phone', scanRes.phone);
+            setScanSummary(scanRes.document_type || 'Document');
+          }}
+        />
       </div>
 
       {/* ── RIGHT COLUMN: ON-SCREEN KEYBOARD (Stretches Right) ── */}
       <div style={{
         flex: 1,
         minWidth: 340,
-        padding: '24px 28px',
+        padding: '16px 24px',
         background: 'rgba(10, 10, 15, 0.95)',
         border: '1px solid rgba(255, 255, 255, 0.18)',
         borderRadius: 20,
@@ -544,7 +578,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
         transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
       }}>
         {/* Active field toggle pills */}
-        <div style={{ display: 'flex', gap: 12, marginBottom: 14, justifyContent: 'center' }}>
+        <div style={{ display: 'flex', gap: 12, marginBottom: 10, justifyContent: 'center' }}>
           {(['name', 'phone'] as const).map(f => {
             const active = activeField === f;
             return (
@@ -579,13 +613,13 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
           background: 'rgba(255,255,255,0.04)',
           border: '1.5px solid rgba(255,255,255,0.12)',
           borderRadius: 12,
-          padding: '12px 18px',
-          marginBottom: 16,
+          padding: '10px 16px',
+          marginBottom: 10,
           fontFamily: "'Space Grotesk'",
-          fontSize: 'clamp(18px, 1.6vw, 22px)',
+          fontSize: 'clamp(17px, 1.5vw, 20px)',
           fontWeight: 700,
           color: '#fff',
-          minHeight: 52,
+          minHeight: 44,
           letterSpacing: '.05em',
           display: 'flex',
           alignItems: 'center',
@@ -614,7 +648,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({ name, phone, o
         </div>
 
         {/* Animated Keyboard Container */}
-        <div key={activeField} className="kb-view-animated" style={{ width: '100%', height: 420 }}>
+        <div key={activeField} className="kb-view-animated" style={{ width: '100%', height: 300 }}>
           {isName ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%', height: '100%' }}>
               {/* Row 1: 10 keys */}

@@ -7,17 +7,30 @@ import time
 import base64
 import asyncio
 import threading
-from app.services.ai_voice.voice_service import generate_voice_response, get_session_history
-from app.services.ai_voice.elevenlabs_service import generate_tts_audio
+from app.services.ai_voice.voice_service import (
+    generate_voice_response,
+    get_session_history,
+    start_guided_greeting,
+)
+from app.services.ai_voice.elevenlabs_service import (
+    generate_tts_audio,
+    get_elevenlabs_api_key,
+    get_elevenlabs_voice_id,
+)
+from app.services.ai_voice.llm_brain import warm_llm_async, get_llm_status
 from app.services.ai_voice.stt_service import (
     SpeechStreamSession,
     decode_audio_to_pcm16k,
     transcribe_pcm_hybrid,
     get_vosk_model,
     is_vosk_ready,
+    is_elevenlabs_stt_ready,
+    learn_stt_correction,
+    get_learned_corrections,
+    delete_learned_correction,
 )
 
-# Warm local Vosk acoustic model in background so first utterance has zero load lag
+# Warm Vosk acoustic spotter only at boot; keep Qwen lazy-loaded on demand
 threading.Thread(target=get_vosk_model, daemon=True).start()
 
 router = APIRouter(prefix="/ai_voice", tags=["AI Voice Interface"])
@@ -26,6 +39,8 @@ class ChatRequest(BaseModel):
     session_id: Optional[str] = None
     message: str
     screen_context: Optional[dict] = None
+    history: Optional[List[dict]] = None
+    last_ticket: Optional[dict] = None
 
 class ChatMessage(BaseModel):
     role: str
@@ -37,6 +52,11 @@ class ChatResponse(BaseModel):
     action: Optional[str] = None
     action_data: Optional[dict] = None
     audio_base64: Optional[str] = None
+    is_ivr_mode: bool = False
+    backend: Optional[str] = None
+    model_used: Optional[str] = None
+    model_mode: Optional[str] = None
+    intake_stage: Optional[str] = None
 
 class TTSRequest(BaseModel):
     text: str
@@ -55,11 +75,42 @@ def synthesize_tts(request: TTSRequest):
         audio_b64 = base64.b64encode(audio_bytes).decode('utf-8')
     return TTSResponse(audio_base64=audio_b64)
 
+class GreetRequest(BaseModel):
+    session_id: Optional[str] = None
+    lang: Optional[str] = "en"
+    reset: bool = False
+
+
+@router.get("/greet")
+@router.get("/greet/")
+def get_scripted_greeting(session_id: Optional[str] = None, lang: str = "en", reset: bool = False):
+    """Return a random warm scripted greeting without loading Qwen."""
+    return start_guided_greeting(session_id=session_id, lang=lang, reset=reset)
+
+
+@router.post("/greet")
+@router.post("/greet/")
+def post_scripted_greeting(req: Optional[GreetRequest] = None):
+    """Return a random warm scripted greeting without loading Qwen."""
+    body = req or GreetRequest()
+    return start_guided_greeting(
+        session_id=body.session_id,
+        lang=body.lang or "en",
+        reset=bool(body.reset),
+    )
+
+
 @router.post("/chat", response_model=ChatResponse)
 @router.post("/chat/", response_model=ChatResponse)
 def chat_with_voice_assistant(request: ChatRequest):
     """Send a message to the AI voice assistant. Returns reply + any actions + TTS audio."""
-    result = generate_voice_response(request.session_id, request.message, screen_context=request.screen_context)
+    result = generate_voice_response(
+        request.session_id,
+        request.message,
+        screen_context=request.screen_context,
+        client_history=request.history,
+        client_last_ticket=request.last_ticket,
+    )
 
     # -- Structured terminal log --------------------------------------------------
     sid = result.get("session_id", "?")
@@ -75,21 +126,20 @@ def chat_with_voice_assistant(request: ChatRequest):
     print("-" * 60)
     # -----------------------------------------------------------------------------
 
-    # Generate TTS audio only if configured with valid key (frontend speaks immediately with zero-lag Web Speech)
+    # Frontend speakBilingualText() fetches /ai_voice/tts directly; omit duplicate synthesis here to save latency & credits
     audio_b64 = None
-    if result.get("reply"):
-        eleven_key = os.getenv("ELEVENLABS_API_KEY", "")
-        if eleven_key and len(eleven_key) > 10 and not eleven_key.startswith("YOUR_"):
-            audio_bytes = generate_tts_audio(result["reply"])
-            if audio_bytes:
-                audio_b64 = base64.b64encode(audio_bytes).decode('utf-8')
 
     return ChatResponse(
         session_id=result["session_id"],
         reply=result["reply"],
         action=result.get("action"),
         action_data=result.get("action_data"),
-        audio_base64=audio_b64
+        audio_base64=audio_b64,
+        is_ivr_mode=bool(result.get("is_ivr_mode", False)),
+        backend=result.get("backend"),
+        model_used=result.get("backend"),
+        model_mode="online" if str(result.get("backend", "")).startswith(("cloud", "online")) else "local",
+        intake_stage=result.get("intake_stage"),
     )
 
 class HistoryResponse(BaseModel):
@@ -123,12 +173,47 @@ def get_voice_keywords():
 
 @router.get("/stt-status")
 def stt_status():
-    """Verify server-side Vosk + Google STT readiness for Brave/all-browser voice input."""
+    """Verify server-side Vosk + Google STT + ElevenLabs + Qwen readiness."""
     return {
         "vosk_ready": is_vosk_ready(),
         "google_stt_ready": True,
+        "elevenlabs_tts_ready": bool(get_elevenlabs_api_key()),
+        "elevenlabs_stt_ready": is_elevenlabs_stt_ready(),
+        "elevenlabs_voice_id": get_elevenlabs_voice_id(),
         "modes": ["browser_ws", "host_mic_ws", "http_transcribe"],
+        "qwen": get_llm_status(),
     }
+
+
+@router.post("/warmup")
+@router.post("/warmup/")
+def warmup_voice_qwen():
+    """Called when Voice Chat opens ('start chat') to prepare best Qwen runtime (online or offline)."""
+    warm_llm_async()
+    return get_llm_status()
+
+
+class LearnSttRequest(BaseModel):
+    heard: str
+    corrected: str
+
+
+@router.get("/learn-stt")
+def list_learned_stt():
+    """Return learned accent/phrase corrections stored for adaptive STT."""
+    return get_learned_corrections()
+
+
+@router.post("/learn-stt")
+def add_learned_stt(req: LearnSttRequest):
+    """Teach the STT engine what a misheard phrase actually means."""
+    return learn_stt_correction(req.heard, req.corrected)
+
+
+@router.delete("/learn-stt")
+def remove_learned_stt(heard: str):
+    """Remove a learned STT correction rule."""
+    return delete_learned_correction(heard)
 
 
 @router.post("/transcribe")
@@ -157,8 +242,9 @@ async def websocket_browser_stt(websocket: WebSocket):
     Server streams back real-time RMS levels, Vosk partials, and Google/Vosk finals.
     """
     await websocket.accept()
-    lang = websocket.query_params.get("lang", "en-IN")
-    stream_session = SpeechStreamSession(lang=lang)
+    lang = websocket.query_params.get("lang", "auto")
+    listen_mode = websocket.query_params.get("mode", "wake")
+    stream_session = SpeechStreamSession(lang=lang, use_google=(listen_mode != "wake"))
     last_vad_sent = 0.0
 
     try:
@@ -166,6 +252,7 @@ async def websocket_browser_stt(websocket: WebSocket):
             "type": "ready",
             "vosk_ready": stream_session.model is not None,
             "mode": "browser_ws",
+            "listen_mode": listen_mode,
         })
 
         while True:
@@ -176,8 +263,11 @@ async def websocket_browser_stt(websocket: WebSocket):
             if msg.get("text"):
                 try:
                     ctrl = json.loads(msg["text"])
-                    if ctrl.get("type") == "config" and ctrl.get("lang"):
-                        stream_session.set_lang(ctrl["lang"])
+                    if ctrl.get("type") == "config":
+                        if ctrl.get("lang"):
+                            stream_session.set_lang(ctrl["lang"])
+                        if ctrl.get("mode") in ("wake", "chat"):
+                            stream_session.set_mode(ctrl["mode"])
                 except Exception:
                     pass
                 continue
@@ -216,24 +306,58 @@ async def websocket_browser_stt(websocket: WebSocket):
             pass
 
 
+import threading as _host_threading
+
+_host_mic_lock = _host_threading.Lock()
+_host_mic_gen = 0
+_host_mic_active = None  # tuple(stream, stop_event)
+
+
 @router.websocket("/ws/host-mic")
 async def websocket_host_mic_stt(websocket: WebSocket):
     """
     Server/Kiosk Hardware Microphone WebSocket fallback.
     Captures directly from the Windows default microphone via sounddevice
     when browser getUserMedia is restricted or unavailable.
+    Serialized across connections to prevent PortAudio Windows access violations.
     """
+    global _host_mic_gen, _host_mic_active
+
     await websocket.accept()
-    lang = websocket.query_params.get("lang", "en-IN")
-    stream_session = SpeechStreamSession(lang=lang)
+    lang = websocket.query_params.get("lang", "auto")
+    listen_mode = websocket.query_params.get("mode", "wake")
+    stream_session = SpeechStreamSession(lang=lang, use_google=(listen_mode != "wake"))
     loop = asyncio.get_running_loop()
     audio_q: asyncio.Queue = asyncio.Queue(maxsize=64)
+    stop_ev = _host_threading.Event()
     sd_stream = None
+    my_gen = 0
 
     try:
         import sounddevice as sd
 
+        with _host_mic_lock:
+            prev = _host_mic_active
+            _host_mic_active = None
+            _host_mic_gen += 1
+            my_gen = _host_mic_gen
+
+        if prev is not None:
+            old_stream, old_stop = prev
+            old_stop.set()
+            await asyncio.sleep(0.03)
+            try:
+                old_stream.stop()
+            except Exception:
+                pass
+            try:
+                old_stream.close()
+            except Exception:
+                pass
+
         def _audio_cb(indata, frames, time_info, status):
+            if stop_ev.is_set() or my_gen != _host_mic_gen or loop.is_closed():
+                return
             data = bytes(indata)
             try:
                 loop.call_soon_threadsafe(audio_q.put_nowait, data)
@@ -248,12 +372,19 @@ async def websocket_host_mic_stt(websocket: WebSocket):
             callback=_audio_cb,
         )
         sd_stream.start()
+        with _host_mic_lock:
+            if my_gen == _host_mic_gen:
+                _host_mic_active = (sd_stream, stop_ev)
         await websocket.send_json({"type": "ready", "mode": "host_mic_ws"})
 
         last_vad_sent = 0.0
-        while True:
-            # Handle optional disconnect/config without blocking audio queue
-            pcm_bytes = await audio_q.get()
+        while not stop_ev.is_set() and my_gen == _host_mic_gen:
+            # Non-blocking check for PCM or disconnect timeout so dead sockets clean up promptly
+            try:
+                pcm_bytes = await asyncio.wait_for(audio_q.get(), timeout=2.0)
+            except asyncio.TimeoutError:
+                await websocket.send_json({"type": "vad", "rms": 0.0, "speaking": False})
+                continue
             ev = await stream_session.feed_pcm(pcm_bytes)
             now = time.monotonic()
 
@@ -280,9 +411,18 @@ async def websocket_host_mic_stt(websocket: WebSocket):
         except Exception:
             pass
     finally:
+        stop_ev.set()
         if sd_stream is not None:
+            # Drain any in-flight PortAudio C callback before closing the stream
+            await asyncio.sleep(0.03)
             try:
                 sd_stream.stop()
+            except Exception:
+                pass
+            try:
                 sd_stream.close()
             except Exception:
                 pass
+        with _host_mic_lock:
+            if _host_mic_active and _host_mic_active[0] is sd_stream:
+                _host_mic_active = None

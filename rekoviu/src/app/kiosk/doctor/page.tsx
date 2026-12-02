@@ -28,7 +28,6 @@ export default function KioskDoctorPage() {
       subtitle: 'Keeping your doctor & add-on selections saved',
       fromStep: 'Doctor',
       toStep: 'Service',
-      delayMs: 420,
     });
   };
 
@@ -45,7 +44,7 @@ export default function KioskDoctorPage() {
   return (
     <KioskShell
       activeStep="doctor"
-      maxWidth="min(1500px, 96vw)"
+      maxWidth="min(1560px, 96vw)"
       backLabel="<- BACK"
       nextLabel="CONTINUE ->"
       onBack={handleBack}
@@ -55,7 +54,7 @@ export default function KioskDoctorPage() {
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fit, minmax(460px, 1fr))',
-          gap: 32,
+          gap: 18,
           alignItems: 'start',
           width: '100%',
         }}
@@ -64,10 +63,11 @@ export default function KioskDoctorPage() {
           <h2
             style={{
               fontFamily: "'Bebas Neue'",
-              fontSize: 32,
+              fontSize: 24,
               color: '#ffffff',
               letterSpacing: '.06em',
-              marginBottom: 4,
+              margin: '0 0 2px',
+              lineHeight: 1.02,
               textShadow: '0 2px 8px rgba(0,0,0,0.8)',
             }}
           >
@@ -76,9 +76,9 @@ export default function KioskDoctorPage() {
           <p
             style={{
               fontFamily: "'Space Grotesk'",
-              fontSize: 'clamp(14px, 1.4vw, 18px)',
-              color: 'rgba(255, 255, 255, 0.85)',
-              marginBottom: 20,
+              fontSize: 'clamp(12px, 1.15vw, 14px)',
+              color: 'rgba(255, 255, 255, 0.82)',
+              marginBottom: 6,
             }}
           >
             Choose your doctor or proceed with the duty specialist for fastest triage.
@@ -88,7 +88,7 @@ export default function KioskDoctorPage() {
             onClick={() => selectDoctor(null)}
             style={{
               width: '100%',
-              padding: '18px 22px',
+              padding: '10px 16px',
               textAlign: 'left',
               display: 'flex',
               justifyContent: 'space-between',
@@ -100,7 +100,7 @@ export default function KioskDoctorPage() {
               border: `2px solid ${
                 selectedDocId === null ? '#D91636' : 'rgba(255,255,255,0.18)'
               }`,
-              borderRadius: 14,
+              borderRadius: 12,
               boxShadow:
                 selectedDocId === null
                   ? '0 4px 20px rgba(217, 22, 54, 0.35)'
@@ -109,7 +109,7 @@ export default function KioskDoctorPage() {
               color: '#ffffff',
               fontFamily: "'Space Grotesk'",
               cursor: 'pointer',
-              marginBottom: 14,
+              marginBottom: 10,
               transition: 'all 0.2s ease',
             }}
           >
@@ -147,9 +147,9 @@ export default function KioskDoctorPage() {
               style={{
                 fontSize: 13,
                 fontWeight: 700,
-                color: '#30d158',
-                background: 'rgba(48, 209, 88, 0.15)',
-                border: '1px solid #30d158',
+                color: '#ff8a9e',
+                background: 'rgba(217, 22, 54, 0.14)',
+                border: '1px solid rgba(217, 22, 54, 0.45)',
                 padding: '4px 12px',
                 borderRadius: 20,
               }}

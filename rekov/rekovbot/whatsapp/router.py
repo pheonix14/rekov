@@ -3,7 +3,7 @@ from typing import Optional
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
 from app.core.database import SessionLocal, WhatsappSession
@@ -12,7 +12,11 @@ from app.services.whatsapp_service import (
     build_ticket_confirmation_message,
     check_waha_health,
     format_phone_number,
+    get_waha_qr_png,
+    request_waha_pairing_code,
     send_whatsapp_dm,
+    send_wp_json_test,
+    start_waha_session,
 )
 from rekovbot.session_manager import get_or_create_session, update_session
 
@@ -78,7 +82,7 @@ def _save_whatsapp_kiosk_session(phone: str) -> None:
 
 
 def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = None) -> str:
-    """Process an incoming WhatsApp message and reply via WAHA."""
+    """Process an incoming WhatsApp message via unified whatsapp_manager.bot + WAHA."""
     raw_text = (text or "").strip()
     lower_text = raw_text.lower()
 
@@ -87,44 +91,18 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
         send_whatsapp_dm(chat_id, reply, session=session)
         return reply
 
-    state = get_or_create_session("whatsapp", chat_id)
-
-    if lower_text in ["/start", "hi", "hello", "hey", "register", "restart"]:
-        state["step"] = "ask_name"
-        reply = (
-            "Hello! Welcome to Rekov MediVERSE Hospital Registration.\n"
-            "Please reply with your full name:"
-        )
-    elif state.get("step") == "ask_name":
-        state["name"] = raw_text.title()
-        state["step"] = "ask_phone"
-        sender_phone = _extract_sender_digits(chat_id)
-        hint = f" (or reply 'same' to use {sender_phone})" if sender_phone else ""
-        reply = f"Nice to meet you, {state['name']}. Please enter your phone number{hint}:"
-    elif state.get("step") == "ask_phone":
-        if lower_text == "same":
-            state["phone"] = _extract_sender_digits(chat_id) or raw_text
+    try:
+        from app.services.whatsapp_manager import handle_whatsapp_bot_message, reset_whatsapp_bot_session
+        if lower_text in ("/start", "restart", "new registration"):
+            res = reset_whatsapp_bot_session(chat_id)
         else:
-            state["phone"] = raw_text
-        state["step"] = "ask_symptom"
-        reply = "Great. Could you briefly describe your symptoms or reason for visit?"
-    elif state.get("step") == "ask_symptom":
-        state["symptoms"] = raw_text
-        state["step"] = "done"
-        phone_val = state.get("phone") or _extract_sender_digits(chat_id)
-        _save_whatsapp_kiosk_session(phone_val)
-        reply = (
-            f"Thank you, {state.get('name', 'Patient')}! Your MediVERSE registration is complete.\n"
-            "You can now walk up to the Kiosk and it will recognize your registration.\n"
-            "Reply 'status' anytime to check your ticket, or 'hi' to register again."
-        )
-    else:
-        reply = (
-            "You are already registered with Rekov MediVERSE!\n"
-            "Reply 'status' to check your ticket or 'hi' to start a new registration."
-        )
-
-    update_session("whatsapp", chat_id, state)
+            res = handle_whatsapp_bot_message(chat_id, raw_text)
+        reply = res.get("reply") or "Welcome to MediVERSE Hospital! Please share your full name."
+        if res.get("action") == "BOOK_TICKET":
+            _save_whatsapp_kiosk_session(_extract_sender_digits(chat_id))
+    except Exception as exc:
+        print(f"[WhatsApp] Bot bridge error: {exc}")
+        reply = "Welcome to MediVERSE Hospital! Please share your full name or reply 'status <TOKEN>'."
 
     result = send_whatsapp_dm(chat_id, reply, session=session)
     if not result.get("ok"):
@@ -138,6 +116,120 @@ def whatsapp_status():
     return check_waha_health()
 
 
+@router.post("/session/start")
+def whatsapp_session_start(session: Optional[str] = None):
+    """Ensure the configured WAHA WhatsApp session is started."""
+    res = start_waha_session(session=session)
+    if not res.get("ok"):
+        raise HTTPException(status_code=502, detail=res.get("error") or res.get("reason") or "Failed to start WAHA session")
+    return res
+
+
+@router.get("/qr")
+def whatsapp_qr_image(session: Optional[str] = None):
+    """Proxy the current WAHA WhatsApp QR PNG image without exposing X-Api-Key."""
+    ok, data, status_code = get_waha_qr_png(session=session)
+    if not ok:
+        raise HTTPException(status_code=status_code, detail=data)
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/connect", response_class=HTMLResponse)
+def whatsapp_connect_page():
+    """Simple QR-link & test-DM page served directly by MediVERSE on port 3000."""
+    return """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MediVERSE WhatsApp Connect (WAHA)</title>
+  <style>
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#0b0d12; color:#f1f5f9; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:24px; }
+    .card { width:100%; max-width:460px; background:#141821; border:1px solid #262c3a; border-radius:16px; padding:28px; box-shadow:0 20px 50px rgba(0,0,0,.5); text-align:center; }
+    h1 { margin:0 0 8px; font-size:22px; }
+    .badge { display:inline-block; padding:4px 12px; border-radius:999px; font-size:12px; font-weight:700; background:#1e293b; color:#94a3b8; margin-bottom:16px; }
+    .badge.ok { background:rgba(34,197,94,.16); color:#4ade80; }
+    .badge.warn { background:rgba(250,204,21,.16); color:#facc15; }
+    .qr-box { background:#fff; padding:14px; border-radius:12px; display:inline-block; margin:12px 0; }
+    .qr-box img { width:260px; height:260px; display:block; }
+    .row { display:flex; gap:8px; margin-top:14px; }
+    input { flex:1; padding:10px 12px; border-radius:8px; border:1px solid #334155; background:#0f172a; color:#fff; font-size:14px; }
+    button { padding:10px 16px; border:none; border-radius:8px; background:#22c55e; color:#041208; font-weight:800; cursor:pointer; }
+    button.sec { background:#2563eb; color:#fff; }
+    #log { margin-top:12px; font-size:13px; color:#cbd5e1; min-height:20px; word-break:break-word; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Rekov MediVERSE · WhatsApp</h1>
+    <div id="badge" class="badge">Checking WAHA...</div>
+    <p style="font-size:13px;color:#94a3b8;margin:0 0 10px;">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
+    <div id="qrWrap" class="qr-box" style="display:none;"><img id="qrImg" alt="WhatsApp QR" /></div>
+    <div id="controls" style="margin-top:8px;">
+      <button class="sec" onclick="startSess()">Start / Refresh QR</button>
+    </div>
+    <div class="row">
+      <input id="phone" value="7001687569" placeholder="Phone e.g. 7001687569" />
+      <button onclick="sendTest()">Send Test DM</button>
+    </div>
+    <div id="log"></div>
+  </div>
+  <script>
+    async function startSess() {
+      document.getElementById('log').textContent = 'Starting session...';
+      await fetch('/api/v1/bot/whatsapp/session/start', { method: 'POST' });
+      refresh();
+    }
+    async function sendTest() {
+      const phone = document.getElementById('phone').value.trim();
+      const log = document.getElementById('log');
+      log.textContent = 'Sending test DM...';
+      const r = await fetch('/api/v1/bot/whatsapp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone_number: phone, message: 'Hello from Rekov MediVERSE! WAHA WhatsApp integration is live.' })
+      });
+      const d = await r.json();
+      log.textContent = r.ok ? ('Sent to ' + d.chat_id) : ('Error: ' + (d.detail || JSON.stringify(d)));
+    }
+    async function refresh() {
+      try {
+        const r = await fetch('/api/v1/bot/whatsapp/status', { cache: 'no-store' });
+        const d = await r.json();
+        const badge = document.getElementById('badge');
+        const qrWrap = document.getElementById('qrWrap');
+        if (!d.reachable) {
+          badge.className = 'badge warn';
+          badge.textContent = 'WAHA OFFLINE (:3001)';
+          qrWrap.style.display = 'none';
+          return;
+        }
+        const sess = (d.sessions || [])[0];
+        const st = sess ? sess.status : 'STOPPED';
+        if (st === 'WORKING') {
+          badge.className = 'badge ok';
+          badge.textContent = 'CONNECTED · WORKING' + (sess.me && sess.me.id ? ' (' + sess.me.id.split('@')[0] + ')' : '');
+          qrWrap.style.display = 'none';
+        } else if (st === 'SCAN_QR_CODE') {
+          badge.className = 'badge warn';
+          badge.textContent = 'SCAN QR CODE TO LINK';
+          document.getElementById('qrImg').src = '/api/v1/bot/whatsapp/qr?t=' + Date.now();
+          qrWrap.style.display = 'inline-block';
+        } else {
+          badge.className = 'badge';
+          badge.textContent = 'SESSION: ' + st;
+          qrWrap.style.display = 'none';
+          if (st === 'STOPPED') { startSess(); }
+        }
+      } catch (e) {}
+    }
+    refresh();
+    setInterval(refresh, 4000);
+  </script>
+</body>
+</html>"""
+
+
 @router.post("/send")
 def send_whatsapp_message(req: SendWhatsAppDMRequest):
     """Send a WhatsApp DM via WAHA (`POST /api/sendText`)."""
@@ -147,6 +239,32 @@ def send_whatsapp_message(req: SendWhatsAppDMRequest):
         raise HTTPException(
             status_code=status_code,
             detail=result.get("error") or result.get("reason") or "Failed to send WhatsApp DM",
+        )
+    return result
+
+
+@router.post("/send-test")
+def send_wp_test_message():
+    """Send the test WhatsApp DM configured in wp.json."""
+    result = send_wp_json_test()
+    if not result.get("ok"):
+        status_code = 400 if result.get("skipped") else 502
+        raise HTTPException(
+            status_code=status_code,
+            detail=result.get("error") or result.get("reason") or "Failed to send wp.json test DM",
+        )
+    return result
+
+
+@router.post("/pair")
+def whatsapp_request_pairing_code(phone_number: Optional[str] = None, session: Optional[str] = None):
+    """Request an 8-digit WhatsApp Web pairing code using wp.json pairing_phone or passed number."""
+    result = request_waha_pairing_code(phone_number=phone_number, session=session)
+    if not result.get("ok"):
+        status_code = 400 if result.get("skipped") else 502
+        raise HTTPException(
+            status_code=status_code,
+            detail=result.get("error") or result.get("reason") or result.get("response") or "Pairing code request failed",
         )
     return result
 
@@ -231,3 +349,17 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
     except Exception as exc:
         print(f"[WAHA] Webhook error: {exc}")
         return {"status": "error", "detail": str(exc)}
+
+
+@router.get("/manager/outbox")
+def whatsapp_manager_outbox(limit: int = 50):
+    """Inspect real whatsapp_manager delivery history, attachments, and offline queue."""
+    from app.services.whatsapp_manager import get_whatsapp_manager_outbox
+    return get_whatsapp_manager_outbox(limit=limit)
+
+
+@router.post("/manager/flush")
+def whatsapp_manager_flush():
+    """Retry any queued whatsapp_manager dispatches through WAHA."""
+    from app.services.whatsapp_manager import flush_queued_whatsapp_dispatches
+    return flush_queued_whatsapp_dispatches()

@@ -17,11 +17,11 @@ export default function KioskIdentityPage() {
 
   const handleNext = () => {
     if (!isIdentityComplete) return;
-    navigateWithTransition('/kiosk/service', {
+    navigateWithTransition('/kiosk/details', {
       title: 'RECORDING PATIENT IDENTITY...',
-      subtitle: `Saving profile for ${patientName} and loading hospital services`,
+      subtitle: `Saving profile for ${patientName} and loading age, gender & documents`,
       fromStep: 'Identity',
-      toStep: 'Service',
+      toStep: 'Details',
       recordStep: 'identity',
     });
   };

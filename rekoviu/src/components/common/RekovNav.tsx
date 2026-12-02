@@ -2,7 +2,8 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { useLanguage } from '@/contexts/LanguageContext';
+import { usePathname, useRouter } from 'next/navigation';
+import { useLanguage, SUPPORTED_LANGUAGES, Language } from '@/contexts/LanguageContext';
 import { useGesture } from '@/contexts/GestureContext';
 
 const NAV_ITEMS = [
@@ -14,17 +15,62 @@ const NAV_ITEMS = [
 ];
 
 export function RekovNav({ currentModule }: { currentModule: string }) {
+  const pathname = usePathname();
+  const router = useRouter();
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [isReceptionist, setIsReceptionist] = useState(false);
   
   // Use the global LanguageContext instead of local state
-  const { lang, setLang } = useLanguage();
+  const { lang, setLang, t } = useLanguage();
   
   const { enabled: gestureEnabled, setEnabled: setGestureEnabled, status: gestureStatus } = useGesture();
   const [theme, setTheme] = useState('DARK');
   const [currency, setCurrency] = useState('INR');
+  const [aiMode, setAiMode] = useState<'local' | 'huggingface' | 'simple'>('local');
   const [hfToken, setHfToken] = useState('');
+
+  const getApiUrl = () => {
+    if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
+    if (typeof window !== 'undefined') return `${window.location.origin}/api/v1`;
+    return 'http://localhost:3000/api/v1';
+  };
+
+  useEffect(() => {
+    const syncRole = () => {
+      try {
+        setIsReceptionist(
+          localStorage.getItem('user_role') === 'RECEPTIONIST' ||
+          Boolean(pathname && pathname.startsWith('/receptionist'))
+        );
+      } catch {
+        setIsReceptionist(Boolean(pathname && pathname.startsWith('/receptionist')));
+      }
+    };
+    syncRole();
+    window.addEventListener('storage', syncRole);
+    window.addEventListener('mediverse-role-change', syncRole);
+    return () => {
+      window.removeEventListener('storage', syncRole);
+      window.removeEventListener('mediverse-role-change', syncRole);
+    };
+  }, [pathname]);
+
+  const handleSignOutReceptionist = () => {
+    try {
+      localStorage.removeItem('auth_token');
+      localStorage.removeItem('user_role');
+      localStorage.removeItem('user_id');
+      localStorage.removeItem('user_name');
+    } catch {}
+    setIsReceptionist(false);
+    setMobileOpen(false);
+    window.dispatchEvent(new Event('mediverse-role-change'));
+    if (pathname && pathname.startsWith('/receptionist')) {
+      router.push('/');
+    }
+  };
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 60);
@@ -37,7 +83,22 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
     const savedCurrency = localStorage.getItem('rekov_currency');
     if (savedCurrency) setCurrency(savedCurrency);
 
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || `http://${typeof window !== 'undefined' ? window.location.hostname : 'localhost'}:4040/api/v1`;
+    const apiUrl = getApiUrl();
+    const savedMode = localStorage.getItem('MediVERSE_ai_mode') as 'local' | 'huggingface' | 'simple' | null;
+    if (savedMode && ['local', 'huggingface', 'simple'].includes(savedMode)) {
+      setAiMode(savedMode);
+    }
+
+    fetch(`${apiUrl}/settings/ai_mode`)
+      .then(r => r.json())
+      .then(d => {
+        if (d?.mode && ['local', 'huggingface', 'simple'].includes(d.mode)) {
+          setAiMode(d.mode);
+          localStorage.setItem('MediVERSE_ai_mode', d.mode);
+        }
+      })
+      .catch(() => {});
+
     fetch(`${apiUrl}/settings/currency`)
       .then(r => r.json())
       .then(d => {
@@ -78,7 +139,7 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
     setCurrency(newCurrency);
     localStorage.setItem('rekov_currency', newCurrency);
     // Also persist to backend
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || `http://${window.location.hostname}:4040/api/v1`;
+    const apiUrl = getApiUrl();
     fetch(`${apiUrl}/settings/currency`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -86,9 +147,20 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
     }).catch(() => {});
   };
 
+  const handleAiModeChange = (mode: 'local' | 'huggingface' | 'simple') => {
+    setAiMode(mode);
+    localStorage.setItem('MediVERSE_ai_mode', mode);
+    const apiUrl = getApiUrl();
+    fetch(`${apiUrl}/settings/ai_mode`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    }).catch(() => {});
+  };
+
   const handleHfTokenChange = (newToken: string) => {
     setHfToken(newToken);
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || `http://${window.location.hostname}:4040/api/v1`;
+    const apiUrl = getApiUrl();
     fetch(`${apiUrl}/settings/hf_token`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -126,7 +198,30 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
         </button>
 
         {/* Right Side Status Container */}
-        <div style={{ display: 'flex', alignItems: 'center', minWidth: 100, justifyContent: 'flex-end' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 100, justifyContent: 'flex-end' }}>
+          {isReceptionist && (
+            <button
+              type="button"
+              onClick={handleSignOutReceptionist}
+              title="Sign out Receptionist and restore normal user Voice AI chat"
+              style={{
+                padding: '6px 13px',
+                borderRadius: 999,
+                border: '1px solid rgba(255, 45, 85, 0.7)',
+                background: 'rgba(255, 45, 85, 0.16)',
+                color: '#ff6b81',
+                fontFamily: "'Space Grotesk', sans-serif",
+                fontSize: 11,
+                fontWeight: 800,
+                letterSpacing: '0.05em',
+                textTransform: 'uppercase',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Sign Out Receptionist
+            </button>
+          )}
           {gestureEnabled && (
             <div style={{
               display: 'flex', alignItems: 'center', gap: 8,
@@ -194,6 +289,29 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
                   </Link>
                 ))}
               </div>
+              {isReceptionist && (
+                <button
+                  type="button"
+                  onClick={handleSignOutReceptionist}
+                  style={{
+                    width: '100%',
+                    marginTop: 14,
+                    padding: '12px 16px',
+                    borderRadius: 10,
+                    border: '1px solid #ff2d55',
+                    background: 'rgba(255, 45, 85, 0.16)',
+                    color: '#ff6b81',
+                    fontFamily: "'Space Grotesk', sans-serif",
+                    fontSize: 13,
+                    fontWeight: 800,
+                    letterSpacing: '0.06em',
+                    textTransform: 'uppercase',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Sign Out Receptionist (Restore Normal AI Chat)
+                </button>
+              )}
             </div>
 
             {/* RIGHT COLUMN: Settings & Configuration */}
@@ -221,16 +339,17 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
 
               {/* Language */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                <span style={{ fontFamily: "'Space Grotesk'", fontSize: 15, color: textColor }}>Language</span>
+                <span style={{ fontFamily: "'Space Grotesk'", fontSize: 15, color: textColor }}>{t('language_label')}</span>
                 <select 
+                  data-no-translate="true"
+                  aria-label="Website Language"
                   value={lang}
-                  onChange={(e) => setLang(e.target.value as any)}
+                  onChange={(e) => setLang(e.target.value as Language)}
                   style={{ background: 'var(--bg-main)', border: `1px solid ${borderColor}`, color: '#ff2d55', padding: '4px 8px', fontSize: 13, fontFamily: "'Space Grotesk'", borderRadius: 4, cursor: 'pointer', outline: 'none' }}
                 >
-                  <option value="EN">EN - English</option>
-                  <option value="HI">HI - Hindi</option>
-                  <option value="ES">ES - Spanish</option>
-                  <option value="FR">FR - French</option>
+                  {SUPPORTED_LANGUAGES.map(opt => (
+                    <option key={opt.code} value={opt.code}>{opt.selectLabel}</option>
+                  ))}
                 </select>
               </div>
 
@@ -250,16 +369,55 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
                 </select>
               </div>
 
-              {/* HF API Token (Visible plain text) */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, paddingTop: 16, borderTop: `1px solid ${borderColor}` }}>
-                <span style={{ fontFamily: "'Space Grotesk'", fontSize: 14, color: textColor, fontWeight: 600 }}>HF API Token</span>
-                <input 
-                  type="text"
-                  value={hfToken}
-                  onChange={(e) => handleHfTokenChange(e.target.value)}
-                  placeholder="hf_..."
-                  style={{ background: 'var(--bg-main)', border: `1px solid ${borderColor}`, color: '#ff2d55', padding: '6px 10px', fontSize: 13, fontFamily: "'Space Grotesk'", borderRadius: 4, outline: 'none', width: '160px' }}
-                />
+              {/* AI Mode: Local / HuggingFace / Simple Mode + HF API Token */}
+              <div style={{ marginTop: 16, paddingTop: 16, borderTop: `1px solid ${borderColor}` }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <span style={{ fontFamily: "'Space Grotesk'", fontSize: 14, color: textColor, fontWeight: 600 }}>AI Mode</span>
+                  <span style={{ fontFamily: "'Space Grotesk'", fontSize: 10, fontWeight: 700, color: aiMode === 'local' ? '#00e676' : aiMode === 'simple' ? '#ffc107' : '#64d2ff', textTransform: 'uppercase' }}>
+                    {aiMode === 'local' ? 'LOCAL' : aiMode === 'huggingface' ? 'HUGGINGFACE' : 'SIMPLE (SOON)'}
+                  </span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 10 }}>
+                  {(
+                    [
+                      { id: 'local', label: 'Local' },
+                      { id: 'huggingface', label: 'HuggingFace' },
+                      { id: 'simple', label: 'Simple Mode' },
+                    ] as const
+                  ).map(opt => {
+                    const active = aiMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleAiModeChange(opt.id)}
+                        style={{
+                          padding: '6px 4px',
+                          borderRadius: 6,
+                          background: active ? 'rgba(255,45,85,0.2)' : 'rgba(255,255,255,0.04)',
+                          border: `1px solid ${active ? '#ff2d55' : borderColor}`,
+                          color: active ? '#fff' : mutedColor,
+                          fontFamily: "'Space Grotesk'",
+                          fontSize: 11,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: textColor, fontWeight: 600 }}>HF API Token</span>
+                  <input 
+                    type="text"
+                    value={hfToken}
+                    onChange={(e) => handleHfTokenChange(e.target.value)}
+                    placeholder="hf_..."
+                    style={{ background: 'var(--bg-main)', border: `1px solid ${borderColor}`, color: '#ff2d55', padding: '6px 10px', fontSize: 13, fontFamily: "'Space Grotesk'", borderRadius: 4, outline: 'none', width: '160px' }}
+                  />
+                </div>
               </div>
 
               {/* Gestures */}

@@ -19,12 +19,11 @@ export default function KioskServicePage() {
   const selectedDept = getSelectedDepartment();
 
   const handleBack = () => {
-    navigateWithTransition('/kiosk/identity', {
-      title: 'RETURNING TO IDENTITY...',
-      subtitle: 'Preserving your entered information',
+    navigateWithTransition('/kiosk/details', {
+      title: 'RETURNING TO DETAILS...',
+      subtitle: 'Preserving your selected department',
       fromStep: 'Service',
-      toStep: 'Identity',
-      delayMs: 420,
+      toStep: 'Details',
     });
   };
 
@@ -42,7 +41,7 @@ export default function KioskServicePage() {
   return (
     <KioskShell
       activeStep="service"
-      maxWidth="min(1300px, 95vw)"
+      maxWidth="min(1560px, 96vw)"
       backLabel="<- BACK"
       nextLabel="CONTINUE ->"
       nextDisabled={!isServiceComplete}
@@ -52,8 +51,8 @@ export default function KioskServicePage() {
       {!isIdentityComplete && (
         <div
           style={{
-            marginBottom: 20,
-            padding: '12px 18px',
+            marginBottom: 10,
+            padding: '8px 14px',
             borderRadius: 12,
             background: 'rgba(255, 152, 0, 0.12)',
             border: '1px solid rgba(255, 152, 0, 0.5)',
@@ -64,19 +63,26 @@ export default function KioskServicePage() {
             flexWrap: 'wrap',
           }}
         >
-          <span style={{ fontFamily: "'Space Grotesk'", fontSize: 14, color: '#ffcc80' }}>
+          <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: '#ffcc80' }}>
             Patient name &amp; phone have not been recorded yet.
           </span>
           <button
-            onClick={handleBack}
+            onClick={() =>
+              navigateWithTransition('/kiosk/identity', {
+                title: 'RETURNING TO IDENTITY...',
+                subtitle: 'Enter patient name and phone',
+                fromStep: 'Service',
+                toStep: 'Identity',
+              })
+            }
             style={{
-              padding: '6px 14px',
+              padding: '5px 12px',
               background: '#FF9800',
               color: '#000',
               border: 'none',
               borderRadius: 8,
               fontFamily: "'Space Grotesk'",
-              fontSize: 12,
+              fontSize: 11.5,
               fontWeight: 700,
               cursor: 'pointer',
             }}
@@ -87,13 +93,15 @@ export default function KioskServicePage() {
       )}
 
       <div>
-        <div style={{ textAlign: 'center', marginBottom: 28 }}>
+        <div style={{ textAlign: 'center', marginBottom: 6 }}>
           <h1
             style={{
               fontFamily: "'Bebas Neue'",
-              fontSize: 40,
+              fontSize: 28,
               color: '#ffffff',
               letterSpacing: '.06em',
+              margin: 0,
+              lineHeight: 1.02,
               textShadow: '0 2px 12px rgba(0,0,0,0.9)',
             }}
           >
@@ -102,9 +110,9 @@ export default function KioskServicePage() {
           <p
             style={{
               fontFamily: "'Space Grotesk'",
-              fontSize: 'clamp(15px, 1.6vw, 19px)',
-              color: 'rgba(255, 255, 255, 0.88)',
-              marginTop: 8,
+              fontSize: 'clamp(12px, 1.15vw, 14px)',
+              color: 'rgba(255, 255, 255, 0.85)',
+              marginTop: 2,
               textShadow: '0 1px 6px rgba(0,0,0,0.8)',
             }}
           >

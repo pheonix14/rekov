@@ -1,0 +1,759 @@
+'use client';
+
+import React, { useEffect, useState, useCallback } from 'react';
+import { api } from '@/services/api';
+
+interface VaultEntry {
+  id: string;
+  env_name: string;
+  label: string;
+  group: 'cloud_db' | 'ai' | 'voice' | 'messaging' | string;
+  is_secret: boolean;
+  value: string;
+  configured: boolean;
+}
+
+interface TestState {
+  loading?: boolean;
+  ok?: boolean;
+  detail?: string;
+}
+
+type ApiSection = 'all' | 'cloud_db' | 'ai' | 'messaging';
+
+const KEY_DESCRIPTIONS: Record<string, string> = {
+  cloud_url: 'Primary REST & realtime gateway endpoint used for multi-desk queue synchronization and cloud storage.',
+  cloud_anon_key: 'Client-side publishable token safe to pass from kiosk & browser sessions when row-level policies are active.',
+  cloud_service_key: 'Elevated backend admin credential for privileged cloud writes. Never share outside trusted desk servers.',
+  ai_mode: 'Select primary runtime for patient voice & kiosk assistant: Local On-Device model, Cloud Inference, or Simple mode.',
+  hf_token: 'Inference API bearer token for hosted Qwen cloud models when Cloud Inference mode is selected.',
+  openai_api_key: 'Optional OpenAI API key used in the cloud LLM fallback cascade.',
+  openai_model: 'Default OpenAI chat completion model identifier (e.g. gpt-4o-mini).',
+  groq_api_key: 'High-speed Groq LPU cloud inference key for ultra-low-latency voice turns.',
+  groq_model: 'Groq model identifier (e.g. llama-3.1-8b-instant).',
+  openrouter_api_key: 'OpenRouter API key supporting multi-model Qwen cloud routing.',
+  openrouter_model: 'OpenRouter model slug (e.g. qwen/qwen-2.5-7b-instruct).',
+  ollama_url: 'Local Ollama HTTP endpoint if running local GGUF/quantized models via daemon.',
+  ollama_model: 'Installed Ollama model tag (e.g. qwen2.5:3b).',
+  elevenlabs_api_key: 'Neural speech synthesis API key for studio-grade multilingual voice output.',
+  elevenlabs_voice_id: 'Voice profile ID used for spoken assistant announcements.',
+  waha_enabled: 'Enable automated WhatsApp receipt QR and turn alerts via messaging gateway.',
+  waha_base_url: 'Self-hosted WhatsApp HTTP gateway base URL.',
+  waha_api_key: 'Authentication key protecting the WhatsApp HTTP gateway.',
+  waha_session: 'Active WhatsApp session name configured in the gateway container.',
+  waha_country_code: 'Default country dialing prefix for patient phone normalization (e.g. 91).',
+};
+
+const TEST_PROVIDER_FOR_KEY: Record<string, { provider: string; label: string }> = {
+  cloud_url: { provider: 'cloud_db', label: 'Test Cloud Gateway' },
+  cloud_anon_key: { provider: 'cloud_db', label: 'Test Client Key' },
+  hf_token: { provider: 'huggingface', label: 'Verify HF Token' },
+  openai_api_key: { provider: 'openai', label: 'Verify OpenAI' },
+  groq_api_key: { provider: 'groq', label: 'Verify Groq' },
+  openrouter_api_key: { provider: 'openrouter', label: 'Verify OpenRouter' },
+  ollama_url: { provider: 'ollama', label: 'Ping Ollama' },
+  elevenlabs_api_key: { provider: 'elevenlabs', label: 'Verify Voice API' },
+  waha_base_url: { provider: 'waha', label: 'Test WhatsApp' },
+};
+
+export const CloudApiKeysPanel: React.FC = () => {
+  const [section, setSection] = useState<ApiSection>('all');
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [projectRef, setProjectRef] = useState('rekov-cloud');
+  const [configPath, setConfigPath] = useState('config.json');
+  const [cloudReachable, setCloudReachable] = useState(false);
+
+  const [entries, setEntries] = useState<Record<string, VaultEntry>>({});
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [tests, setTests] = useState<Record<string, TestState>>({});
+  const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const showBanner = (kind: 'ok' | 'err', text: string) => {
+    setBanner({ kind, text });
+    setTimeout(() => setBanner(null), 5000);
+  };
+
+  const loadVault = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.get('/settings/api-vault');
+      const map: Record<string, VaultEntry> = res?.entries || {};
+      const nextDrafts: Record<string, string> = {};
+      Object.values(map).forEach((item) => {
+        nextDrafts[item.id] = item.value ?? '';
+      });
+      setEntries(map);
+      setDrafts(nextDrafts);
+      setProjectRef(res?.project_ref || 'local-node');
+      setConfigPath(res?.config_path || 'config.json');
+      setCloudReachable(Boolean(res?.cloud_reachable));
+    } catch (err: any) {
+      showBanner('err', err?.message || 'Could not load API keys vault');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadVault();
+  }, [loadVault]);
+
+  const dirtyKeys = Object.keys(entries).filter((id) => (drafts[id] ?? '') !== (entries[id]?.value ?? ''));
+
+  const handleSaveUpdates = async (subsetIds?: string[]) => {
+    const keysToSave = subsetIds ? subsetIds : dirtyKeys;
+    if (keysToSave.length === 0) return;
+    setSaving(true);
+    try {
+      const updates: Record<string, string> = {};
+      keysToSave.forEach((id) => {
+        updates[id] = drafts[id] ?? '';
+      });
+      const res = await api.put('/settings/api-vault', { updates });
+      const map: Record<string, VaultEntry> = res?.vault?.entries || {};
+      if (Object.keys(map).length > 0) {
+        setEntries(map);
+        const nextDrafts: Record<string, string> = {};
+        Object.values(map).forEach((item) => {
+          nextDrafts[item.id] = item.value ?? '';
+        });
+        setDrafts(nextDrafts);
+        setCloudReachable(Boolean(res?.vault?.cloud_reachable));
+      }
+      if (updates.ai_mode) {
+        try {
+          localStorage.setItem('MediVERSE_ai_mode', updates.ai_mode);
+        } catch {}
+      }
+      showBanner('ok', `Saved ${keysToSave.length} credential setting${keysToSave.length > 1 ? 's' : ''} live to server & config.json`);
+      window.dispatchEvent(new CustomEvent('receptionist-db-mutated'));
+    } catch (err: any) {
+      showBanner('err', err?.message || 'Failed to save API credentials');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCopy = async (id: string) => {
+    const val = drafts[id] ?? entries[id]?.value ?? '';
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1600);
+    } catch {}
+  };
+
+  const handleTest = async (id: string) => {
+    const testMeta = TEST_PROVIDER_FOR_KEY[id];
+    if (!testMeta) return;
+    setTests((prev) => ({ ...prev, [id]: { loading: true } }));
+    try {
+      const payload: any = { provider: testMeta.provider };
+      if (testMeta.provider === 'cloud_db') {
+        payload.url = drafts.cloud_url ?? '';
+        payload.value = drafts.cloud_anon_key ?? '';
+      } else if (testMeta.provider === 'ollama') {
+        payload.url = drafts.ollama_url ?? '';
+      } else {
+        payload.value = drafts[id] ?? '';
+      }
+      const res = await api.post('/settings/api-vault/test', payload);
+      setTests((prev) => ({
+        ...prev,
+        [id]: { loading: false, ok: Boolean(res?.ok), detail: res?.detail || (res?.ok ? 'Connected' : 'Verification failed') },
+      }));
+      if (testMeta.provider === 'cloud_db') {
+        setCloudReachable(Boolean(res?.ok));
+      }
+    } catch (err: any) {
+      setTests((prev) => ({
+        ...prev,
+        [id]: { loading: false, ok: false, detail: err?.message || 'Test request failed' },
+      }));
+    }
+  };
+
+  const entryList = Object.values(entries).filter((item) => {
+    if (section !== 'all') {
+      if (section === 'messaging' && item.group !== 'voice' && item.group !== 'messaging') return false;
+      if (section !== 'messaging' && item.group !== section) return false;
+    }
+    if (search.trim()) {
+      const q = search.trim().toLowerCase();
+      return (
+        item.label.toLowerCase().includes(q) ||
+        item.env_name.toLowerCase().includes(q) ||
+        (KEY_DESCRIPTIONS[item.id] || '').toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const configuredCount = Object.values(entries).filter((e) => e.configured && e.value).length;
+
+  const renderSectionGroup = (title: string, subtitle: string, items: VaultEntry[]) => {
+    if (items.length === 0) return null;
+    return (
+      <section
+        style={{
+          background: '#13161d',
+          border: '1px solid rgba(255,255,255,0.08)',
+          borderRadius: 12,
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            padding: '16px 20px',
+            borderBottom: '1px solid rgba(255,255,255,0.07)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+            background: '#171b24',
+          }}
+        >
+          <div>
+            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#f3f4f6' }}>{title}</h3>
+            <p style={{ margin: '4px 0 0 0', fontSize: 12, color: '#9ca3af' }}>{subtitle}</p>
+          </div>
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 700,
+              color: '#3ecf8e',
+              background: 'rgba(62, 207, 142, 0.1)',
+              border: '1px solid rgba(62, 207, 142, 0.25)',
+              padding: '4px 10px',
+              borderRadius: 999,
+            }}
+          >
+            {items.filter((i) => i.configured).length} / {items.length} Active
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
+          {items.map((item, idx) => {
+            const draftVal = drafts[item.id] ?? '';
+            const isDirty = draftVal !== (item.value ?? '');
+            const isShown = !item.is_secret || Boolean(revealed[item.id]);
+            const testMeta = TEST_PROVIDER_FOR_KEY[item.id];
+            const testResult = tests[item.id];
+            const badgeColor = item.configured ? '#3ecf8e' : '#71717a';
+
+            return (
+              <div
+                key={item.id}
+                style={{
+                  padding: '18px 20px',
+                  borderBottom: idx === items.length - 1 ? 'none' : '1px solid rgba(255,255,255,0.06)',
+                  display: 'grid',
+                  gridTemplateColumns: 'minmax(220px, 310px) minmax(0, 1fr)',
+                  gap: 20,
+                  alignItems: 'start',
+                }}
+              >
+                {/* Left Column: Label + Env Name + Description */}
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 14, fontWeight: 700, color: '#f4f4f5' }}>{item.label}</span>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        color: badgeColor,
+                        background: item.configured ? 'rgba(62,207,142,0.12)' : 'rgba(255,255,255,0.05)',
+                        border: `1px solid ${item.configured ? 'rgba(62,207,142,0.3)' : 'rgba(255,255,255,0.1)'}`,
+                      }}
+                    >
+                      {item.configured ? 'CONFIGURED' : 'EMPTY'}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 5,
+                      display: 'inline-block',
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                      color: '#9ca3af',
+                      background: 'rgba(255,255,255,0.04)',
+                      border: '1px solid rgba(255,255,255,0.07)',
+                      padding: '2px 7px',
+                      borderRadius: 5,
+                    }}
+                  >
+                    {item.env_name}
+                  </div>
+                  <p style={{ margin: '7px 0 0 0', fontSize: 12, lineHeight: 1.45, color: '#71717a' }}>
+                    {KEY_DESCRIPTIONS[item.id] || ''}
+                  </p>
+                </div>
+
+                {/* Right Column: Studio-style Key Bar + Actions */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {item.id === 'ai_mode' ? (
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      {[
+                        { val: 'local', title: 'Local On-Device Qwen (Private Offline)' },
+                        { val: 'huggingface', title: 'Cloud Inference Router (Token Required)' },
+                        { val: 'simple', title: 'Lightweight Fallback' },
+                      ].map((m) => {
+                        const active = draftVal === m.val;
+                        return (
+                          <button
+                            key={m.val}
+                            type="button"
+                            onClick={() => setDrafts((prev) => ({ ...prev, ai_mode: m.val }))}
+                            style={{
+                              padding: '9px 14px',
+                              borderRadius: 8,
+                              border: `1px solid ${active ? '#3ecf8e' : 'rgba(255,255,255,0.12)'}`,
+                              background: active ? 'rgba(62, 207, 142, 0.14)' : '#0d1016',
+                              color: active ? '#3ecf8e' : '#d4d4d8',
+                              fontSize: 12.5,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {m.title}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : item.id === 'waha_enabled' ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDrafts((prev) => ({
+                            ...prev,
+                            waha_enabled: draftVal === 'true' ? 'false' : 'true',
+                          }))
+                        }
+                        style={{
+                          padding: '8px 14px',
+                          borderRadius: 8,
+                          border: `1px solid ${draftVal === 'true' ? '#3ecf8e' : 'rgba(255,255,255,0.14)'}`,
+                          background: draftVal === 'true' ? 'rgba(62,207,142,0.15)' : '#0d1016',
+                          color: draftVal === 'true' ? '#3ecf8e' : '#a1a1aa',
+                          fontWeight: 700,
+                          fontSize: 12.5,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {draftVal === 'true' ? 'ENABLED — Auto-sending QR Alerts' : 'DISABLED'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        background: '#0b0d12',
+                        border: `1px solid ${isDirty ? '#3ecf8e' : 'rgba(255,255,255,0.12)'}`,
+                        borderRadius: 8,
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <input
+                        type={isShown ? 'text' : 'password'}
+                        value={draftVal}
+                        autoComplete="off"
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setDrafts((prev) => ({ ...prev, [item.id]: v }));
+                        }}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        onKeyUp={(e) => e.stopPropagation()}
+                        placeholder={`Enter ${item.label}...`}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          padding: '10px 12px',
+                          background: 'transparent',
+                          border: 'none',
+                          color: '#e5e7eb',
+                          fontSize: 13,
+                          fontFamily: 'monospace',
+                          outline: 'none',
+                          userSelect: 'text',
+                          WebkitUserSelect: 'text',
+                          cursor: 'text',
+                        }}
+                      />
+
+                      {item.is_secret && (
+                        <button
+                          type="button"
+                          onClick={() => setRevealed((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
+                          style={{
+                            padding: '8px 11px',
+                            background: 'rgba(255,255,255,0.03)',
+                            border: 'none',
+                            borderLeft: '1px solid rgba(255,255,255,0.08)',
+                            color: '#9ca3af',
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {isShown ? 'Hide' : 'Reveal'}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(item.id)}
+                        disabled={!draftVal}
+                        style={{
+                          padding: '8px 12px',
+                          background: copiedId === item.id ? 'rgba(62,207,142,0.18)' : 'rgba(255,255,255,0.03)',
+                          border: 'none',
+                          borderLeft: '1px solid rgba(255,255,255,0.08)',
+                          color: copiedId === item.id ? '#3ecf8e' : '#d1d5db',
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          cursor: draftVal ? 'pointer' : 'not-allowed',
+                        }}
+                      >
+                        {copiedId === item.id ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Row Action Strip */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    {isDirty && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => handleSaveUpdates([item.id])}
+                          style={{
+                            padding: '6px 12px',
+                            borderRadius: 6,
+                            border: 'none',
+                            background: '#3ecf8e',
+                            color: '#062014',
+                            fontSize: 11.5,
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Save Key
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDrafts((prev) => ({ ...prev, [item.id]: item.value ?? '' }))
+                          }
+                          style={{
+                            padding: '6px 10px',
+                            borderRadius: 6,
+                            border: '1px solid rgba(255,255,255,0.14)',
+                            background: 'transparent',
+                            color: '#9ca3af',
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Discard
+                        </button>
+                      </>
+                    )}
+
+                    {draftVal && !['ai_mode', 'waha_enabled'].includes(item.id) && (
+                      <button
+                        type="button"
+                        onClick={() => setDrafts((prev) => ({ ...prev, [item.id]: '' }))}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: 6,
+                          border: '1px solid rgba(255,255,255,0.1)',
+                          background: 'transparent',
+                          color: '#a1a1aa',
+                          fontSize: 11,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Clear
+                      </button>
+                    )}
+
+                    {testMeta && (
+                      <button
+                        type="button"
+                        disabled={Boolean(testResult?.loading)}
+                        onClick={() => handleTest(item.id)}
+                        style={{
+                          padding: '6px 11px',
+                          borderRadius: 6,
+                          border: '1px solid rgba(255,255,255,0.14)',
+                          background: 'rgba(255,255,255,0.04)',
+                          color: '#e4e4e7',
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {testResult?.loading ? 'Testing...' : testMeta.label}
+                      </button>
+                    )}
+
+                    {testResult && !testResult.loading && (
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          color: testResult.ok ? '#3ecf8e' : '#ff6b6b',
+                        }}
+                      >
+                        {testResult.ok ? 'OK:' : 'ERR:'} {testResult.detail}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    );
+  };
+
+  const cloudItems = entryList.filter((i) => i.group === 'cloud_db');
+  const aiItems = entryList.filter((i) => i.group === 'ai');
+  const msgItems = entryList.filter((i) => i.group === 'voice' || i.group === 'messaging');
+
+  return (
+    <div
+      style={{
+        background: '#0f1117',
+        border: '1px solid rgba(255,255,255,0.09)',
+        borderRadius: 16,
+        padding: 24,
+        color: '#f4f4f5',
+        fontFamily: "'Space Grotesk', sans-serif",
+      }}
+    >
+      {/* Top Project API Console Header */}
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 14,
+          paddingBottom: 18,
+          borderBottom: '1px solid rgba(255,255,255,0.08)',
+          marginBottom: 20,
+        }}
+      >
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span
+              style={{
+                width: 9,
+                height: 9,
+                borderRadius: '50%',
+                background: cloudReachable ? '#3ecf8e' : '#f59e0b',
+                boxShadow: cloudReachable ? '0 0 8px #3ecf8e' : 'none',
+              }}
+            />
+            <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: '#3ecf8e', textTransform: 'uppercase' }}>
+              PROJECT SETTINGS • API KEYS &amp; INTEGRATIONS
+            </span>
+          </div>
+          <h2 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 34, margin: '4px 0 2px 0', letterSpacing: '0.04em' }}>
+            REKOV CLOUD API &amp; SECRET VAULT
+          </h2>
+          <p style={{ margin: 0, fontSize: 13, color: '#9ca3af' }}>
+            Project Node: <code style={{ color: '#e5e7eb' }}>{projectRef}</code> • Persisted to{' '}
+            <code style={{ color: '#3ecf8e' }}>{configPath}</code> • {configuredCount} credentials configured
+          </p>
+        </div>
+
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => e.stopPropagation()}
+            placeholder="Filter keys..."
+            style={{
+              padding: '9px 12px',
+              borderRadius: 8,
+              border: '1px solid rgba(255,255,255,0.14)',
+              background: '#171a22',
+              color: '#fff',
+              fontSize: 12.5,
+              width: 180,
+              outline: 'none',
+              userSelect: 'text',
+              WebkitUserSelect: 'text',
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={loadVault}
+            disabled={loading}
+            style={{
+              padding: '9px 14px',
+              borderRadius: 8,
+              border: '1px solid rgba(255,255,255,0.15)',
+              background: '#171a22',
+              color: '#e5e7eb',
+              fontSize: 12.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Refresh
+          </button>
+
+          <button
+            type="button"
+            disabled={saving || dirtyKeys.length === 0}
+            onClick={() => handleSaveUpdates()}
+            style={{
+              padding: '9px 16px',
+              borderRadius: 8,
+              border: 'none',
+              background: dirtyKeys.length > 0 ? '#3ecf8e' : 'rgba(62,207,142,0.18)',
+              color: dirtyKeys.length > 0 ? '#052014' : '#6ee7b7',
+              fontSize: 12.5,
+              fontWeight: 800,
+              cursor: dirtyKeys.length > 0 ? 'pointer' : 'not-allowed',
+            }}
+          >
+            {saving ? 'Saving...' : dirtyKeys.length > 0 ? `Save ${dirtyKeys.length} Changes` : 'All Changes Saved'}
+          </button>
+        </div>
+      </div>
+
+      {banner && (
+        <div
+          style={{
+            marginBottom: 16,
+            padding: '11px 16px',
+            borderRadius: 8,
+            background: banner.kind === 'ok' ? 'rgba(62,207,142,0.13)' : 'rgba(239,68,68,0.14)',
+            border: `1px solid ${banner.kind === 'ok' ? '#3ecf8e' : '#ef4444'}`,
+            color: banner.kind === 'ok' ? '#3ecf8e' : '#fca5a5',
+            fontSize: 13,
+            fontWeight: 700,
+          }}
+        >
+          {banner.text}
+        </div>
+      )}
+
+      {/* Left Sidebar + Right Console Sections (Cloud API Studio Clone Layout) */}
+      <div style={{ display: 'flex', gap: 22, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+        <aside
+          style={{
+            flex: '0 0 215px',
+            maxWidth: '100%',
+            background: '#13161d',
+            border: '1px solid rgba(255,255,255,0.08)',
+            borderRadius: 12,
+            padding: 10,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          <div style={{ padding: '6px 10px', fontSize: 10.5, fontWeight: 700, letterSpacing: '0.08em', color: '#71717a', textTransform: 'uppercase' }}>
+            Configuration
+          </div>
+          {(
+            [
+              { id: 'all', label: 'All API Keys' },
+              { id: 'cloud_db', label: 'Project & Cloud Keys' },
+              { id: 'ai', label: 'AI & Model Keys' },
+              { id: 'messaging', label: 'Voice & Messaging' },
+            ] as const
+          ).map((nav) => {
+            const active = section === nav.id;
+            return (
+              <button
+                key={nav.id}
+                type="button"
+                onClick={() => setSection(nav.id)}
+                style={{
+                  textAlign: 'left',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: 'none',
+                  background: active ? 'rgba(62, 207, 142, 0.14)' : 'transparent',
+                  color: active ? '#3ecf8e' : '#a1a1aa',
+                  fontSize: 13,
+                  fontWeight: active ? 700 : 600,
+                  cursor: 'pointer',
+                }}
+              >
+                {nav.label}
+              </button>
+            );
+          })}
+
+          <div
+            style={{
+              marginTop: 10,
+              padding: '12px',
+              borderRadius: 8,
+              background: '#0d1016',
+              border: '1px solid rgba(255,255,255,0.06)',
+              fontSize: 11.5,
+              lineHeight: 1.45,
+              color: '#9ca3af',
+            }}
+          >
+            <strong style={{ color: '#e5e7eb', display: 'block', marginBottom: 4 }}>Live Hot-Reload</strong>
+            Changes saved here apply immediately to live Cloud Sync, Voice AI, and WhatsApp alerts without restarting the server.
+          </div>
+        </aside>
+
+        <div style={{ flex: '1 1 600px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {loading ? (
+            <div style={{ padding: 36, textAlign: 'center', color: '#9ca3af' }}>Loading encrypted API vault...</div>
+          ) : (
+            <>
+              {renderSectionGroup(
+                'Project URL & Cloud API Keys',
+                'Gateway endpoint and publishable/service authentication keys for real-time hospital cloud sync.',
+                cloudItems
+              )}
+              {renderSectionGroup(
+                'AI & Neural Model Keys',
+                'Cloud inference tokens and local engine bindings used by the hospital Voice AI & DB assistant.',
+                aiItems
+              )}
+              {renderSectionGroup(
+                'Speech Synthesis & WhatsApp Messaging',
+                'Voice generation and automated ticket delivery credentials.',
+                msgItems
+              )}
+              {entryList.length === 0 && (
+                <div style={{ padding: 28, textAlign: 'center', color: '#71717a', background: '#13161d', borderRadius: 12 }}>
+                  No API keys matched "{search}".
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

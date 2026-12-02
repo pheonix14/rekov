@@ -26,6 +26,7 @@ export default function LoginPage() {
       localStorage.setItem('user_role', res.role);
       localStorage.setItem('user_id', res.user_id);
       localStorage.setItem('user_name', res.name);
+      window.dispatchEvent(new Event('mediverse-role-change'));
       
       if (res.role === 'RECEPTIONIST') {
         router.push('/receptionist');

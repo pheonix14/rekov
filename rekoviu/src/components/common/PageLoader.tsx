@@ -4,10 +4,11 @@ import { useEffect } from 'react';
 
 export function PageLoader() {
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const dismiss = () => {
       const el = document.getElementById('loader');
       if (el) el.classList.add('done');
-    }, 1800);
+    };
+    const timer = setTimeout(dismiss, 180);
     return () => clearTimeout(timer);
   }, []);
 

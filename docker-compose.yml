@@ -42,4 +42,9 @@ services:
     environment:
       - WHATSAPP_API_KEY=${WAHA_API_KEY:-your-secret-api-key}
       - WHATSAPP_DEFAULT_ENGINE=${WHATSAPP_DEFAULT_ENGINE:-WEBJS}
+    volumes:
+      - waha_sessions:/app/.sessions
     restart: unless-stopped
+
+volumes:
+  waha_sessions:

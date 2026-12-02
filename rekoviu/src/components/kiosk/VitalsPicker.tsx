@@ -211,7 +211,23 @@ export const VitalsPicker: React.FC<VitalsPickerProps> = ({ vitals, onChange }) 
   // Physical keyboard listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if (
+        e.target instanceof Element &&
+        (e.target.closest('[role="dialog"], [data-floating-board="true"], aside[aria-label="24/7 Voice AI Assistant Overlay"]') ||
+          (e.target as HTMLElement).isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[data-floating-board="true"], [role="dialog"][aria-label="Scan Document"]')) {
+        return;
+      }
 
       if (e.key >= '0' && e.key <= '9') {
         e.preventDefault();
@@ -286,8 +302,8 @@ export const VitalsPicker: React.FC<VitalsPickerProps> = ({ vitals, onChange }) 
     return {
       background: isSelected ? 'rgba(217, 22, 54, 0.12)' : 'rgba(255, 255, 255, 0.03)',
       border: `1.5px solid ${isSelected ? '#D91636' : 'rgba(255, 255, 255, 0.12)'}`,
-      borderRadius: 14,
-      padding: '12px 16px',
+      borderRadius: 12,
+      padding: '8px 12px',
       cursor: 'pointer',
       transition: 'all 0.22s cubic-bezier(0.16, 1, 0.3, 1)',
       boxShadow: isSelected ? '0 0 18px rgba(217, 22, 54, 0.35)' : 'none',
@@ -299,10 +315,10 @@ export const VitalsPicker: React.FC<VitalsPickerProps> = ({ vitals, onChange }) 
   return (
     <div style={{
       display: 'flex',
-      gap: 28,
+      gap: 20,
       alignItems: 'stretch',
       width: '100%',
-      maxWidth: 1260,
+      maxWidth: 1220,
       margin: '0 auto',
       justifyContent: 'center',
       userSelect: 'none',
@@ -350,30 +366,30 @@ export const VitalsPicker: React.FC<VitalsPickerProps> = ({ vitals, onChange }) 
         maxWidth: 640,
         background: 'rgba(255, 255, 255, 0.04)',
         border: '1px solid var(--border-color)',
-        borderRadius: 20,
-        padding: '18px 24px',
+        borderRadius: 18,
+        padding: '12px 18px',
         boxShadow: '0 12px 40px rgba(0,0,0,0.5)',
         backdropFilter: 'blur(16px)',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        gap: 10,
+        gap: 7,
       }}>
         {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: 6 }}>
           <div style={{
-            width: 36, height: 36, borderRadius: '50%',
+            width: 30, height: 30, borderRadius: '50%',
             background: 'rgba(217, 22, 54, 0.2)', border: '1.5px solid #D91636',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            color: '#D91636', fontSize: 17, fontWeight: 700
+            color: '#D91636', fontSize: 15, fontWeight: 700
           }}>
             &#9878;
           </div>
           <div>
-            <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 24, color: '#fff', letterSpacing: '.06em', margin: 0, lineHeight: 1 }}>
+            <h2 style={{ fontFamily: "'Bebas Neue'", fontSize: 20, color: '#fff', letterSpacing: '.06em', margin: 0, lineHeight: 1 }}>
               SELF-TRIAGE VITALS
             </h2>
-            <p style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>
+            <p style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: 'var(--text-secondary)', margin: 0 }}>
               Tap any metric below to type with numpad
             </p>
           </div>
@@ -381,19 +397,19 @@ export const VitalsPicker: React.FC<VitalsPickerProps> = ({ vitals, onChange }) 
 
         {/* 1. Pain Score Tile */}
         <div style={getCardStyle('pain_score')} onClick={() => setSelectedVital('pain_score')}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-            <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, color: selectedVital === 'pain_score' ? '#D91636' : '#fff', letterSpacing: '.08em', textTransform: 'uppercase' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
+            <span style={{ fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, color: selectedVital === 'pain_score' ? '#D91636' : '#fff', letterSpacing: '.08em', textTransform: 'uppercase' }}>
               PAIN LEVEL (0 – 10)
             </span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{
-                fontFamily: "'Space Grotesk'", fontSize: 11, fontWeight: 700,
+                fontFamily: "'Space Grotesk'", fontSize: 10.5, fontWeight: 700,
                 color: getStatusBadge('pain_score', vitals.pain_score).color, background: 'rgba(255,255,255,0.06)',
-                padding: '2px 10px', borderRadius: 10
+                padding: '2px 8px', borderRadius: 10
               }}>
                 {getStatusBadge('pain_score', vitals.pain_score).text}
               </span>
-              <span style={{ fontFamily: "'Bebas Neue'", fontSize: 22, color: selectedVital === 'pain_score' ? '#D91636' : '#fff', lineHeight: 1 }}>
+              <span style={{ fontFamily: "'Bebas Neue'", fontSize: 20, color: selectedVital === 'pain_score' ? '#D91636' : '#fff', lineHeight: 1 }}>
                 {vitals.pain_score} / 10
               </span>
             </div>
@@ -404,113 +420,113 @@ export const VitalsPicker: React.FC<VitalsPickerProps> = ({ vitals, onChange }) 
             onChange={e => updateVital('pain_score', parseInt(e.target.value))}
             style={{ width: '100%', accentColor: '#D91636', cursor: 'pointer' }}
           />
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: "'Space Grotesk'", fontSize: 10, color: 'rgba(255,255,255,0.5)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: "'Space Grotesk'", fontSize: 9.5, color: 'rgba(255,255,255,0.5)' }}>
             <span>NO PAIN (0)</span><span>MILD (3)</span><span>MODERATE (5)</span><span>SEVERE (10)</span>
           </div>
         </div>
 
         {/* 2. Blood Pressure Tiles */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
           {/* Systolic */}
           <div style={getCardStyle('systolic_bp')} onClick={() => setSelectedVital('systolic_bp')}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
-              <label style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: selectedVital === 'systolic_bp' ? '#D91636' : 'rgba(255,255,255,0.75)', fontWeight: 700, textTransform: 'uppercase' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 1 }}>
+              <label style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: selectedVital === 'systolic_bp' ? '#D91636' : 'rgba(255,255,255,0.75)', fontWeight: 700, textTransform: 'uppercase' }}>
                 SYSTOLIC BP
               </label>
               {selectedVital === 'systolic_bp' && (
-                <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#D91636', boxShadow: '0 0 6px #D91636' }} />
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#D91636', boxShadow: '0 0 6px #D91636' }} />
               )}
             </div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 28, fontWeight: 700, color: '#fff', lineHeight: 1.1 }}>
+              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 22, fontWeight: 700, color: '#fff', lineHeight: 1.05 }}>
                 {vitals.systolic_bp}
               </span>
-              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'rgba(255,255,255,0.6)' }}>mmHg</span>
+              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: 'rgba(255,255,255,0.6)' }}>mmHg</span>
             </div>
-            <span style={{ fontSize: 11, fontWeight: 700, color: getStatusBadge('systolic_bp', vitals.systolic_bp).color }}>
+            <span style={{ fontSize: 10.5, fontWeight: 700, color: getStatusBadge('systolic_bp', vitals.systolic_bp).color }}>
               ● {getStatusBadge('systolic_bp', vitals.systolic_bp).text}
             </span>
           </div>
 
           {/* Diastolic */}
           <div style={getCardStyle('diastolic_bp')} onClick={() => setSelectedVital('diastolic_bp')}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
-              <label style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: selectedVital === 'diastolic_bp' ? '#D91636' : 'rgba(255,255,255,0.75)', fontWeight: 700, textTransform: 'uppercase' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 1 }}>
+              <label style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: selectedVital === 'diastolic_bp' ? '#D91636' : 'rgba(255,255,255,0.75)', fontWeight: 700, textTransform: 'uppercase' }}>
                 DIASTOLIC BP
               </label>
               {selectedVital === 'diastolic_bp' && (
-                <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#D91636', boxShadow: '0 0 6px #D91636' }} />
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#D91636', boxShadow: '0 0 6px #D91636' }} />
               )}
             </div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 28, fontWeight: 700, color: '#fff', lineHeight: 1.1 }}>
+              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 22, fontWeight: 700, color: '#fff', lineHeight: 1.05 }}>
                 {vitals.diastolic_bp}
               </span>
-              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'rgba(255,255,255,0.6)' }}>mmHg</span>
+              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: 'rgba(255,255,255,0.6)' }}>mmHg</span>
             </div>
-            <span style={{ fontSize: 11, fontWeight: 700, color: getStatusBadge('diastolic_bp', vitals.diastolic_bp).color }}>
+            <span style={{ fontSize: 10.5, fontWeight: 700, color: getStatusBadge('diastolic_bp', vitals.diastolic_bp).color }}>
               ● {getStatusBadge('diastolic_bp', vitals.diastolic_bp).text}
             </span>
           </div>
         </div>
 
         {/* 3. Heart Rate & Body Temperature Tiles */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
           {/* Heart Rate */}
           <div style={getCardStyle('heart_rate')} onClick={() => setSelectedVital('heart_rate')}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 1 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <span style={{ color: '#D91636', fontSize: 13, animation: 'vPulse 1.2s infinite' }}>&#9829;</span>
-                <label style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: selectedVital === 'heart_rate' ? '#D91636' : 'rgba(255,255,255,0.75)', fontWeight: 700, textTransform: 'uppercase' }}>
+                <span style={{ color: '#D91636', fontSize: 12, animation: 'vPulse 1.2s infinite' }}>&#9829;</span>
+                <label style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: selectedVital === 'heart_rate' ? '#D91636' : 'rgba(255,255,255,0.75)', fontWeight: 700, textTransform: 'uppercase' }}>
                   HEART RATE
                 </label>
               </div>
               {selectedVital === 'heart_rate' && (
-                <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#D91636', boxShadow: '0 0 6px #D91636' }} />
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#D91636', boxShadow: '0 0 6px #D91636' }} />
               )}
             </div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 28, fontWeight: 700, color: '#fff', lineHeight: 1.1 }}>
+              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 22, fontWeight: 700, color: '#fff', lineHeight: 1.05 }}>
                 {vitals.heart_rate}
               </span>
-              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'rgba(255,255,255,0.6)' }}>bpm</span>
+              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: 'rgba(255,255,255,0.6)' }}>bpm</span>
             </div>
-            <span style={{ fontSize: 11, fontWeight: 700, color: getStatusBadge('heart_rate', vitals.heart_rate).color }}>
+            <span style={{ fontSize: 10.5, fontWeight: 700, color: getStatusBadge('heart_rate', vitals.heart_rate).color }}>
               ● {getStatusBadge('heart_rate', vitals.heart_rate).text}
             </span>
           </div>
 
           {/* Temperature */}
           <div style={getCardStyle('temperature_c')} onClick={() => setSelectedVital('temperature_c')}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 1 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <span style={{ color: '#ff9f0a', fontSize: 13 }}>&#9832;</span>
-                <label style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: selectedVital === 'temperature_c' ? '#D91636' : 'rgba(255,255,255,0.75)', fontWeight: 700, textTransform: 'uppercase' }}>
+                <span style={{ color: '#ff9f0a', fontSize: 12 }}>&#9832;</span>
+                <label style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: selectedVital === 'temperature_c' ? '#D91636' : 'rgba(255,255,255,0.75)', fontWeight: 700, textTransform: 'uppercase' }}>
                   BODY TEMP
                 </label>
               </div>
               {selectedVital === 'temperature_c' && (
-                <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#D91636', boxShadow: '0 0 6px #D91636' }} />
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#D91636', boxShadow: '0 0 6px #D91636' }} />
               )}
             </div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 28, fontWeight: 700, color: '#fff', lineHeight: 1.1 }}>
+              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 22, fontWeight: 700, color: '#fff', lineHeight: 1.05 }}>
                 {vitals.temperature_c.toFixed(1)}
               </span>
-              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: 'rgba(255,255,255,0.6)' }}>°C</span>
+              <span style={{ fontFamily: "'Space Grotesk'", fontSize: 12, color: 'rgba(255,255,255,0.6)' }}>°C</span>
             </div>
-            <span style={{ fontSize: 11, fontWeight: 700, color: getStatusBadge('temperature_c', vitals.temperature_c).color }}>
+            <span style={{ fontSize: 10.5, fontWeight: 700, color: getStatusBadge('temperature_c', vitals.temperature_c).color }}>
               ● {getStatusBadge('temperature_c', vitals.temperature_c).text}
             </span>
           </div>
         </div>
 
         {/* 4. Common Symptoms Quick Tags */}
-        <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 10 }}>
-          <label style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: 'rgba(255,255,255,0.65)', fontWeight: 700, letterSpacing: '.06em', textTransform: 'uppercase', display: 'block', marginBottom: 6 }}>
+        <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 6 }}>
+          <label style={{ fontFamily: "'Space Grotesk'", fontSize: 10.5, color: 'rgba(255,255,255,0.65)', fontWeight: 700, letterSpacing: '.06em', textTransform: 'uppercase', display: 'block', marginBottom: 4 }}>
             QUICK SYMPTOMS (OPTIONAL)
           </label>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
             {COMMON_SYMPTOMS.map(sym => {
               const active = vitals.symptoms?.includes(sym);
               return (
@@ -519,13 +535,13 @@ export const VitalsPicker: React.FC<VitalsPickerProps> = ({ vitals, onChange }) 
                   className="symptom-chip"
                   onClick={() => toggleSymptom(sym)}
                   style={{
-                    padding: '5px 11px',
-                    borderRadius: 16,
+                    padding: '3px 9px',
+                    borderRadius: 14,
                     background: active ? '#D91636' : 'rgba(255, 255, 255, 0.06)',
                     border: `1px solid ${active ? '#D91636' : 'rgba(255, 255, 255, 0.14)'}`,
                     color: active ? '#fff' : 'rgba(255, 255, 255, 0.88)',
                     fontFamily: "'Space Grotesk'",
-                    fontSize: 12,
+                    fontSize: 11,
                     fontWeight: 600,
                     cursor: 'pointer',
                   }}
@@ -541,23 +557,23 @@ export const VitalsPicker: React.FC<VitalsPickerProps> = ({ vitals, onChange }) 
       {/* ── RIGHT COLUMN: COMPACT PROPER NUMPAD TERMINAL ── */}
       <div style={{
         flex: '1 1 440px',
-        maxWidth: 560,
+        maxWidth: 540,
         background: 'rgba(10, 10, 15, 0.88)',
         border: '1px solid rgba(255, 255, 255, 0.14)',
-        borderRadius: 20,
-        padding: '22px 28px',
+        borderRadius: 18,
+        padding: '14px 20px',
         boxShadow: '0 16px 50px rgba(0, 0, 0, 0.65)',
         backdropFilter: 'blur(16px)',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'center',
-        gap: 16,
+        gap: 10,
       }}>
         {/* Proper Compact Numpad: 1-9, 0 & Backspace */}
         <div style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(3, 1fr)',
-          gap: 10,
+          gap: 8,
           width: '100%',
           maxWidth: 380,
           margin: '0 auto',
@@ -572,13 +588,13 @@ export const VitalsPicker: React.FC<VitalsPickerProps> = ({ vitals, onChange }) 
                 onClick={() => handleNumpadPress(k)}
                 style={{
                   gridColumn: isZero ? 'span 2' : 'span 1',
-                  height: 62,
-                  borderRadius: 12,
+                  height: 48,
+                  borderRadius: 11,
                   background: isBack ? 'rgba(255, 80, 80, 0.16)' : 'rgba(255, 255, 255, 0.08)',
                   border: `1.5px solid ${isBack ? 'rgba(255, 80, 80, 0.4)' : 'rgba(255, 255, 255, 0.14)'}`,
                   color: isBack ? '#ff6b6b' : '#fff',
                   fontFamily: "'Space Grotesk'",
-                  fontSize: 24,
+                  fontSize: 22,
                   fontWeight: 700,
                   cursor: 'pointer',
                   display: 'flex',
@@ -593,19 +609,19 @@ export const VitalsPicker: React.FC<VitalsPickerProps> = ({ vitals, onChange }) 
         </div>
 
         {/* Bottom Action Bar: Reset & Next Vital */}
-        <div style={{ display: 'flex', gap: 12, width: '100%', maxWidth: 380, margin: '0 auto' }}>
+        <div style={{ display: 'flex', gap: 10, width: '100%', maxWidth: 380, margin: '0 auto' }}>
           <button
             className="v-key"
             onClick={clearCurrentVital}
             style={{
               flex: 1,
-              height: 48,
-              borderRadius: 12,
+              height: 40,
+              borderRadius: 10,
               background: 'rgba(255, 80, 80, 0.14)',
               border: '1.5px solid rgba(255, 80, 80, 0.35)',
               color: '#ff6b6b',
               fontFamily: "'Space Grotesk'",
-              fontSize: 14,
+              fontSize: 13,
               fontWeight: 700,
               cursor: 'pointer',
               letterSpacing: '.06em',
@@ -618,13 +634,13 @@ export const VitalsPicker: React.FC<VitalsPickerProps> = ({ vitals, onChange }) 
             onClick={nextVital}
             style={{
               flex: 1.5,
-              height: 48,
-              borderRadius: 12,
+              height: 40,
+              borderRadius: 10,
               background: 'rgba(217, 22, 54, 0.25)',
               border: '1.5px solid #D91636',
               color: '#fff',
               fontFamily: "'Space Grotesk'",
-              fontSize: 14,
+              fontSize: 13,
               fontWeight: 700,
               cursor: 'pointer',
               letterSpacing: '.06em',

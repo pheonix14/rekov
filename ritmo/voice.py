@@ -390,7 +390,7 @@ def run_voice_loop(ai_reply_fn, stt_engine=None):
     print(dim("  -" * 34))
     print()
 
-    greeting = _vT("welcome", "REKOV Voice Mode active. How can I help you today?")
+    greeting = _vT("welcome", "Hello! I am the RITMO assistant. What health issue can I help you with today?")
     print(f"  RITMO  ->  {white(greeting)}")
     speak(greeting, lang=_speak_lang)
 
@@ -484,57 +484,60 @@ def run_voice_loop(ai_reply_fn, stt_engine=None):
 
         # ── Handle actions via voice ──────────────────────────────────────────
         if action == "BOOK_TICKET":
-            pname = action_data.get("patient_name", "")
-            if not pname or "<" in pname:
-                pname = _collect_field_voice("What is the patient's full name?", stt_engine, "Patient")
-            phone = action_data.get("phone", "")
-            if not phone:
-                phone = _collect_field_voice("Please say the phone number.", stt_engine, "0000000000")
-            age = action_data.get("age", "")
-            if not age:
-                age = _collect_field_voice("What is the patient's age?", stt_engine, "30")
+            from ritmo.ticketflow import (
+                book_ticket,
+                generate_receipt,
+                normalize_ticket_dict,
+                print_web_ui_ticket_card,
+            )
 
-            action_data.update({"patient_name": pname, "phone": phone, "age": age})
+            if isinstance((action_data or {}).get("ticket"), dict) and action_data["ticket"].get("ticket_id"):
+                result = normalize_ticket_dict(action_data["ticket"])
+                receipt_info = generate_receipt(result)
+                if receipt_info.get("storage_url"):
+                    result["receipt_pdf_url"] = receipt_info["storage_url"]
+                    result["supabase_synced"] = bool(receipt_info.get("receipt_synced"))
+            else:
+                pname = (action_data or {}).get("patient_name", "")
+                if not pname or "<" in pname:
+                    pname = _collect_field_voice("What is the patient's full name?", stt_engine, "Guest Patient")
+                phone = (action_data or {}).get("phone", "")
+                if not phone:
+                    phone = _collect_field_voice("Please say the phone number.", stt_engine, "0000000000")
+                age = (action_data or {}).get("age", "")
+                if not age:
+                    age = _collect_field_voice("What is the patient's age?", stt_engine, "35")
 
-            speak(f"Booking ticket for {pname}. Please wait.")
-            from ritmo.ticketflow import book_ticket
-            result = book_ticket(action_data)
+                action_data = dict(action_data or {})
+                action_data.update({"patient_name": pname, "phone": phone, "age": age})
+                speak(f"Booking ticket for {pname}. Please wait.")
+                result = book_ticket(action_data)
+                receipt_info = generate_receipt(result) if result.get("ok") else {}
 
-            if result["ok"]:
-                token = result["token"]
-                dept  = result["dept_name"]
-                synced = result.get("supabase_synced", False)
-                msg = f"Done! Your token number is {token} for {dept}."
-                if synced:
-                    msg += " Ticket stored in Supabase."
-                print(green(f"  [BOOKED] Token: {token} | Dept: {dept} | {'[CLOUD] Supabase' if synced else '[!] Local only'}"))
-                speak(msg)
+            if result.get("ok"):
+                token = result["token_number"]
+                dept  = result["department_name"]
+                print_web_ui_ticket_card(result, receipt_info=receipt_info)
                 _last_ticket = result
 
                 # Ask about receipt
-                speak("Would you like me to generate a receipt?")
+                speak("Would you like me to open your digital receipt and QR code?")
                 print(dim("  Listening for yes/no..."))
                 try:
                     yn = stt_engine.listen(timeout=6)
-                    if any(w in yn.lower() for w in ("yes", "yeah", "sure", "please", "ok", "generate")):
-                        speak("Generating your receipt now.")
-                        receipt = generate_receipt(result)
-                        if receipt["ok"]:
-                            msg2 = "Receipt generated."
-                            if receipt.get("storage_url"):
-                                msg2 += " It has been uploaded to Supabase. You can scan the QR code."
-                            else:
-                                msg2 += " It is saved locally and has been opened in your browser."
-                            speak(msg2)
+                    if any(w in yn.lower() for w in ("yes", "yeah", "sure", "please", "ok", "generate", "haan", "ha")):
+                        if receipt_info.get("ok"):
+                            if receipt_info.get("chat_message"):
+                                print(f"  {white(receipt_info['chat_message'])}")
+                            speak("Digital receipt is ready.")
+                            pdf_path = receipt_info.get("pdf_path") or receipt_info.get("html_path", "")
                             try:
-                                if sys.platform == "win32":
-                                    os.startfile(receipt["html_path"])
+                                if sys.platform == "win32" and pdf_path and os.path.isfile(pdf_path):
+                                    os.startfile(pdf_path)
                             except Exception:
                                 pass
-                            # Print ASCII QR
-                            lines = receipt.get("ascii_qr_lines", [])
+                            lines = receipt_info.get("ascii_qr_lines", [])
                             if lines:
-                                # plain print to avoid TextIOWrapper closed-file crash
                                 w = len(lines[0]) + 4
                                 print("  +" + "-" * w + "+")
                                 for ln in lines:
@@ -546,25 +549,33 @@ def run_voice_loop(ai_reply_fn, stt_engine=None):
                 speak("I'm sorry, the booking failed. Please try again.")
 
         elif action == "GENERATE_RECEIPT":
+            from ritmo.ticketflow import generate_receipt
             if _last_ticket:
                 speak("Generating receipt. One moment.")
                 receipt = generate_receipt(_last_ticket)
                 if receipt["ok"]:
-                    speak("Receipt is ready and has been opened in your browser.")
+                    if receipt.get("chat_message"):
+                        print(f"  {white(receipt['chat_message'])}")
+                    speak("Receipt is ready.")
+                    pdf_path = receipt.get("pdf_path") or receipt.get("html_path", "")
                     try:
-                        if sys.platform == "win32":
-                            os.startfile(receipt["html_path"])
+                        if sys.platform == "win32" and pdf_path and os.path.isfile(pdf_path):
+                            os.startfile(pdf_path)
                     except Exception:
                         pass
             else:
                 speak("Please book a ticket first, then I can generate a receipt.")
 
         elif action == "EMERGENCY":
+            from ritmo.ticketflow import book_ticket, generate_receipt, print_web_ui_ticket_card
             speak("Emergency detected! Routing to emergency department immediately.")
+            action_data = dict(action_data or {})
             action_data["dept_id"] = "dep_emg"
             result = book_ticket(action_data)
-            if result["ok"]:
-                speak(f"Emergency ticket created. Token {result['token']}. Please proceed to emergency immediately.")
+            if result.get("ok"):
+                receipt_info = generate_receipt(result)
+                print_web_ui_ticket_card(result, receipt_info=receipt_info)
+                speak(f"Emergency ticket created. Token {result['token_number']}. Please proceed to emergency immediately.")
                 _last_ticket = result
 
 

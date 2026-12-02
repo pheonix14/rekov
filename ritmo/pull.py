@@ -1,58 +1,62 @@
 """
 ritmo/pull.py
 ==============
-RITMO — Independent Real-Time HuggingFace API Puller (Online Mode).
-Connects directly to HuggingFace Inference API. Does NOT require the REKOV backend.
+RITMO — Real-Time Web UI AI Bridge for CLI & Voice Mode.
+Routes chat turns through the EXACT same Web UI AI engine (`/api/v1/ai_voice/chat`
+when the Web UI server is running, or `rekov/app/services/ai_voice/voice_service.py`
+directly when standalone) so CLI outputs match the Web UI 1:1.
 """
 
+from __future__ import annotations
+
+import json
 import os
 import sys
-import json
-import time
-import uuid
-import urllib.request
 import urllib.error
+import urllib.request
+import uuid
 from pathlib import Path
-from typing import Iterator
 
 RITMO_DIR = Path(__file__).resolve().parent
-ROOT_DIR  = RITMO_DIR.parent
-sys.path.insert(0, str(ROOT_DIR))
+ROOT_DIR = RITMO_DIR.parent
+REKOV_DIR = ROOT_DIR / "rekov"
 
-# ── HF Inference API constants ────────────────────────────────────────────────
-HF_INFERENCE_BASE = "https://api-inference.huggingface.co/models"
-DEFAULT_MODEL     = "Qwen/Qwen2.5-72B-Instruct"
-FALLBACK_MODELS   = [
+for _p in (str(ROOT_DIR), str(REKOV_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+HF_ROUTER_URL = "https://router.huggingface.co/v1/chat/completions"
+DEFAULT_MODEL = "Qwen/Qwen2.5-72B-Instruct"
+FALLBACK_MODELS = [
+    "Qwen/Qwen2.5-Coder-32B-Instruct",
     "Qwen/Qwen2.5-7B-Instruct",
     "Qwen/Qwen2.5-3B-Instruct",
-    "Qwen/Qwen2.5-1.5B-Instruct",
 ]
 
+
 def get_system_prompt() -> str:
+    """Use the exact Web UI dynamic hospital system prompt from voice_service.py."""
     try:
-        from ritmo.pulldata.ritmoscan import get_hospital_context
-        ctx = get_hospital_context()
-    except Exception as e:
-        ctx = "Available departments: General, Cardiology, Neurology, Orthopedics, Pediatrics, Emergency."
-    
-    return f"""You are RITMO, the friendly and proactive hospital voice assistant for REKOV Medical System.
-Your job is to act as a helpful receptionist in a voice conversation.
-1. Greet the patient warmly and ask for their symptoms to route them to the correct department.
-2. If they need an appointment, PROACTIVELY ask for their details one by one:
-   - Full Name
-   - Phone Number
-   - Age
-   DO NOT ask for everything at once. Have a natural conversation.
-3. Once you have all details, output EXACTLY this on a new line: [BOOK_TICKET] dept_id=<id> patient_name=<name> phone=<phone> age=<age>
-4. After booking, ask if they want a receipt. If they say yes, output EXACTLY: [GENERATE_RECEIPT]
-5. Handle emergencies with PRIORITY MAX triage. Output: [EMERGENCY]
+        from app.services.ai_voice.voice_service import _get_dynamic_system_prompt
+        return _get_dynamic_system_prompt()
+    except Exception:
+        try:
+            from ritmo.pulldata.ritmoscan import get_hospital_context
+            ctx = get_hospital_context()
+        except Exception:
+            ctx = "Available departments: General Medicine, Cardiology, Neurology, Orthopedics, Pediatrics, Emergency Triage."
+        return (
+            "You are RITMO, the hospital's voice assistant. You speak naturally, helpfully, and concisely.\n"
+            "When user confirms, output EXACTLY:\n"
+            "[BOOK_TICKET] dept_id=<ID> doctor_id=<ID> priority=<STANDARD|URGENT|EMERGENCY> patient_name=<name>\n"
+            "If user asks for a receipt, output EXACTLY:\n"
+            "[GENERATE_RECEIPT] ticket_id=<ID>\n\n"
+            f"{ctx}"
+        )
 
-{ctx}
-
-Be extremely concise (1-2 short sentences max) because you are speaking out loud. Be warm, polite, and clinical."""
 
 def _load_config() -> dict:
-    for p in [ROOT_DIR / "config.json", ROOT_DIR / "rekov" / "config.json"]:
+    for p in (ROOT_DIR / "config.json", REKOV_DIR / "config.json"):
         if p.exists():
             try:
                 return json.loads(p.read_text(encoding="utf-8"))
@@ -60,21 +64,26 @@ def _load_config() -> dict:
                 pass
     return {}
 
-def _get_token(cfg: dict = None) -> str:
+
+def _get_token(cfg: dict | None = None) -> str:
     cfg = cfg or _load_config()
     return (
-        cfg.get("hf_token") or cfg.get("HF_TOKEN")
-        or os.environ.get("HF_TOKEN") or os.environ.get("HF_API_TOKEN")
+        cfg.get("hf_token")
+        or cfg.get("HF_TOKEN")
+        or os.environ.get("HF_TOKEN")
+        or os.environ.get("HF_API_TOKEN")
         or ""
     )
 
+
 def _save_history(session_id: str, role: str, content: str):
-    """Save conversation history to local SQLite database (ritmohis)."""
-    if not content: return
+    """Save conversation history to local SQLite database (ritmohis) if available."""
+    if not content:
+        return
     try:
         from base.database import SessionLocal, init_db
         from base.models import RitmoHisModel
-        init_db()  # Ensures the new ritmohis table exists
+        init_db()
         db = SessionLocal()
         try:
             his = RitmoHisModel(session_id=session_id, role=role, content=content)
@@ -85,7 +94,8 @@ def _save_history(session_id: str, role: str, content: str):
         finally:
             db.close()
     except Exception:
-        pass  # Fail silently if db isn't available
+        pass
+
 
 def _hf_request(
     model: str,
@@ -95,134 +105,108 @@ def _hf_request(
     max_tokens: int = 512,
     temperature: float = 0.7,
 ) -> dict:
-    url     = f"{HF_INFERENCE_BASE}/{model}/v1/chat/completions"
     payload = json.dumps({
-        "model":       model,
-        "messages":    messages,
-        "max_tokens":  max_tokens,
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
         "temperature": temperature,
-        "stream":      stream,
+        "stream": stream,
     }).encode()
     headers = {
         "Authorization": f"Bearer {token}",
-        "Content-Type":  "application/json",
-        "User-Agent":    "REKOV-RitmoPull/1.0",
+        "Content-Type": "application/json",
+        "User-Agent": "REKOV-RitmoPull/2.0",
     }
-    req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-    resp = urllib.request.urlopen(req, timeout=60)
+    req = urllib.request.Request(HF_ROUTER_URL, data=payload, headers=headers, method="POST")
+    resp = urllib.request.urlopen(req, timeout=30)
     return json.loads(resp.read().decode("utf-8"))
+
 
 def pull_chat(
     conversation: list,
     token: str = "",
     model: str = DEFAULT_MODEL,
-    system_prompt: str = None,
+    system_prompt: str | None = None,
     max_tokens: int = 512,
 ) -> dict:
     if system_prompt is None:
         system_prompt = get_system_prompt()
-        
+
     token = token or _get_token()
     result = {"reply": "", "model": model, "ok": False, "elapsed_ms": 0, "error": None}
     if not token:
         result["error"] = "HF_TOKEN missing"
         return result
 
+    import time
     messages = [{"role": "system", "content": system_prompt}] + conversation
     models_to_try = [model] + [m for m in FALLBACK_MODELS if m != model]
 
     for m in models_to_try:
         try:
-            t0   = time.time()
+            t0 = time.time()
             data = _hf_request(m, token, messages, stream=False, max_tokens=max_tokens)
-            ms   = int((time.time() - t0) * 1000)
-            
-            # Robust parsing for multiple HF API response formats
+            ms = int((time.time() - t0) * 1000)
             reply = ""
-            if isinstance(data, dict):
-                if "choices" in data:
-                    reply = data["choices"][0].get("message", {}).get("content", "").strip()
-                elif "generated_text" in data:
-                    reply = data["generated_text"].strip()
-                elif "error" in data:
-                    result["error"] = data["error"]
-                    continue
-            elif isinstance(data, list) and len(data) > 0:
-                if "generated_text" in data[0]:
-                    reply = data[0]["generated_text"].strip()
-                    
+            if isinstance(data, dict) and "choices" in data:
+                reply = data["choices"][0].get("message", {}).get("content", "").strip()
             if reply:
                 result.update({"reply": reply, "model": m, "ok": True, "elapsed_ms": ms})
                 return result
         except urllib.error.HTTPError as e:
-            if e.code in (429, 503, 502):
-                result["error"] = f"HTTP {e.code}"
-                continue
-            elif e.code == 401:
-                result["error"] = "HF token rejected (401)"
+            result["error"] = f"HTTP {e.code}"
+            if e.code == 401:
                 return result
-            else:
-                try:
-                    # Try reading error payload for exact cause
-                    err_payload = json.loads(e.read().decode())
-                    result["error"] = err_payload.get("error", f"HTTP {e.code}")
-                except Exception:
-                    result["error"] = f"HTTP {e.code}"
-                continue
-        except urllib.error.URLError as e:
-            result["error"] = f"Network error: {e.reason}"
-            continue
         except Exception as ex:
             result["error"] = str(ex)
-            continue
-            
+
     if not result["error"]:
         result["error"] = "All HF models failed or timed out."
     return result
 
+
 class RitmoPull:
-    """Stateful real-time puller for RITMO online mode (HF API)."""
+    """
+    Stateful AI puller for CLI & Voice modes.
+    Uses the exact same Web UI `/api/v1/ai_voice/chat` / `voice_service.generate_voice_response`
+    backend so every reply, recommendation, and booking matches the Web UI identically.
+    """
+
     def __init__(self, token: str = "", model: str = DEFAULT_MODEL):
         self.token = token or _get_token()
         self.model = model
         self.session_id = str(uuid.uuid4())
-        self.conversation = []
+        self.conversation: list[dict] = []
 
     def send(self, message: str) -> tuple:
+        import time
+        from ritmo.ticketflow import send_voice_chat
+
         _save_history(self.session_id, "user", message)
         self.conversation.append({"role": "user", "content": message})
-        
-        result = pull_chat(self.conversation, token=self.token, model=self.model)
-        
-        reply  = result.get("reply", "")
-        if not reply:
-            err = result.get('error', 'Unknown error')
-            if 'getaddrinfo' in str(err) or 'Network error' in str(err):
-                reply = (
-                    "I can't reach HuggingFace right now — your internet appears to be "
-                    "offline or DNS is failing.\n\n"
-                    "Tip: Type /quit and restart with Offline Mode (option 2) to use "
-                    "the local ONNX model instead — no internet needed!"
-                )
-            else:
-                reply = f"Sorry, HuggingFace API error: {err}"
-        ms = result.get("elapsed_ms", 0)
-        
+
+        t0 = time.time()
+        res = send_voice_chat(
+            self.session_id,
+            message,
+            screen_context={"page": "/cli", "step": "CLI Assistant"},
+        )
+        ms = int((time.time() - t0) * 1000)
+
+        self.session_id = res.get("session_id") or self.session_id
+        reply = res.get("reply", "")
+        action = res.get("action")
+        action_data = res.get("action_data") or {}
+
         _save_history(self.session_id, "assistant", reply)
         self.conversation.append({"role": "assistant", "content": reply})
-        
-        # Extract actions like [BOOK_TICKET] or [EMERGENCY]
-        try:
-            from ritmo.ritmocli import _parse_action
-            action, action_data = _parse_action(reply)
-        except Exception:
-            action, action_data = None, None
-        
-        return reply, ms, "hf_api", action, action_data
+
+        return reply, ms, "web_ui_voice_service", action, action_data
 
     def reset(self):
         self.conversation = []
         self.session_id = str(uuid.uuid4())
+
 
 def check_pull_status(verbose: bool = True) -> dict:
     token = _get_token()
@@ -233,6 +217,7 @@ def check_pull_status(verbose: bool = True) -> dict:
         C = {True: "\x1b[32;1m OK \x1b[0m", False: "\x1b[31;1mFAIL\x1b[0m"}
         print(f"  HF Token    {C[status['token_ok']]}")
     return status
+
 
 if __name__ == "__main__":
     rp = RitmoPull()

@@ -19,6 +19,9 @@ export default function KioskMapPage() {
     sessionId,
     patientName,
     patientPhone,
+    patientAge,
+    patientGender,
+    attachedDocs,
     selectedDepId,
     selectedCombos,
     combos,
@@ -28,6 +31,7 @@ export default function KioskMapPage() {
     getSelectedDoctor,
     getTotalFee,
     isIdentityComplete,
+    isDetailsComplete,
     isServiceComplete,
     isDoctorComplete,
     isVitalsComplete,
@@ -61,10 +65,22 @@ export default function KioskMapPage() {
     },
     {
       num: '02',
+      title: 'Details & Docs Page',
+      route: '/kiosk/details',
+      status: isDetailsComplete ? 'RECORDED' : isIdentityComplete ? 'REQUIRED' : 'LOCKED',
+      unlocked: isIdentityComplete,
+      color: isDetailsComplete ? '#30d158' : '#D91636',
+      details: isDetailsComplete
+        ? `${patientAge} yrs · ${patientGender} · ${attachedDocs.length} doc(s)`
+        : 'Enter Age, Gender & Optional Docs',
+      timestamp: savedAt.details,
+    },
+    {
+      num: '03',
       title: 'Service Page',
       route: '/kiosk/service',
-      status: isServiceComplete ? 'RECORDED' : isIdentityComplete ? 'NEXT' : 'LOCKED',
-      unlocked: isIdentityComplete,
+      status: isServiceComplete ? 'RECORDED' : isDetailsComplete ? 'NEXT' : 'LOCKED',
+      unlocked: isIdentityComplete && isDetailsComplete,
       color: isServiceComplete ? '#30d158' : '#FF9800',
       details: selectedDept
         ? `${selectedDept.name} (${selectedDept.code})`
@@ -72,7 +88,7 @@ export default function KioskMapPage() {
       timestamp: savedAt.service,
     },
     {
-      num: '03',
+      num: '04',
       title: 'Doctor & Labs Page',
       route: '/kiosk/doctor',
       status: isDoctorComplete ? 'RECORDED' : isServiceComplete ? 'OPTIONAL' : 'LOCKED',
@@ -82,7 +98,7 @@ export default function KioskMapPage() {
       timestamp: savedAt.doctor,
     },
     {
-      num: '04',
+      num: '05',
       title: 'Vitals Page',
       route: '/kiosk/vitals',
       status: isVitalsComplete ? 'RECORDED' : isServiceComplete ? 'OPTIONAL' : 'LOCKED',
@@ -95,9 +111,11 @@ export default function KioskMapPage() {
 
   const resumePath = isServiceComplete
     ? '/kiosk/vitals'
-    : isIdentityComplete
+    : isDetailsComplete
       ? '/kiosk/service'
-      : '/kiosk/identity';
+      : isIdentityComplete
+        ? '/kiosk/details'
+        : '/kiosk/identity';
 
   return (
     <KioskShell

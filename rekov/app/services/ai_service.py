@@ -58,19 +58,6 @@ def triage_symptoms_hf(transcript: str) -> dict:
         or os.getenv("HUGGINGFACE_API_KEY")
         or os.getenv("HF_TOKEN")
     )
-    if not hf_token:
-        return {
-            "issue": transcript,
-            "department": "General",
-            "is_emergency": False
-        }
-
-    API_URL = "https://router.huggingface.co/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {hf_token}",
-        "Content-Type": "application/json",
-    }
-    
     system_prompt = (
         "You are a clinical triage AI. Parse the patient's spoken text and return a strict JSON object with exactly these fields:\n"
         "- issue (string): The concise medical issue.\n"
@@ -79,40 +66,68 @@ def triage_symptoms_hf(transcript: str) -> dict:
         "Return ONLY raw JSON, no markdown code blocks or explanations."
     )
 
-    qwen_models = [
-        "Qwen/Qwen2.5-72B-Instruct",
-        "Qwen/Qwen2.5-Coder-32B-Instruct"
-    ]
+    if hf_token and len(hf_token) > 10 and not hf_token.startswith("YOUR_"):
+        API_URL = "https://router.huggingface.co/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {hf_token}",
+            "Content-Type": "application/json",
+        }
 
-    for model in qwen_models:
-        try:
-            payload = {
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": transcript}
-                ],
-                "max_tokens": 120,
-                "temperature": 0.1
+        qwen_models = [
+            "Qwen/Qwen2.5-72B-Instruct",
+            "Qwen/Qwen2.5-Coder-32B-Instruct"
+        ]
+
+        for model in qwen_models:
+            try:
+                payload = {
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": transcript}
+                    ],
+                    "max_tokens": 120,
+                    "temperature": 0.1
+                }
+                response = requests.post(API_URL, headers=headers, json=payload, timeout=5)
+                if response.status_code == 200:
+                    result = response.json()
+                    choices = result.get("choices", [])
+                    if choices and "message" in choices[0] and "content" in choices[0]["message"]:
+                        text_output = choices[0]["message"]["content"].strip()
+                        text_output = text_output.replace("```json", "").replace("```", "").strip()
+                        data = json.loads(text_output)
+                        print(f"[QWEN] TRIAGE OK  {model} -> dept={data.get('department')} emg={data.get('is_emergency')}")
+                        return {
+                            "issue": data.get("issue", transcript),
+                            "department": data.get("department", "General"),
+                            "is_emergency": bool(data.get("is_emergency", False))
+                        }
+                else:
+                    print(f"[QWEN] TRIAGE FAIL {model} HTTP {response.status_code}: {response.text[:200]}")
+            except Exception as e:
+                print(f"[QWEN] TRIAGE ERR  {model}: {e}")
+
+    # Offline local Qwen fallback
+    try:
+        from app.services.ai_voice.llm_brain import generate_llm_reply
+        local_raw, _ = generate_llm_reply(
+            system_prompt=system_prompt,
+            history=[],
+            user_message=transcript,
+            hf_token="",
+            offline_only=True,
+        )
+        if local_raw:
+            cleaned = local_raw.replace("```json", "").replace("```", "").strip()
+            data = json.loads(cleaned)
+            return {
+                "issue": data.get("issue", transcript),
+                "department": data.get("department", "General"),
+                "is_emergency": bool(data.get("is_emergency", False)),
             }
-            response = requests.post(API_URL, headers=headers, json=payload, timeout=12)
-            if response.status_code == 200:
-                result = response.json()
-                choices = result.get("choices", [])
-                if choices and "message" in choices[0] and "content" in choices[0]["message"]:
-                    text_output = choices[0]["message"]["content"].strip()
-                    text_output = text_output.replace("```json", "").replace("```", "").strip()
-                    data = json.loads(text_output)
-                    print(f"[QWEN] TRIAGE OK  {model} -> dept={data.get('department')} emg={data.get('is_emergency')}")
-                    return {
-                        "issue": data.get("issue", transcript),
-                        "department": data.get("department", "General"),
-                        "is_emergency": bool(data.get("is_emergency", False))
-                    }
-            else:
-                print(f"[QWEN] TRIAGE FAIL {model} HTTP {response.status_code}: {response.text[:200]}")
-        except Exception as e:
-            print(f"[QWEN] TRIAGE ERR  {model}: {e}")
+    except Exception:
+        pass
 
     # Fallback heuristic
     lower = transcript.lower()
