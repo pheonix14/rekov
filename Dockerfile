@@ -4,6 +4,7 @@ WORKDIR /app/rekoviu
 COPY rekoviu/package*.json ./
 RUN npm ci
 COPY rekoviu/ ./
+COPY DD/ ../DD/
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
 
@@ -29,13 +30,18 @@ COPY rekov/ ./rekov/
 # Copy compiled frontend
 COPY rekoviu/package*.json ./rekoviu/
 COPY --from=frontend-builder /app/rekoviu/.next ./rekoviu/.next
+COPY --from=frontend-builder /app/rekoviu/out ./rekoviu/out
 COPY --from=frontend-builder /app/rekoviu/public ./rekoviu/public
 COPY --from=frontend-builder /app/rekoviu/node_modules ./rekoviu/node_modules
 COPY rekoviu/ ./rekoviu/
 
-# Copy system launcher and data
+# Copy system launcher, modules and data
+COPY DD/ ./DD/
+COPY rss/ ./rss/
+COPY tgbot/ ./tgbot/
+COPY connection/ ./connection/
 COPY data/ ./data/
-COPY main.py logger.py ./
+COPY main.py interface.py logger.py rekov_credits.py ./
 
 EXPOSE 3000
 EXPOSE 4040
