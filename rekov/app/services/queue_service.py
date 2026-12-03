@@ -501,44 +501,87 @@ class QueueService:
 
             print(f"[TICKET]  CREATED   {token_num:12s} | {req.patient.full_name} | {dep.name} | {clean_doctor_name(doc_name)} | {priority_lvl} (score={triage_sc}) | fee={total_fee}")
 
-            # Fire and forget PDF Generation + Supabase Upload + Local QR Management
+            # Fire and forget PDF Generation + Instant WhatsApp PDF Dispatch + Supabase Upload
             def _process_receipts(tck: QueueTicket, skip_wa: bool = skip_auto_wa):
+                user_path = ""
+                our_path = ""
+                qr_path = ""
+                card_path = ""
+                wa_dispatched = False
+
+                def _dispatch_whatsapp_now():
+                    nonlocal wa_dispatched
+                    if wa_dispatched or skip_wa:
+                        return
+                    wa_dispatched = True
+                    try:
+                        wa_res = send_ticket_confirmation_dm(tck)
+                        if isinstance(wa_res, dict) and not wa_res.get("ok") and not wa_res.get("skipped") and not wa_res.get("deduped"):
+                            resp_body = wa_res.get("response") if isinstance(wa_res.get("response"), dict) else {}
+                            try:
+                                ra = int(float(resp_body.get("retry_after") or 6))
+                            except (TypeError, ValueError):
+                                ra = 6
+                            from app.services.whatsapp_manager import send_registration_package_whatsapp
+                            from app.services.whatsapp_manager.manager import schedule_outbox_retry
+                            t_dict = tck.model_dump() if hasattr(tck, "model_dump") else (tck.dict() if hasattr(tck, "dict") else dict(tck.__dict__))
+                            send_registration_package_whatsapp(
+                                t_dict,
+                                session_id=req.session_id,
+                                receipt_url=tck.receipt_pdf_url,
+                                async_send=True,
+                            )
+                            if 0 < ra <= 125:
+                                schedule_outbox_retry(ra + 2.0)
+                    except Exception as wa_err:
+                        print(f"[WAHA]     WARN        {tck.token_number} - {wa_err}")
+                    finally:
+                        try:
+                            from app.services.whatsapp_service import clear_ticket_receipt_pending
+                            clear_ticket_receipt_pending(tck.ticket_id)
+                        except Exception:
+                            pass
+
                 try:
                     print(f"[RECEIPT]  GENERATING  {tck.token_number} for {tck.patient_name}")
                     user_path, our_path = generate_receipts(tck)
                     print(f"[RECEIPT]  GENERATED   {tck.token_number} -> user={user_path}")
-                    
-                    # Upload PDF receipt to Supabase bucket
-                    pub_url = upload_receipt(user_path, "receipts", f"user/{tck.ticket_id}_user.pdf")
-                    upload_receipt(our_path, "receipts", f"our/{tck.ticket_id}_our.pdf")
-                    
+
                     # Generate local QR code PNG in data/qr_codes/
                     qr_dir = os.path.join(os.path.dirname(DATA_DIR), "qr_codes")
                     os.makedirs(qr_dir, exist_ok=True)
                     qr_path = os.path.join(qr_dir, f"{tck.ticket_id}_qr.png")
-                    
-                    # The user specifically requested that scanning the QR downloads/opens the PDF directly
-                    target_qr_content = pub_url or tck.receipt_pdf_url or f"http://localhost:3000/receipt/?id={tck.ticket_id}"
-                    
+                    target_qr_content = tck.receipt_pdf_url or f"http://localhost:3000/receipt/?id={tck.ticket_id}"
                     try:
                         import qrcode
                         qr_img = qrcode.make(target_qr_content)
                         qr_img.save(qr_path)
-                        upload_receipt(qr_path, "receipts", f"qr/{tck.ticket_id}_qr.png")
                         print(f"[RECEIPT]  QR SAVED   {tck.token_number} -> {qr_path}")
-                        card_path = os.path.join(os.path.dirname(user_path), f"{tck.ticket_id}_card.png") if user_path else ""
-                        if pub_url and user_path and os.path.isfile(user_path):
-                            tck.receipt_pdf_url = pub_url
-                            from app.services.pdf_service import render_receipt_card_png, _generate_customer_card_pdf
-                            render_receipt_card_png(tck, card_path)
-                            _generate_customer_card_pdf(tck, user_path)
-                        if card_path and os.path.isfile(card_path):
-                            upload_receipt(card_path, "receipts", f"card/{tck.ticket_id}_card.png")
                     except Exception as qr_err:
                         print(f"[RECEIPT]  QR WARN    {qr_err}")
 
+                    # Send WhatsApp "Registered OK!" + User PDF immediately before cloud uploads
+                    _dispatch_whatsapp_now()
+
+                    # Upload PDF receipt & assets to Supabase bucket
+                    pub_url = upload_receipt(user_path, "receipts", f"user/{tck.ticket_id}_user.pdf")
+                    upload_receipt(our_path, "receipts", f"our/{tck.ticket_id}_our.pdf")
+                    if qr_path and os.path.isfile(qr_path):
+                        upload_receipt(qr_path, "receipts", f"qr/{tck.ticket_id}_qr.png")
+
+                    card_path = os.path.join(os.path.dirname(user_path), f"{tck.ticket_id}_card.png") if user_path else ""
+                    if pub_url and user_path and os.path.isfile(user_path):
+                        tck.receipt_pdf_url = pub_url
+                        try:
+                            from app.services.pdf_service import render_receipt_card_png, _generate_customer_card_pdf
+                            render_receipt_card_png(tck, card_path)
+                            _generate_customer_card_pdf(tck, user_path)
+                        except Exception:
+                            pass
+                    if card_path and os.path.isfile(card_path):
+                        upload_receipt(card_path, "receipts", f"card/{tck.ticket_id}_card.png")
+
                     if pub_url:
-                        # Save public PDF URL to database record
                         tck.receipt_pdf_url = pub_url
                         db2 = SessionLocal()
                         try:
@@ -558,30 +601,7 @@ class QueueService:
                 except Exception as e:
                     print(f"[RECEIPT]  FAILED      {tck.token_number} - {e}")
                 finally:
-                    if not skip_wa:
-                        try:
-                            wa_res = send_ticket_confirmation_dm(tck)
-                            if isinstance(wa_res, dict) and wa_res.get("status_code") == 429:
-                                resp_body = wa_res.get("response") if isinstance(wa_res.get("response"), dict) else {}
-                                ra = int(float(resp_body.get("retry_after") or 60))
-                                if 0 < ra <= 125:
-                                    from app.services.whatsapp_manager import send_registration_package_whatsapp
-                                    from app.services.whatsapp_manager.manager import schedule_outbox_retry
-                                    t_dict = tck.model_dump() if hasattr(tck, "model_dump") else (tck.dict() if hasattr(tck, "dict") else dict(tck.__dict__))
-                                    send_registration_package_whatsapp(
-                                        t_dict,
-                                        session_id=req.session_id,
-                                        receipt_url=tck.receipt_pdf_url,
-                                        async_send=True,
-                                    )
-                                    schedule_outbox_retry(ra + 2.0)
-                        except Exception as wa_err:
-                            print(f"[WAHA]     WARN        {tck.token_number} - {wa_err}")
-                    try:
-                        from app.services.whatsapp_service import clear_ticket_receipt_pending
-                        clear_ticket_receipt_pending(tck.ticket_id)
-                    except Exception:
-                        pass
+                    _dispatch_whatsapp_now()
 
             threading.Thread(target=_process_receipts, args=(t,), daemon=True).start()
 

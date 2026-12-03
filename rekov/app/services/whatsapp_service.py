@@ -1325,8 +1325,8 @@ def build_ticket_confirmation_message(ticket: Any) -> str:
     receipt_url = getattr(ticket, "receipt_pdf_url", None) or ""
 
     lines = [
-        f"Rekov MediVERSE Check-In Confirmed!",
-        f"Hello {patient_name}, your queue ticket is ready.",
+        f"Registered OK! Rekov MediVERSE Check-In Confirmed.",
+        f"Hello {patient_name}, you are registered and your queue ticket + PDF receipt are attached.",
         "",
         f"Token: {token_number}",
         f"Department: {department_name}",
@@ -1522,6 +1522,14 @@ def send_ticket_user_pdf_whatsapp(
         candidate = _BACKEND_DIR / "data" / "receipts_user" / f"{tid}_user.pdf"
         if candidate.is_file() and candidate.stat().st_size > 0:
             pdf_path = str(candidate)
+        else:
+            try:
+                from app.services.pdf_service import ensure_user_receipt_pdf
+                pdf_path, generated_name = ensure_user_receipt_pdf(ticket_obj)
+                if generated_name:
+                    pdf_name = generated_name
+            except Exception:
+                pdf_path = ""
         card_cand = _BACKEND_DIR / "data" / "receipts_user" / f"{tid}_card.png"
         if card_cand.is_file() and card_cand.stat().st_size > 0:
             card_path = str(card_cand)
@@ -1542,10 +1550,11 @@ def send_ticket_user_pdf_whatsapp(
         mark_ticket_whatsapp_managed(tid)
 
     if provider == "wasenderapi":
-        # Send the exact CHECK-IN COMPLETE card image inline if available, else PDF document,
-        # keeping ONE request per check-in to avoid WaSenderAPI 429 rate-limits.
-        target_path = card_path if has_card else (pdf_path if has_pdf else "")
-        target_name = card_name if has_card else pdf_name
+        # Send the User PDF receipt document WITH the "Registered OK!" confirmation caption
+        # in ONE request to avoid WaSenderAPI 429 rate-limits (fall back to card PNG only if PDF missing).
+        target_path = pdf_path if has_pdf else (card_path if has_card else "")
+        target_name = pdf_name if has_pdf else card_name
+        sent_is_pdf = bool(has_pdf)
         if target_path:
             file_res = send_whatsapp_file(
                 phone,
@@ -1556,7 +1565,12 @@ def send_ticket_user_pdf_whatsapp(
                 timeout=30.0,
             )
             if file_res.get("ok") or file_res.get("status_code") == 429:
-                return {**file_res, "pdf_sent": bool(has_pdf and not has_card and file_res.get("ok")), "card_sent": bool(has_card and file_res.get("ok")), "pdf_filename": pdf_name}
+                return {
+                    **file_res,
+                    "pdf_sent": bool(sent_is_pdf and file_res.get("ok")),
+                    "card_sent": bool(not sent_is_pdf and has_card and file_res.get("ok")),
+                    "pdf_filename": pdf_name,
+                }
             dm_res = send_whatsapp_dm(phone, msg, session=session)
             return {**dm_res, "pdf_sent": False, "pdf_fallback_reason": file_res.get("error")}
         dm_res = send_whatsapp_dm(phone, msg, session=session)
@@ -1603,7 +1617,7 @@ def send_ticket_confirmation_dm(ticket: Any, *, force: bool = False, include_pdf
     if not force and tid and is_ticket_whatsapp_recent(tid):
         return {"ok": True, "deduped": True, "reason": "Confirmation + PDF already handled"}
     if include_pdf:
-        return send_ticket_user_pdf_whatsapp(ticket, phone_number=phone, ensure_pdf=bool(force))
+        return send_ticket_user_pdf_whatsapp(ticket, phone_number=phone, ensure_pdf=True)
     msg = build_ticket_confirmation_message(ticket)
     return send_whatsapp_dm(phone, msg)
 
