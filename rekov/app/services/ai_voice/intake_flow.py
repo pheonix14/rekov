@@ -1038,16 +1038,91 @@ def _menu_reply_text(lang: str = "en") -> str:
     )
 
 
+_AGE_UNITS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+_AGE_TENS = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fourty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_AGE_INDIC_WORDS = {
+    "ek": 1, "do": 2, "teen": 3, "char": 4, "paanch": 5, "panch": 5,
+    "chhe": 6, "che": 6, "saat": 7, "aath": 8, "nau": 9, "das": 10,
+    "gyarah": 11, "barah": 12, "terah": 13, "chaudah": 14, "pandrah": 15,
+    "solah": 16, "satrah": 17, "atharah": 18, "unnis": 19, "bees": 20,
+    "ikkees": 21, "baees": 22, "teis": 23, "chaubis": 24, "pachchis": 25,
+    "pachis": 25, "chhabbis": 26, "sattais": 27, "atthais": 28, "untis": 29,
+    "tees": 30, "ikatis": 31, "battis": 32, "taintis": 33, "chautis": 34,
+    "paintis": 35, "chhattis": 36, "saintis": 37, "adtis": 38, "untalis": 39,
+    "chalis": 40, "pachas": 50, "saath": 60, "sattar": 70, "assi": 80,
+    "nabbe": 90, "sau": 100,
+    "बीस": 20, "पच्चीस": 25, "तीस": 30, "चालीस": 40, "पचास": 50,
+    "साठ": 60, "सत्तर": 70, "अस्सी": 80, "नब्बे": 90, "सौ": 100,
+}
+
+
 def _extract_age(text: str) -> Optional[int]:
-    """Extract a realistic patient age (1-120) from digits or text."""
+    """Extract a realistic patient age (1-120) from digits or spoken English/Hindi number words."""
     raw = (text or "").strip()
     if not raw:
         return None
-    nums = re.findall(r"\b(\d{1,3})\b", raw)
+
+    # 1. Numeric digits (including e.g. '28', '28yo', '28 yrs', or Unicode Devanagari digits)
+    nums = re.findall(r"(?<!\d)(\d{1,3})(?=\s*(?:yo|yrs?|years?|saal)?\b)", raw, flags=re.IGNORECASE)
     if len(nums) == 1:
         val = int(nums[0])
         if 1 <= val <= 120:
             return val
+
+    # 2. Spoken number words (e.g. 'Twenty', 'twenty-five', 'one hundred five', 'bees', 'pachchis')
+    low = raw.lower().replace("-", " ")
+    raw_tokens = re.findall(r"[a-z\u0900-\u097F0-9]+", low)
+    tokens: List[str] = []
+    for tok in raw_tokens:
+        if tok in _AGE_TENS or tok in _AGE_UNITS or tok in _AGE_INDIC_WORDS or tok == "hundred" or tok.isdigit():
+            tokens.append(tok)
+            continue
+        split_done = False
+        for tens_w in _AGE_TENS:
+            if tok.startswith(tens_w) and tok[len(tens_w):] in _AGE_UNITS:
+                tokens.extend([tens_w, tok[len(tens_w):]])
+                split_done = True
+                break
+        if not split_done:
+            tokens.append(tok)
+
+    for tok in tokens:
+        if tok in _AGE_INDIC_WORDS and len(tokens) <= 4:
+            val = _AGE_INDIC_WORDS[tok]
+            if 1 <= val <= 120:
+                return val
+
+    # Handle digit-by-digit spoken age like 'two zero' -> 20, 'two eight' -> 28, 'one zero five' -> 105
+    digit_words = [t for t in tokens if t in _AGE_UNITS and _AGE_UNITS[t] <= 9]
+    if 2 <= len(digit_words) <= 3 and len(digit_words) == len([t for t in tokens if t in _AGE_UNITS or t in _AGE_TENS or t == "hundred" or t.isdigit()]):
+        joined_val = int("".join(str(_AGE_UNITS[t]) for t in digit_words))
+        if 1 <= joined_val <= 120:
+            return joined_val
+
+    current = 0
+    found_word_num = False
+    for tok in tokens:
+        if tok in _AGE_UNITS:
+            current += _AGE_UNITS[tok]
+            found_word_num = True
+        elif tok in _AGE_TENS:
+            current += _AGE_TENS[tok]
+            found_word_num = True
+        elif tok == "hundred":
+            current = (current if current > 0 else 1) * 100
+            found_word_num = True
+        elif tok.isdigit() and found_word_num:
+            current += int(tok)
+    if found_word_num and 1 <= current <= 120:
+        return current
     return None
 
 

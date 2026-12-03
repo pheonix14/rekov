@@ -685,27 +685,6 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
-                data-testid="voice-notes-decode-btn"
-                onClick={() => { void handleStopNote(false); }}
-                title="Stop recording and decode text into the input box so you can review or edit"
-                style={{
-                  flex: 1,
-                  minWidth: 130,
-                  padding: '8px 12px',
-                  borderRadius: 10,
-                  border: '1px solid rgba(56, 189, 248, 0.65)',
-                  background: 'rgba(56, 189, 248, 0.2)',
-                  color: '#bae6fd',
-                  fontSize: 13.5,
-                  fontWeight: 700,
-                  fontFamily: "'Space Grotesk', sans-serif",
-                  cursor: 'pointer',
-                }}
-              >
-                Stop &amp; Decode
-              </button>
-              <button
-                type="button"
                 data-testid="voice-notes-send-btn"
                 onClick={() => { void handleStopNote(true); }}
                 title="Stop recording, decode full audio, and send directly to MediVERSE AI"
@@ -771,106 +750,54 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             <span>Decoding recorded voice note...</span>
           </div>
         ) : (
-          <div style={{ display: 'flex', alignItems: 'stretch', gap: 10 }}>
-            <button
-              type="button"
-              onClick={() => { if (!isAiBusy) toggleCall(); }}
-              disabled={isAiBusy}
-              title={isAiBusy ? 'Please wait until AI finishes' : isCallActive ? (isMuted ? 'Mic is muted' : 'Tap to mute or disconnect') : 'Tap to speak in real time'}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                background: isThinking
-                  ? 'rgba(255, 159, 10, 0.14)'
-                  : isSpeaking
-                  ? 'rgba(191, 90, 242, 0.14)'
-                  : isHearingUser
-                  ? 'rgba(48, 209, 88, 0.12)'
-                  : 'rgba(0, 0, 0, 0.45)',
-                border: `1px solid ${isThinking ? '#ff9f0a' : isSpeaking ? '#bf5af2' : isHearingUser ? '#30d158' : 'rgba(148, 163, 184, 0.3)'}`,
-                borderRadius: 14,
-                padding: '11px 14px',
-                minHeight: 50,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 10,
-                color: statusColor,
-                fontFamily: "'Space Grotesk', sans-serif",
-                fontSize: 15.5,
-                fontWeight: isHearingUser || isAiBusy ? 700 : 500,
-                cursor: isAiBusy ? 'wait' : 'pointer',
-                transition: 'all 0.2s',
-              }}
-            >
-              {isThinking ? (
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" style={{ animation: 'ritualSpin 0.9s linear infinite', flexShrink: 0 }}>
-                  <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-                </svg>
-              ) : isMuted ? (
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="1" y1="1" x2="23" y2="23" />
-                  <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6" />
-                  <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
-                  <line x1="12" y1="19" x2="12" y2="22" />
-                </svg>
-              ) : (
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                  <line x1="12" y1="19" x2="12" y2="22" />
-                </svg>
-              )}
-              <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {phraseGatePending
-                  ? `say "${confirmPhrase}" · or "stop stop stop"`
-                  : isThinking
-                  ? `Processing${processingText ? ` "${processingText}"` : ''}${processingElapsed > 0 ? ` (${processingElapsed}s)` : ''}...`
-                  : isSpeaking
-                  ? 'AI speaking — please wait to finish...'
-                  : isHearingUser
-                  ? liveTranscript
-                    ? `"${liveTranscript}"`
-                    : intakeStage === 'ASK_NAME'
-                    ? 'listening patiently — speak slowly or spell (D A L...)'
-                    : 'hearing you . (speak clearly)'
-                  : statusText}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="voice-notes-btn"
-              onClick={() => { void startNoteRecording(); }}
-              disabled={isDecodingNote || isThinking}
-              title="Notes: pause real-time listening, record your full voice note, then decode"
-              style={{
-                minHeight: 50,
-                padding: '0 15px',
-                borderRadius: 14,
-                background: 'rgba(56, 189, 248, 0.14)',
-                border: '1px solid rgba(56, 189, 248, 0.52)',
-                color: '#7dd3fc',
-                fontFamily: "'Space Grotesk', sans-serif",
-                fontSize: 15,
-                fontWeight: 700,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 7,
-                cursor: isDecodingNote || isThinking ? 'wait' : 'pointer',
-                opacity: isDecodingNote || isThinking ? 0.5 : 1,
-                flexShrink: 0,
-                transition: 'all 0.2s',
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <button
+            type="button"
+            data-testid="voice-notes-btn"
+            onClick={() => { if (!isDecodingNote && !isThinking) void startNoteRecording(); }}
+            disabled={isDecodingNote || isThinking}
+            title="Notes: record your audio cleanly, then decode"
+            style={{
+              width: '100%',
+              minHeight: 50,
+              padding: '11px 18px',
+              borderRadius: 14,
+              background: isThinking
+                ? 'rgba(255, 159, 10, 0.14)'
+                : isSpeaking
+                ? 'rgba(191, 90, 242, 0.14)'
+                : 'rgba(56, 189, 248, 0.14)',
+              border: `1px solid ${isThinking ? '#ff9f0a' : isSpeaking ? '#bf5af2' : 'rgba(56, 189, 248, 0.55)'}`,
+              color: isThinking ? '#ff9f0a' : isSpeaking ? '#bf5af2' : '#7dd3fc',
+              fontFamily: "'Space Grotesk', sans-serif",
+              fontSize: 16,
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 10,
+              cursor: isDecodingNote || isThinking ? 'wait' : 'pointer',
+              opacity: isDecodingNote || isThinking ? 0.55 : 1,
+              transition: 'all 0.2s',
+            }}
+          >
+            {isThinking ? (
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" style={{ animation: 'ritualSpin 0.9s linear infinite', flexShrink: 0 }}>
+                <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+              </svg>
+            ) : (
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="9" />
                 <circle cx="12" cy="12" r="3.5" fill="currentColor" />
               </svg>
-              <span>Notes</span>
-            </button>
-          </div>
+            )}
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {isThinking
+                ? `Processing${processingText ? ` "${processingText}"` : ''}${processingElapsed > 0 ? ` (${processingElapsed}s)` : ''}...`
+                : isSpeaking
+                ? 'AI speaking — tap Notes to record instead'
+                : 'Notes · Tap to record & decode'}
+            </span>
+          </button>
         )}
 
         {isHearingUser && !isRecordingNote && ['ASK_NAME', 'ASK_PHONE', 'ASK_AGE'].includes(intakeStage) && (

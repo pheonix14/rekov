@@ -16,31 +16,37 @@
 
 ---
 
-## 🌟 Why MediVERSE? (The Hackathon Hook)
-**Imagine a hospital where queues manage themselves and AI triages patients before they even see a doctor.** 
+## Why MediVERSE?
+**Imagine a hospital where queues manage themselves and AI triages patients before they even see a doctor.**
 
-MediVERSE (formerly REKOV) is a full-stack, AI-powered hospital management ecosystem. It seamlessly bridges the gap between physical hospital kiosks and advanced digital AI triage. Whether a patient uses the Next.js touch kiosk, chats with our LLM, or speaks directly to our Voice Assistant, MediVERSE handles check-in, dynamic queuing, and digital receipts (with instantly scannable QR codes) in real-time.
+MediVERSE (REKOV) is a full-stack, AI-powered hospital management ecosystem. It bridges physical hospital kiosks and digital AI triage across web, voice, Telegram, and WhatsApp. Whether a patient uses the Next.js touch kiosk, chats with the guided AI assistant, or records a voice note in English or Hindi, MediVERSE handles check-in, dynamic per-doctor queuing, clinical document analysis, and QR-verified digital receipts in real time.
 
-### ✨ Key Features That Wow
-- 🚀 **Omnichannel Triage:** 
-  - **Web UI:** Stunning Kiosk-style interface built on Next.js.
-  - **AI Mode:** Understands symptoms in English, Hindi, and Hinglish using Qwen 72B (Online) or Qwen 0.5B-3B (100% Offline ONNX).
-  - **Voice Mode:** Always-listening STT (Google/Vosk) + TTS (Edge-TTS).
-- ⚡ **Digital Receipts via QR:** Instantly generates PDF receipts uploaded to Supabase Storage. Patients just scan a QR code and walk away.
-- 🔋 **Resilient Architecture:** Fallback to local SQLite when offline. Once the internet returns, background threads seamlessly sync to Supabase.
-- 🛠️ **Zero Config Launch:** Everything runs from one command: `python main.py`
+### Key Features
+- **Omnichannel Triage & Intake:**
+  - **Web Kiosk UI:** Touch-friendly Next.js interface with QR ticket status and receipt cloning.
+  - **AI Mode:** Understands symptoms in English, Hindi, and Hinglish using Qwen (Online) or local ONNX models (Offline).
+  - **Voice Assistant & Notes:** Bilingual STT/TTS with dedicated Voice Notes recording/decoding and spoken English/Hindi age extraction.
+  - **Messaging Channels:** Integrated Telegram Bot (with Hindi setup) and WhatsApp auto-tunnel support.
+- **Doctor Desk & AI Copilot:**
+  - Real-time Doctor AI Copilot chat drawer with automatic OCR/document context attachment, clinical red-flag extraction, and live department/doctor queue filtering.
+- **Digital Receipts via QR:**
+  - Generates PDF receipts synced to Supabase Storage with scannable QR codes for instant mobile status tracking.
+- **Pure-CSV & Cloud-Synced Architecture:**
+  - Zero-dependency Pure-CSV storage with automated consolidated offline backups and MD5-watermarked bidirectional Supabase sync.
+- **Zero-Config & Cloud Launch:**
+  - Run locally with `python main.py` (Web UI, RITMO Terminal, or Backend-only) or deploy directly to Render with dynamic `PORT` binding.
 
 ---
 
-## 📸 Sneak Peek
+## Preview
 <div align="center">
-  <img src="https://via.placeholder.com/800x400/009688/FFFFFF?text=Stunning+Next.js+Kiosk+UI" alt="Kiosk UI" width="48%">
+  <img src="https://via.placeholder.com/800x400/009688/FFFFFF?text=Next.js+Kiosk+UI" alt="Kiosk UI" width="48%">
   <img src="https://via.placeholder.com/800x400/121212/009688?text=RITMO+AI+Terminal" alt="RITMO AI Terminal" width="48%">
 </div>
 
 ---
 
-## 👨‍💻 Meet the Masterminds
+## Team
 
 <div align="center">
   <table>
@@ -63,7 +69,7 @@ MediVERSE (formerly REKOV) is a full-stack, AI-powered hospital management ecosy
         </a>
         <br />
         <span style="color: #009688">Second Developer</span><br/>
-        <i>Frontend Wizardry, Web UI & UX Experience</i>
+        <i>Frontend Engineering, Web UI & UX Experience</i>
       </td>
       <td align="center">
         <a href="https://github.com/pheonix14/rekov/graphs/contributors">
@@ -73,7 +79,7 @@ MediVERSE (formerly REKOV) is a full-stack, AI-powered hospital management ecosy
         </a>
         <br />
         <span style="color: #009688">Open Source Team</span><br/>
-        <i>Thanks to everyone who contributed to MediVERSE!</i>
+        <i>Thanks to everyone who contributed to MediVERSE.</i>
       </td>
     </tr>
   </table>
@@ -81,32 +87,32 @@ MediVERSE (formerly REKOV) is a full-stack, AI-powered hospital management ecosy
 
 ---
 
-## 🛠️ Architecture
+## Architecture
 
 ```mermaid
 graph TD;
     Patient-->|Touches Screen| Kiosk[Next.js Frontend]
-    Patient-->|Speaks/Chats| RITMO[RITMO Terminal/Voice]
+    Patient-->|Speaks/Chats| RITMO[RITMO Voice / Bots]
     Kiosk-->|API Calls| FastAPI[FastAPI Backend]
     RITMO-->|Direct Logic| FastAPI
-    FastAPI-->|Syncs| Supabase[(Supabase Cloud)]
-    FastAPI-->|Fallback| SQLite[(Local SQLite)]
+    FastAPI-->|Bidirectional Sync| Supabase[(Supabase Cloud)]
+    FastAPI-->|Pure-CSV + Backups| CSV[(Local CSV Store)]
     FastAPI-->|Inference| HF[HuggingFace / ONNX]
 ```
 
 ---
 
-## 🚀 Getting Started
+## Getting Started
 
 ### 1. Clone & Install
 ```bash
 git clone https://github.com/pheonix14/rekov.git
 cd rekov
-pip install fastapi uvicorn supabase requests
+pip install -r rekov/requirements.txt
 ```
 
-### 2. Configure (Zero Leaks!)
-Copy `config.example.json` to `config.json` and add your keys. **(Don't worry, `config.json` is gitignored so your keys are safe and will never be committed!)**
+### 2. Configure
+Copy `config.example.json` to `config.json` and add your keys (`config.json` is gitignored so credentials are never committed):
 ```jsonc
 {
   "supabase": {
@@ -121,24 +127,27 @@ Copy `config.example.json` to `config.json` and add your keys. **(Don't worry, `
 ```bash
 python main.py
 ```
-*Choose between Web UI, RITMO Terminal, or Backend-only mode!*
+Choose between Web UI, RITMO Terminal, or Backend-only mode. On Render, Mode 2 (Web UI) auto-launches with dynamic `PORT` binding.
 
 ---
 
-## 📁 Complete File Structure (Simplified)
+## Project Structure
 ```text
 rekov/
-├── main.py              # Magic entry point
-├── rekov/               # FastAPI Backend & System Launcher
-├── rekoviu/             # Next.js Frontend
-├── ritmo/               # RITMO AI / Voice Assistant 
-├── base/                # DB Layer & Offline SQLite logic
-└── data/                # Local data (Receipts, DBs, Offline Backups)
+├── main.py              # Unified entry point
+├── interface.py         # Mode launcher & Render PORT handling
+├── rekov/               # FastAPI Backend, Pure-CSV Store & AI Services
+├── rekoviu/             # Next.js Frontend (Kiosk, Voice Overlay, QR Status)
+├── DD/                  # Doctor Desk & AI Copilot components
+├── ritmo/               # RITMO AI / Voice Assistant
+├── tgbot/               # Telegram Bot integration
+├── connection/          # Tunnel & server connectivity
+└── data/                # Local data (Receipts, CSVs, Offline Backups)
 ```
 
 ---
 
 <div align="center">
-  <b>Built with ❤️ for the future of healthcare.</b><br>
-  <sub>MediVERSE v12.0.0 · Hospital AI Queue Management System</sub>
+  <b>Built for the future of healthcare.</b><br>
+  <sub>MediVERSE v14 (Dyne 4) · Hospital AI Queue Management System</sub>
 </div>
