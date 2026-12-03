@@ -19,6 +19,7 @@ interface PatientIdentityProps {
   phoneSkipped?: boolean;
   onSkipPhone?: (skip: boolean) => void;
   scanAutofill?: ScanAutofillBadge | null;
+  onSubmit?: () => void;
 }
 
 // ── QWERTY rows ───────────────────────────────────────────────────────────────
@@ -41,6 +42,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
   phoneSkipped = false,
   onSkipPhone,
   scanAutofill = null,
+  onSubmit,
 }) => {
   const { enabled: gestureEnabled } = useGesture();
 
@@ -53,20 +55,29 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
   const recognitionRef = useRef<any>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
+  const rightInputRef = useRef<HTMLInputElement | null>(null);
   const activeFieldRef = useRef<'name' | 'phone'>('name');
   const nameRef = useRef<string>(name);
   const phoneRef = useRef<string>(phone);
+  const phoneSkippedRef = useRef<boolean>(phoneSkipped);
   const onChangeRef = useRef(onChange);
+  const onSubmitRef = useRef(onSubmit);
   activeFieldRef.current = activeField;
   nameRef.current = name;
   phoneRef.current = phone;
+  phoneSkippedRef.current = phoneSkipped;
   onChangeRef.current = onChange;
+  onSubmitRef.current = onSubmit;
 
-  const focusField = useCallback((field: 'name' | 'phone') => {
+  const focusField = useCallback((field: 'name' | 'phone', preferRight = false) => {
     setActiveField(field);
     activeFieldRef.current = field;
     if (typeof window !== 'undefined') {
       requestAnimationFrame(() => {
+        if (preferRight && rightInputRef.current) {
+          rightInputRef.current.focus();
+          return;
+        }
         if (field === 'name') nameInputRef.current?.focus();
         else phoneInputRef.current?.focus();
       });
@@ -234,9 +245,17 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
         return;
       }
 
-      if (e.key === 'Backspace') {
+      if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault();
         pressKey('⌫');
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const phoneReady = phoneSkippedRef.current || /^\d{10}$/.test(phoneRef.current.trim());
+        if (activeFieldRef.current === 'name' && !phoneReady) {
+          focusField('phone');
+        } else if (nameRef.current.trim() && phoneReady) {
+          onSubmitRef.current?.();
+        }
       } else if (e.key === ' ' || e.key === 'Spacebar') {
         if (activeFieldRef.current === 'name') {
           e.preventDefault();
@@ -263,6 +282,25 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [focusField, pressKey]);
+
+  const handleInputKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>, source: 'left' | 'right') => {
+      e.stopPropagation();
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        focusField(activeFieldRef.current === 'name' ? 'phone' : 'name', source === 'right');
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const phoneReady = phoneSkippedRef.current || /^\d{10}$/.test(phoneRef.current.trim());
+        if (activeFieldRef.current === 'name' && !phoneReady) {
+          focusField('phone', source === 'right');
+        } else if (nameRef.current.trim() && phoneReady) {
+          onSubmitRef.current?.();
+        }
+      }
+    },
+    [focusField]
+  );
 
   // ── Styles ────────────────────────────────────────────────────────────────
   const inputStyle: React.CSSProperties = {
@@ -342,6 +380,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
   return (
     <div style={{
       display: 'flex',
+      flexWrap: 'wrap',
       gap: 32,
       alignItems: 'stretch',
       width: '100%',
@@ -402,9 +441,9 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
 
       {/* ── LEFT COLUMN: FORM (Stretches Left) ── */}
       <div style={{
-        flex: '0 0 460px',
+        flex: '1 1 360px',
         maxWidth: 500,
-        minWidth: 320,
+        minWidth: 300,
         background: 'rgba(255,255,255,0.04)',
         border: '1px solid var(--border-color)',
         padding: '14px 20px',
@@ -503,7 +542,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
                 placeholder="e.g. Jane Doe"
                 value={name}
                 onChange={e => onChange('name', e.target.value)}
-                onKeyDown={e => e.stopPropagation()}
+                onKeyDown={e => handleInputKeyDown(e, 'left')}
                 onFocus={() => setActiveField('name')}
                 style={inputStyle}
               />
@@ -599,7 +638,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
                   if (clean && phoneSkipped) onSkipPhone?.(false);
                   onChange('phone', clean);
                 }}
-                onKeyDown={e => e.stopPropagation()}
+                onKeyDown={e => handleInputKeyDown(e, 'left')}
                 onFocus={() => {
                   if (phoneSkipped) onSkipPhone?.(false);
                   setActiveField('phone');
@@ -703,8 +742,8 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
 
       {/* ── RIGHT COLUMN: ON-SCREEN KEYBOARD (Stretches Right) ── */}
       <div style={{
-        flex: 1,
-        minWidth: 340,
+        flex: '1.3 1 380px',
+        minWidth: 320,
         padding: '16px 24px',
         background: 'rgba(10, 10, 15, 0.95)',
         border: '1px solid rgba(255, 255, 255, 0.18)',
@@ -723,7 +762,8 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
               <button
                 type="button"
                 key={f}
-                onClick={() => focusField(f)}
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => focusField(f, true)}
                 style={{
                   padding: '8px 28px',
                   borderRadius: 24,
@@ -747,32 +787,61 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
           })}
         </div>
 
-        {/* Live typing preview with smooth blinking cursor */}
-        <div style={{
-          background: 'rgba(255,255,255,0.04)',
-          border: '1.5px solid rgba(255,255,255,0.12)',
-          borderRadius: 12,
-          padding: '10px 16px',
-          marginBottom: 10,
-          fontFamily: "'Space Grotesk'",
-          fontSize: 'clamp(17px, 1.5vw, 20px)',
-          fontWeight: 700,
-          color: '#fff',
-          minHeight: 44,
-          letterSpacing: '.05em',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          transition: 'border-color 0.25s ease',
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {activeField === 'name' ? (
-              name ? <span>{name}</span> : <span style={{ color: 'rgba(255,255,255,0.3)', fontWeight: 400 }}>Type your full name...</span>
-            ) : (
-              phone ? <span>{phone}</span> : <span style={{ color: 'rgba(255,255,255,0.3)', fontWeight: 400 }}>Enter 10-digit mobile number...</span>
-            )}
-            <span className="smooth-cursor" />
-          </div>
+        {/* Interactive input synced with active field (works with mouse click/selection + external keyboard + virtual keypad) */}
+        <div
+          onClick={() => rightInputRef.current?.focus()}
+          style={{
+            background: 'rgba(255,255,255,0.04)',
+            border: '1.5px solid rgba(255,255,255,0.16)',
+            borderRadius: 12,
+            padding: '10px 16px',
+            marginBottom: 10,
+            minHeight: 44,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            cursor: 'text',
+            transition: 'border-color 0.25s ease',
+          }}
+        >
+          <input
+            ref={rightInputRef}
+            type={activeField === 'phone' ? 'tel' : 'text'}
+            inputMode={activeField === 'phone' ? 'numeric' : 'text'}
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            maxLength={activeField === 'phone' ? 10 : undefined}
+            aria-label={activeField === 'name' ? 'Full Name' : '10-digit Mobile Number'}
+            placeholder={activeField === 'name' ? 'Type your full name...' : 'Enter 10-digit mobile number...'}
+            value={activeField === 'name' ? name : phone}
+            onChange={e => {
+              if (activeField === 'name') {
+                onChange('name', e.target.value);
+              } else {
+                const clean = e.target.value.replace(/\D/g, '').slice(0, 10);
+                if (clean && phoneSkipped) onSkipPhone?.(false);
+                onChange('phone', clean);
+              }
+            }}
+            onKeyDown={e => handleInputKeyDown(e, 'right')}
+            onFocus={() => {
+              if (activeField === 'phone' && phoneSkipped) onSkipPhone?.(false);
+            }}
+            style={{
+              width: '100%',
+              background: 'transparent',
+              border: 'none',
+              outline: 'none',
+              fontFamily: "'Space Grotesk'",
+              fontSize: 'clamp(17px, 1.5vw, 20px)',
+              fontWeight: 700,
+              color: '#fff',
+              letterSpacing: '.05em',
+              flex: 1,
+              minWidth: 0,
+            }}
+          />
           <span style={{
             fontFamily: "'Space Grotesk', monospace",
             fontSize: 12,
@@ -793,7 +862,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
               {/* Row 1: 10 keys */}
               <div style={{ display: 'flex', gap: 8, width: '100%', flex: 1 }}>
                 {QWERTY_ROWS[0].map(k => (
-                  <button key={k} className="kb-key" onClick={() => pressKey(k)} style={{ ...kbKeyStyle, flex: 1 }}>
+                  <button type="button" key={k} className="kb-key" onMouseDown={e => e.preventDefault()} onClick={() => pressKey(k)} style={{ ...kbKeyStyle, flex: 1 }}>
                     {k}
                   </button>
                 ))}
@@ -802,7 +871,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
               {/* Row 2: 9 keys, indented for realistic QWERTY ergonomics */}
               <div style={{ display: 'flex', gap: 8, width: '100%', flex: 1, padding: '0 2.5%' }}>
                 {QWERTY_ROWS[1].map(k => (
-                  <button key={k} className="kb-key" onClick={() => pressKey(k)} style={{ ...kbKeyStyle, flex: 1 }}>
+                  <button type="button" key={k} className="kb-key" onMouseDown={e => e.preventDefault()} onClick={() => pressKey(k)} style={{ ...kbKeyStyle, flex: 1 }}>
                     {k}
                   </button>
                 ))}
@@ -811,7 +880,7 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
               {/* Row 3: 7 keys, indented */}
               <div style={{ display: 'flex', gap: 8, width: '100%', flex: 1, padding: '0 7.5%' }}>
                 {QWERTY_ROWS[2].map(k => (
-                  <button key={k} className="kb-key" onClick={() => pressKey(k)} style={{ ...kbKeyStyle, flex: 1 }}>
+                  <button type="button" key={k} className="kb-key" onMouseDown={e => e.preventDefault()} onClick={() => pressKey(k)} style={{ ...kbKeyStyle, flex: 1 }}>
                     {k}
                   </button>
                 ))}
@@ -820,7 +889,9 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
               {/* Row 4: SPACE, DELETE, CLEAR */}
               <div style={{ display: 'flex', gap: 8, width: '100%', flex: 1 }}>
                 <button
+                  type="button"
                   className="kb-key"
+                  onMouseDown={e => e.preventDefault()}
                   onClick={() => pressKey('SPACE')}
                   style={{
                     ...kbKeyStyle,
@@ -832,7 +903,9 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
                   SPACE
                 </button>
                 <button
+                  type="button"
                   className="kb-key"
+                  onMouseDown={e => e.preventDefault()}
                   onClick={() => pressKey('⌫')}
                   style={{
                     ...kbKeyStyle,
@@ -846,7 +919,9 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
                   DELETE
                 </button>
                 <button
+                  type="button"
                   className="kb-key"
+                  onMouseDown={e => e.preventDefault()}
                   onClick={() => onChange('name', '')}
                   style={{
                     ...kbKeyStyle,
@@ -876,8 +951,10 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
                 <div key={ri} style={{ display: 'flex', gap: 12, width: '100%', flex: 1 }}>
                   {row.map(k => (
                     <button
+                      type="button"
                       key={k}
                       className="kb-key"
+                      onMouseDown={e => e.preventDefault()}
                       onClick={() => pressKey(k)}
                       style={{
                         ...kbKeyStyle,
@@ -901,7 +978,9 @@ export const PatientIdentity: React.FC<PatientIdentityProps> = ({
                 </div>
               ))}
               <button
+                type="button"
                 className="kb-key"
+                onMouseDown={e => e.preventDefault()}
                 onClick={() => onChange('phone', '')}
                 style={{
                   ...kbKeyStyle,

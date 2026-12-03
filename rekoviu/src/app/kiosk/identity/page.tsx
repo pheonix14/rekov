@@ -92,6 +92,7 @@ export default function KioskIdentityPage() {
           phoneSkipped={phoneSkipped}
           onSkipPhone={skipPhone}
           scanAutofill={scanAutofillMeta}
+          onSubmit={handleNext}
         />
       </div>
     </KioskShell>
