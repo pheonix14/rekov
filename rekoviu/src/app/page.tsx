@@ -271,7 +271,7 @@ export default function Home() {
                   [GUIDE] English Instructions
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: 'var(--text-primary)' }}>
-                  <div><strong>1. Palm Cursor:</strong> Raise open palm facing the screen to move pointer.</div>
+                  <div><strong>1. Palm Touchpad:</strong> Glide open palm like a laptop touchpad (flick fast to cross screen; close fist or re-enter to clutch).</div>
                   <div><strong>2. Pinch to Click:</strong> Pinch thumb and index fingertips together to click.</div>
                   <div><strong>3. Swipe / Drag:</strong> Drag hand vertically or horizontally to scroll pages.</div>
                 </div>
@@ -285,7 +285,7 @@ export default function Home() {
                   [निर्देश] हिन्दी गाइड (Hindi)
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: 'var(--text-primary)' }}>
-                  <div><strong>1. हथेली कर्सर:</strong> खुली हथेली दिखाएं, स्क्रीन पर कर्सर चलेगा।</div>
+                  <div><strong>1. हथेली टचपैड:</strong> खुली हथेली से लैपटॉप टचपैड की तरह कर्सर चलाएं (तेज़ मूवमेंट से पूरी स्क्रीन तक; रीसेट के लिए मुट्ठी बंद करें)।</div>
                   <div><strong>2. पिंच क्लिक:</strong> क्लिक करने के लिए अंगूठे और पहली उंगली को मिलाएं।</div>
                   <div><strong>3. स्वाइप / स्क्रॉल:</strong> स्क्रॉल करने के लिए हाथ को ऊपर-नीचे या दाएं-बाएं घुमाएं।</div>
                 </div>

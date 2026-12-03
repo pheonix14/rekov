@@ -106,12 +106,57 @@ class AdvanceGestureUpdate(BaseModel):
     min_proximity_score: Optional[float] = None
 
 
+class GestureTuningUpdate(BaseModel):
+    pointer_speed: Optional[float] = None
+    gesture_sensitivity: Optional[float] = None
+
+
 def _clamp_proximity_score(val: object, default: float = 0.22) -> float:
     try:
         num = float(val)
     except (TypeError, ValueError):
         return default
     return round(max(0.08, min(0.55, num)), 2)
+
+
+def _clamp_float_range(val: object, lo: float, hi: float, default: float) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    return round(max(lo, min(hi, num)), 2)
+
+
+@router.get("/gesture_tuning")
+def get_gesture_tuning():
+    raw_speed = os.environ.get("GESTURE_POINTER_SPEED")
+    if raw_speed is None:
+        raw_speed = settings.CONFIG.get("GESTURE_POINTER_SPEED", 1.0)
+    raw_sens = os.environ.get("GESTURE_SENSITIVITY")
+    if raw_sens is None:
+        raw_sens = settings.CONFIG.get("GESTURE_SENSITIVITY", 1.0)
+    return {
+        "pointer_speed": _clamp_float_range(raw_speed, 0.4, 2.5, 1.0),
+        "gesture_sensitivity": _clamp_float_range(raw_sens, 0.3, 2.0, 1.0),
+    }
+
+
+@router.put("/gesture_tuning")
+def set_gesture_tuning(body: GestureTuningUpdate):
+    current = get_gesture_tuning()
+    speed = current["pointer_speed"]
+    sens = current["gesture_sensitivity"]
+    if body.pointer_speed is not None:
+        speed = _clamp_float_range(body.pointer_speed, 0.4, 2.5, 1.0)
+        save_config_key("GESTURE_POINTER_SPEED", str(speed))
+    if body.gesture_sensitivity is not None:
+        sens = _clamp_float_range(body.gesture_sensitivity, 0.3, 2.0, 1.0)
+        save_config_key("GESTURE_SENSITIVITY", str(sens))
+    return {
+        "status": "ok",
+        "pointer_speed": speed,
+        "gesture_sensitivity": sens,
+    }
 
 
 @router.get("/advance_gesture")

@@ -16,6 +16,7 @@ export function GestureCursor() {
     subscribePointer,
     getPointerFrame,
     isPinching,
+    isClutching,
     status,
     advanceGesture,
     proximityThreshold,
@@ -81,7 +82,9 @@ export function GestureCursor() {
   const toggleLabel = !enabled || status === 'off'
     ? 'TRACKING OFF'
     : status === 'tracking'
-    ? advanceGesture ? 'ADV TRACKING' : 'TRACKING'
+    ? isClutching
+      ? 'CLUTCH PAUSED'
+      : advanceGesture ? 'ADV TRACKING' : 'TRACKING'
     : status === 'face_too_far'
     ? 'STEP CLOSER'
     : status === 'face_detected'
@@ -133,9 +136,9 @@ export function GestureCursor() {
             background: !enabled || status === 'off'
               ? 'rgba(255, 255, 255, 0.35)'
               : status === 'tracking'
-              ? '#D91636'
+              ? isClutching ? '#f59e0b' : '#D91636'
               : '#ff8a9e',
-            boxShadow: isTrackingActive && status === 'tracking' ? '0 0 8px #D91636' : 'none',
+            boxShadow: isTrackingActive && status === 'tracking' ? `0 0 8px ${isClutching ? '#f59e0b' : '#D91636'}` : 'none',
             animation: status === 'loading' ? 'gesture_pulse 1.2s infinite' : 'none',
           }}
         />
@@ -198,7 +201,9 @@ export function GestureCursor() {
               width: 40,
               height: 40,
               borderRadius: '50%',
-              border: `2px solid ${isPinching ? '#D91636' : 'rgba(255,45,85,0.45)'}`,
+              border: isClutching
+                ? '2px dashed rgba(245, 158, 11, 0.8)'
+                : `2px solid ${isPinching ? '#D91636' : 'rgba(255,45,85,0.45)'}`,
               transform: 'translate3d(-100px, -100px, 0)',
               willChange: 'transform, opacity',
               transition: 'border-color 0.12s ease',
@@ -218,14 +223,16 @@ export function GestureCursor() {
               width: 14,
               height: 14,
               borderRadius: '50%',
-              backgroundColor: isPinching ? '#fff' : '#D91636',
+              backgroundColor: isClutching ? '#f59e0b' : isPinching ? '#fff' : '#D91636',
               transform: 'translate3d(-100px, -100px, 0)',
               willChange: 'transform, opacity',
               transition: 'background-color 0.1s ease',
               pointerEvents: 'none',
               zIndex: 1000000,
               opacity: 0,
-              boxShadow: isPinching
+              boxShadow: isClutching
+                ? '0 0 12px rgba(245,158,11,0.75)'
+                : isPinching
                 ? '0 0 16px rgba(255,255,255,0.85)'
                 : '0 0 12px rgba(255,45,85,0.6)',
             }}

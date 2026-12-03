@@ -32,8 +32,14 @@ interface GestureContextType {
   subscribePointer: (listener: PointerListener) => () => void;
   getPointerFrame: () => PointerFrame | null;
   isPinching: boolean;
+  isClutching: boolean;
   hasFace: boolean;
   status: GestureStatus;
+  pointerSpeed: number;
+  setPointerSpeed: (val: number) => void;
+  gestureSensitivity: number;
+  setGestureSensitivity: (val: number) => void;
+  resetGestureTuning: () => void;
   advanceGesture: boolean;
   setAdvanceGesture: (val: boolean, openPreview?: boolean) => void;
   proximityThreshold: number;
@@ -63,8 +69,14 @@ const GestureContext = createContext<GestureContextType>({
   subscribePointer: () => () => {},
   getPointerFrame: () => null,
   isPinching: false,
+  isClutching: false,
   hasFace: false,
   status: 'off',
+  pointerSpeed: 1.0,
+  setPointerSpeed: () => {},
+  gestureSensitivity: 1.0,
+  setGestureSensitivity: () => {},
+  resetGestureTuning: () => {},
   advanceGesture: false,
   setAdvanceGesture: () => {},
   proximityThreshold: 0.22,
@@ -75,18 +87,23 @@ const GestureContext = createContext<GestureContextType>({
   getVideoElement: () => null,
 });
 
-// Calm, precision-damped One-Euro adaptive filter + 60fps display interpolation constants
-const ONE_EURO_MIN_CUTOFF = 0.75;
-const ONE_EURO_BETA = 0.0018;
+// Precision Touchpad One-Euro adaptive filter + velocity acceleration + 60fps display interpolation constants
 const ONE_EURO_D_CUTOFF = 1.0;
-const EDGE_MARGIN_X = 0.14; // Comfortable horizontal camera ROI so far-left/right buttons (BACK/CONTINUE) stay inside webcam view
-const EDGE_MARGIN_Y = 0.10; // Comfortable vertical camera ROI
+const TOUCHPAD_BASE_SCALE_X = 1.65;
+const TOUCHPAD_BASE_SCALE_Y = 1.85;
+const CLUTCH_MEMORY_MS = 12000; // Preserve last cursor position across hand re-entry for 12s (laptop touchpad clutching)
 const HAND_LOSS_GRACE_FRAMES = 18; // ~0.6s hold so brief edge/flicker dropouts never vanish the cursor
-const RENDER_FOLLOW_SPEED = 12; // Weighted, silky-smooth 60fps glide without snap jitter
-const DEADZONE_PX = 1.5;
+const DEFAULT_POINTER_SPEED = 1.0;
+const MIN_POINTER_SPEED = 0.4;
+const MAX_POINTER_SPEED = 2.5;
+const DEFAULT_GESTURE_SENSITIVITY = 1.0;
+const MIN_GESTURE_SENSITIVITY = 0.3;
+const MAX_GESTURE_SENSITIVITY = 2.0;
 const GESTURE_STORAGE_KEY = 'MediVERSE_gesture_enabled';
 const ADVANCE_GESTURE_STORAGE_KEY = 'MediVERSE_advance_gesture';
 const PROXIMITY_STORAGE_KEY = 'MediVERSE_advance_gesture_distance';
+const POINTER_SPEED_STORAGE_KEY = 'MediVERSE_gesture_speed';
+const GESTURE_SENSITIVITY_STORAGE_KEY = 'MediVERSE_gesture_sensitivity';
 
 function lowPassAlpha(cutoffHz: number, dtSec: number): number {
   const tau = 1 / (2 * Math.PI * cutoffHz);
@@ -102,7 +119,7 @@ class OneEuroFilter1D {
     this.dxPrev = 0;
   }
 
-  filter(x: number, dtSec: number): number {
+  filter(x: number, dtSec: number, minCutoff = 1.6, beta = 0.007): number {
     if (this.xPrev === null) {
       this.xPrev = x;
       this.dxPrev = 0;
@@ -112,13 +129,51 @@ class OneEuroFilter1D {
     const dx = (x - this.xPrev) / safeDt;
     const aD = lowPassAlpha(ONE_EURO_D_CUTOFF, safeDt);
     const dxHat = aD * dx + (1 - aD) * this.dxPrev;
-    const cutoff = ONE_EURO_MIN_CUTOFF + ONE_EURO_BETA * Math.abs(dxHat);
+    const cutoff = minCutoff + beta * Math.abs(dxHat);
     const aX = lowPassAlpha(cutoff, safeDt);
     const xHat = aX * x + (1 - aX) * this.xPrev;
     this.xPrev = xHat;
     this.dxPrev = dxHat;
     return xHat;
   }
+}
+
+function clampPointerSpeed(val: number): number {
+  if (!Number.isFinite(val)) return DEFAULT_POINTER_SPEED;
+  return Math.round(Math.max(MIN_POINTER_SPEED, Math.min(MAX_POINTER_SPEED, val)) * 100) / 100;
+}
+
+function clampGestureSensitivity(val: number): number {
+  if (!Number.isFinite(val)) return DEFAULT_GESTURE_SENSITIVITY;
+  return Math.round(Math.max(MIN_GESTURE_SENSITIVITY, Math.min(MAX_GESTURE_SENSITIVITY, val)) * 100) / 100;
+}
+
+function computeTouchpadAccel(velNormPerSec: number): number {
+  // Precision damping on micro-movements (0.70x) -> smooth ramp up to 2.95x on fast sweeps
+  const t = Math.max(0, Math.min(1, (velNormPerSec - 0.06) / 0.84));
+  const smooth = t * t * (3 - 2 * t);
+  return 0.70 + smooth * (2.95 - 0.70);
+}
+
+function isClosedFist(lm: Array<{ x: number; y: number }>): boolean {
+  const wrist = lm[0];
+  if (!wrist) return false;
+  const distToWrist = (pt: { x: number; y: number }) => Math.hypot(pt.x - wrist.x, pt.y - wrist.y);
+  const dTip8 = distToWrist(lm[8]);
+  const dMcp8 = Math.max(0.03, distToWrist(lm[5]));
+  const dTip12 = distToWrist(lm[12]);
+  const dMcp12 = Math.max(0.03, distToWrist(lm[9]));
+  const dTip16 = distToWrist(lm[16]);
+  const dMcp16 = Math.max(0.03, distToWrist(lm[13]));
+  const dTip20 = distToWrist(lm[20]);
+  const dMcp20 = Math.max(0.03, distToWrist(lm[17]));
+
+  return (
+    dTip8 < dMcp8 * 1.16 &&
+    dTip12 < dMcp12 * 1.14 &&
+    dTip16 < dMcp16 * 1.14 &&
+    dTip20 < dMcp20 * 1.14
+  );
 }
 
 export function estimateDistanceCm(faceRatio: number): number | null {
@@ -249,8 +304,11 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
   const [enabled, setEnabledState] = useState(false);
   const [pointerVisible, setPointerVisible] = useState(false);
   const [isPinching, setIsPinching] = useState(false);
+  const [isClutching, setIsClutching] = useState(false);
   const [hasFace, setHasFace] = useState(false);
   const [status, setStatus] = useState<GestureStatus>('off');
+  const [pointerSpeed, setPointerSpeedState] = useState(DEFAULT_POINTER_SPEED);
+  const [gestureSensitivity, setGestureSensitivityState] = useState(DEFAULT_GESTURE_SENSITIVITY);
   const [advanceGesture, setAdvanceGestureState] = useState(false);
   const [proximityThreshold, setProximityThresholdState] = useState(0.22);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -261,14 +319,24 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
   const faceDetectorRef = useRef<any>(null);
   const requestRef = useRef<number>();
   const isPinchingRef = useRef(false);
+  const isClutchingRef = useRef(false);
   const enabledRef = useRef(false);
   const statusRef = useRef<GestureStatus>('off');
   const hasFaceRef = useRef(false);
   const pointerVisibleRef = useRef(false);
   const previewOpenRef = useRef(false);
+  const pointerSpeedRef = useRef(DEFAULT_POINTER_SPEED);
+  const gestureSensitivityRef = useRef(DEFAULT_GESTURE_SENSITIVITY);
+  const tuningDirtyRef = useRef(false);
+  const saveTuningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const advanceGestureRef = useRef(false);
   const proximityThresholdRef = useRef(0.22);
   const manualToggleRef = useRef(false);
+  const prevAimRef = useRef<{ x: number; y: number } | null>(null);
+  const lastCursorPosRef = useRef<{ x: number; y: number } | null>(null);
+  const handLostAtRef = useRef<number>(0);
+  const handMissedFramesRef = useRef(0);
+  const fistFramesRef = useRef(0);
   const smoothPosRef = useRef<{ x: number; y: number } | null>(null);
   const targetPosRef = useRef<{ x: number; y: number } | null>(null);
   const renderPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -288,6 +356,7 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
   const saveDistanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pinchModeRef = useRef<'empty' | 'interactive' | null>(null);
   const lastPinchYRef = useRef<number | null>(null);
+  const scrollAnchorAimYRef = useRef<number | null>(null);
   const scrollTargetRef = useRef<HTMLElement | null>(null);
 
   const setStatusSafe = useCallback((next: GestureStatus) => {
@@ -308,6 +377,13 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
     if (isPinchingRef.current !== next) {
       isPinchingRef.current = next;
       setIsPinching(next);
+    }
+  }, []);
+
+  const setClutchingSafe = useCallback((next: boolean) => {
+    if (isClutchingRef.current !== next) {
+      isClutchingRef.current = next;
+      setIsClutching(next);
     }
   }, []);
 
@@ -352,6 +428,67 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const getVideoElement = useCallback(() => videoRef.current, []);
+
+  const persistGestureTuning = useCallback((speed: number, sens: number) => {
+    try {
+      localStorage.setItem(POINTER_SPEED_STORAGE_KEY, String(speed));
+      localStorage.setItem(GESTURE_SENSITIVITY_STORAGE_KEY, String(sens));
+    } catch {}
+    if (typeof window !== 'undefined') {
+      fetch(`${getApiBase()}/settings/gesture_tuning`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pointer_speed: speed, gesture_sensitivity: sens }),
+      }).catch(() => {});
+    }
+  }, []);
+
+  const scheduleSaveTuning = useCallback(
+    (speed: number, sens: number) => {
+      if (saveTuningTimerRef.current) clearTimeout(saveTuningTimerRef.current);
+      saveTuningTimerRef.current = setTimeout(() => {
+        persistGestureTuning(speed, sens);
+      }, 220);
+    },
+    [persistGestureTuning]
+  );
+
+  const setPointerSpeed = useCallback(
+    (val: number) => {
+      tuningDirtyRef.current = true;
+      const clamped = clampPointerSpeed(val);
+      setPointerSpeedState(clamped);
+      pointerSpeedRef.current = clamped;
+      try {
+        localStorage.setItem(POINTER_SPEED_STORAGE_KEY, String(clamped));
+      } catch {}
+      scheduleSaveTuning(clamped, gestureSensitivityRef.current);
+    },
+    [scheduleSaveTuning]
+  );
+
+  const setGestureSensitivity = useCallback(
+    (val: number) => {
+      tuningDirtyRef.current = true;
+      const clamped = clampGestureSensitivity(val);
+      setGestureSensitivityState(clamped);
+      gestureSensitivityRef.current = clamped;
+      try {
+        localStorage.setItem(GESTURE_SENSITIVITY_STORAGE_KEY, String(clamped));
+      } catch {}
+      scheduleSaveTuning(pointerSpeedRef.current, clamped);
+    },
+    [scheduleSaveTuning]
+  );
+
+  const resetGestureTuning = useCallback(() => {
+    tuningDirtyRef.current = true;
+    setPointerSpeedState(DEFAULT_POINTER_SPEED);
+    pointerSpeedRef.current = DEFAULT_POINTER_SPEED;
+    setGestureSensitivityState(DEFAULT_GESTURE_SENSITIVITY);
+    gestureSensitivityRef.current = DEFAULT_GESTURE_SENSITIVITY;
+    persistGestureTuning(DEFAULT_POINTER_SPEED, DEFAULT_GESTURE_SENSITIVITY);
+  }, [persistGestureTuning]);
 
   const persistAdvanceSettings = useCallback((advEnabled: boolean, dist: number) => {
     try {
@@ -421,8 +558,10 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
     [persistAdvanceSettings]
   );
 
-  // Sync Advance Gesture preferences from localStorage & backend settings
+  // Sync Advance Gesture & Touchpad Tuning preferences from localStorage & backend settings
   useEffect(() => {
+    let hasLocalSpeed = false;
+    let hasLocalSens = false;
     try {
       const localAdv = localStorage.getItem(ADVANCE_GESTURE_STORAGE_KEY);
       if (localAdv === 'true') {
@@ -435,9 +574,46 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
         setProximityThresholdState(parsed);
         proximityThresholdRef.current = parsed;
       }
+      const localSpeed = localStorage.getItem(POINTER_SPEED_STORAGE_KEY);
+      if (localSpeed) {
+        const parsed = clampPointerSpeed(parseFloat(localSpeed));
+        setPointerSpeedState(parsed);
+        pointerSpeedRef.current = parsed;
+        hasLocalSpeed = true;
+      }
+      const localSens = localStorage.getItem(GESTURE_SENSITIVITY_STORAGE_KEY);
+      if (localSens) {
+        const parsed = clampGestureSensitivity(parseFloat(localSens));
+        setGestureSensitivityState(parsed);
+        gestureSensitivityRef.current = parsed;
+        hasLocalSens = true;
+      }
     } catch {}
 
     if (typeof window !== 'undefined') {
+      fetch(`${getApiBase()}/settings/gesture_tuning`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!d || tuningDirtyRef.current) return;
+          if (!hasLocalSpeed && typeof d.pointer_speed === 'number') {
+            const clamped = clampPointerSpeed(d.pointer_speed);
+            setPointerSpeedState(clamped);
+            pointerSpeedRef.current = clamped;
+            try {
+              localStorage.setItem(POINTER_SPEED_STORAGE_KEY, String(clamped));
+            } catch {}
+          }
+          if (!hasLocalSens && typeof d.gesture_sensitivity === 'number') {
+            const clamped = clampGestureSensitivity(d.gesture_sensitivity);
+            setGestureSensitivityState(clamped);
+            gestureSensitivityRef.current = clamped;
+            try {
+              localStorage.setItem(GESTURE_SENSITIVITY_STORAGE_KEY, String(clamped));
+            } catch {}
+          }
+        })
+        .catch(() => {});
+
       fetch(`${getApiBase()}/settings/advance_gesture`, { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
@@ -481,6 +657,8 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => { enabledRef.current = enabled; }, [enabled]);
+  useEffect(() => { pointerSpeedRef.current = pointerSpeed; }, [pointerSpeed]);
+  useEffect(() => { gestureSensitivityRef.current = gestureSensitivity; }, [gestureSensitivity]);
   useEffect(() => { advanceGestureRef.current = advanceGesture; }, [advanceGesture]);
   useEffect(() => { proximityThresholdRef.current = proximityThreshold; }, [proximityThreshold]);
   useEffect(() => { previewOpenRef.current = previewOpen; }, [previewOpen]);
@@ -572,7 +750,8 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
 
     let lastVideoTime = -1;
 
-    const resetPointerTracking = () => {
+    const resetPointerTracking = (clearClutchMemory = false) => {
+      prevAimRef.current = null;
       smoothPosRef.current = null;
       targetPosRef.current = null;
       renderPosRef.current = null;
@@ -581,10 +760,20 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
       lastDetectTsRef.current = 0;
       pinchModeRef.current = null;
       lastPinchYRef.current = null;
+      scrollAnchorAimYRef.current = null;
       scrollTargetRef.current = null;
       pinchStableFramesRef.current = 0;
       handGraceRef.current = 0;
+      handMissedFramesRef.current = 0;
+      fistFramesRef.current = 0;
+      if (clearClutchMemory) {
+        lastCursorPosRef.current = null;
+        handLostAtRef.current = 0;
+      } else if (lastCursorPosRef.current) {
+        handLostAtRef.current = performance.now();
+      }
       setPinchingSafe(false);
+      setClutchingSafe(false);
       setPointerVisibleSafe(false);
       emitPointerFrame(null);
     };
@@ -675,7 +864,7 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
 
           if (!allowHandTracking) {
             // Advance Gesture Lock: no close human controlling -> clear pointer & suppress all hand detection / clicks
-            resetPointerTracking();
+            resetPointerTracking(true);
             if (telemetryRef.current.handDetected) {
               telemetryRef.current = { ...telemetryRef.current, handDetected: false };
             }
@@ -685,6 +874,15 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
 
             if (handResults.landmarks && handResults.landmarks.length > 0) {
               const lm = handResults.landmarks[0];
+              if (handMissedFramesRef.current > 0) {
+                // Re-anchor relative origin on hand re-entry so pointer never teleports
+                prevAimRef.current = null;
+                if (handMissedFramesRef.current >= 4) {
+                  filterXRef.current.reset();
+                  filterYRef.current.reset();
+                }
+                handMissedFramesRef.current = 0;
+              }
               handGraceRef.current = HAND_LOSS_GRACE_FRAMES;
               setStatusSafe('tracking');
               if (!telemetryRef.current.handDetected) {
@@ -693,23 +891,50 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
 
               const indexTip = lm[8];
               const indexDip = lm[7];
+              const indexPip = lm[6];
+              const indexMcp = lm[5];
               const thumbTip = lm[4];
               const wrist = lm[0];
               const middleMcp = lm[9];
 
-              // Blend fingertip (75%) with DIP joint (25%) to eliminate fingertip curl/jitter noise
-              const aimX = indexTip.x * 0.75 + indexDip.x * 0.25;
-              const aimY = indexTip.y * 0.75 + indexDip.y * 0.25;
+              // Stable touchpad aim anchor: minimizes pinch-dip pull while preserving finger + palm responsiveness
+              const rawMirroredAimX = 1 - (indexPip.x * 0.45 + indexDip.x * 0.30 + indexMcp.x * 0.25);
+              const rawMirroredAimY = indexPip.y * 0.45 + indexDip.y * 0.30 + indexMcp.y * 0.25;
 
-              // Map comfortable inner camera region to full viewport (inset slightly so cursor dot never clips past window edges)
-              const spanX = 1 - EDGE_MARGIN_X * 2;
-              const spanY = 1 - EDGE_MARGIN_Y * 2;
-              const normX = Math.max(0, Math.min(1, (1 - aimX - EDGE_MARGIN_X) / spanX));
-              const normY = Math.max(0, Math.min(1, (aimY - EDGE_MARGIN_Y) / spanY));
-              const rawX = Math.max(8, Math.min(window.innerWidth - 8, normX * window.innerWidth));
-              const rawY = Math.max(8, Math.min(window.innerHeight - 8, normY * window.innerHeight));
+              // Read live Speed & Sensitivity controls
+              const speed = clampPointerSpeed(pointerSpeedRef.current);
+              const sens = clampGestureSensitivity(gestureSensitivityRef.current);
 
-              // Scale-invariant pinch distance (normalized against palm size)
+              // Sensitivity tunes One-Euro responsiveness & micro-movement deadzone
+              const filterMinCutoff = 0.65 + sens * 0.95;
+              const filterBeta = 0.0025 + sens * 0.0045;
+              const deadzoneNorm = Math.max(0.0004, 0.0026 - sens * 0.0011);
+
+              const fxNorm = filterXRef.current.filter(rawMirroredAimX * 1000, detectDt, filterMinCutoff, filterBeta) / 1000;
+              const fyNorm = filterYRef.current.filter(rawMirroredAimY * 1000, detectDt, filterMinCutoff, filterBeta) / 1000;
+
+              // Ensure cursor position exists (restore saved clutch position within memory window, else screen center)
+              if (!targetPosRef.current) {
+                const canRestoreClutch =
+                  lastCursorPosRef.current !== null &&
+                  (handLostAtRef.current === 0 || now - handLostAtRef.current <= CLUTCH_MEMORY_MS);
+                const startPos = canRestoreClutch && lastCursorPosRef.current
+                  ? {
+                      x: Math.max(8, Math.min(window.innerWidth - 8, lastCursorPosRef.current.x)),
+                      y: Math.max(8, Math.min(window.innerHeight - 8, lastCursorPosRef.current.y)),
+                    }
+                  : {
+                      x: window.innerWidth * 0.5,
+                      y: window.innerHeight * 0.5,
+                    };
+                targetPosRef.current = { ...startPos };
+                smoothPosRef.current = { ...startPos };
+                renderPosRef.current = { ...startPos };
+                lastCursorPosRef.current = { ...startPos };
+                handLostAtRef.current = 0;
+              }
+
+              // Scale-invariant pinch distance (normalized against palm size) + sensitivity-adjusted thresholds
               const dx = indexTip.x - thumbTip.x;
               const dy = indexTip.y - thumbTip.y;
               const tipDist = Math.sqrt(dx * dx + dy * dy);
@@ -718,84 +943,127 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
               const palmSize = Math.max(0.08, Math.sqrt(palmDx * palmDx + palmDy * palmDy));
               const pinchRatio = tipDist / palmSize;
 
+              const pinchSensOffset = (sens - 1.0) * 0.055;
+              const enterPinchRatio = 0.34 + pinchSensOffset;
+              const exitPinchRatio = enterPinchRatio + 0.12;
+              const enterTipDist = 0.055 + (sens - 1.0) * 0.012;
+              const exitTipDist = enterTipDist + 0.020;
+
               const wasPinching = isPinchingRef.current;
-              const nowPinching = wasPinching ? (pinchRatio < 0.46 || tipDist < 0.075) : (pinchRatio < 0.34 || tipDist < 0.055);
-              const prePinching = !wasPinching && (pinchRatio < 0.46 || tipDist < 0.072);
-
-              let fx = filterXRef.current.filter(rawX, detectDt);
-              let fy = filterYRef.current.filter(rawY, detectDt);
-
-              // Anti-dip stabilization: dampen micro-pull during pinch onset / interactive click
-              if (targetPosRef.current && (prePinching || (nowPinching && pinchModeRef.current === 'interactive'))) {
-                const holdBlend = pinchModeRef.current === 'interactive' ? 0.1 : 0.28;
-                fx = targetPosRef.current.x + (fx - targetPosRef.current.x) * holdBlend;
-                fy = targetPosRef.current.y + (fy - targetPosRef.current.y) * holdBlend;
-              } else if (targetPosRef.current) {
-                const moveDist = Math.hypot(fx - targetPosRef.current.x, fy - targetPosRef.current.y);
-                if (moveDist < DEADZONE_PX) {
-                  // Sub-threshold deadzone keeps pointer completely still when hovering
-                  fx = targetPosRef.current.x;
-                  fy = targetPosRef.current.y;
-                } else if (moveDist < 16) {
-                  // Precision micro-aim damping: slow, steady fine-targeting over buttons
-                  const precisionScale = 0.48 + (moveDist / 16) * 0.52;
-                  fx = targetPosRef.current.x + (fx - targetPosRef.current.x) * precisionScale;
-                  fy = targetPosRef.current.y + (fy - targetPosRef.current.y) * precisionScale;
-                }
-              }
-
-              targetPosRef.current = { x: fx, y: fy };
-              smoothPosRef.current = { x: fx, y: fy };
-              if (!renderPosRef.current) {
-                renderPosRef.current = { x: fx, y: fy };
-              }
-              setPointerVisibleSafe(true);
-
-              if (nowPinching) {
-                pinchStableFramesRef.current++;
+              const fistDetected = !wasPinching && pinchModeRef.current === null && isClosedFist(lm);
+              if (fistDetected) {
+                fistFramesRef.current++;
               } else {
+                fistFramesRef.current = 0;
+              }
+              const clutchingNow = fistFramesRef.current >= 2;
+              setClutchingSafe(clutchingNow);
+
+              if (clutchingNow) {
+                // Closed-fist touchpad clutch: keep cursor anchored and re-sync origin as hand repositions
+                prevAimRef.current = { x: fxNorm, y: fyNorm };
                 pinchStableFramesRef.current = 0;
-              }
+                setPinchingSafe(false);
+                setPointerVisibleSafe(true);
+              } else {
+                const nowPinching = wasPinching
+                  ? (pinchRatio < exitPinchRatio || tipDist < exitTipDist)
+                  : (pinchRatio < enterPinchRatio || tipDist < enterTipDist);
+                const prePinching = !wasPinching && (pinchRatio < exitPinchRatio || tipDist < exitTipDist);
 
-              const requiredPinchFrames = advOn ? 2 : 1;
-              const fireClickNow = advOn
-                ? pinchStableFramesRef.current === requiredPinchFrames
-                : nowPinching && !wasPinching;
+                // Relative touchpad delta movement + velocity-based pointer acceleration
+                let fx = targetPosRef.current.x;
+                let fy = targetPosRef.current.y;
 
-              const clickPos = renderPosRef.current || targetPosRef.current;
-              if (fireClickNow && clickPos) {
-                const hitEl = document.elementFromPoint(clickPos.x, clickPos.y);
-                if (isInteractiveElement(hitEl)) {
-                  pinchModeRef.current = 'interactive';
-                  lastPinchYRef.current = null;
-                  scrollTargetRef.current = null;
-                  if (clickCooldownRef.current <= 0 && hitEl instanceof HTMLElement) {
-                    hitEl.click();
-                    clickCooldownRef.current = advOn ? 18 : 15;
-                  }
+                if (!prevAimRef.current) {
+                  prevAimRef.current = { x: fxNorm, y: fyNorm };
                 } else {
-                  pinchModeRef.current = 'empty';
-                  lastPinchYRef.current = fx !== undefined ? fy : clickPos.y;
-                  scrollTargetRef.current = findScrollableContainer(hitEl);
+                  const rawDxNorm = fxNorm - prevAimRef.current.x;
+                  const rawDyNorm = fyNorm - prevAimRef.current.y;
+                  const moveNorm = Math.hypot(rawDxNorm, rawDyNorm);
+
+                  if (moveNorm >= deadzoneNorm) {
+                    prevAimRef.current = { x: fxNorm, y: fyNorm };
+                    const velNormPerSec = moveNorm / detectDt;
+                    const accel = computeTouchpadAccel(velNormPerSec);
+
+                    let dxPx = rawDxNorm * window.innerWidth * TOUCHPAD_BASE_SCALE_X * accel * speed;
+                    let dyPx = rawDyNorm * window.innerHeight * TOUCHPAD_BASE_SCALE_Y * accel * speed;
+
+                    // Anti-dip stabilization: dampen micro-pull during pinch onset / interactive click
+                    if (prePinching || (nowPinching && pinchModeRef.current === 'interactive')) {
+                      const holdBlend = pinchModeRef.current === 'interactive' ? 0.08 : 0.24;
+                      dxPx *= holdBlend;
+                      dyPx *= holdBlend;
+                    }
+
+                    fx = Math.max(8, Math.min(window.innerWidth - 8, fx + dxPx));
+                    fy = Math.max(8, Math.min(window.innerHeight - 8, fy + dyPx));
+                  }
                 }
-              } else if (nowPinching && wasPinching && pinchModeRef.current === 'empty') {
-                if (lastPinchYRef.current !== null) {
-                  const deltaY = fy - lastPinchYRef.current;
-                  if (Math.abs(deltaY) > 0.6) {
-                    applyScrollDelta(scrollTargetRef.current, -deltaY * 2.2);
+
+                targetPosRef.current = { x: fx, y: fy };
+                smoothPosRef.current = { x: fx, y: fy };
+                lastCursorPosRef.current = { x: fx, y: fy };
+                if (!renderPosRef.current) {
+                  renderPosRef.current = { x: fx, y: fy };
+                }
+                setPointerVisibleSafe(true);
+
+                if (nowPinching) {
+                  pinchStableFramesRef.current++;
+                } else {
+                  pinchStableFramesRef.current = 0;
+                }
+
+                const requiredPinchFrames = advOn ? 2 : 1;
+                const fireClickNow = advOn
+                  ? pinchStableFramesRef.current === requiredPinchFrames
+                  : nowPinching && !wasPinching;
+
+                const clickPos = renderPosRef.current || targetPosRef.current;
+                if (fireClickNow && clickPos) {
+                  const hitEl = document.elementFromPoint(clickPos.x, clickPos.y);
+                  if (isInteractiveElement(hitEl)) {
+                    pinchModeRef.current = 'interactive';
+                    lastPinchYRef.current = null;
+                    scrollAnchorAimYRef.current = null;
+                    scrollTargetRef.current = null;
+                    if (clickCooldownRef.current <= 0 && hitEl instanceof HTMLElement) {
+                      hitEl.click();
+                      clickCooldownRef.current = advOn ? 18 : 15;
+                    }
+                  } else {
+                    pinchModeRef.current = 'empty';
                     lastPinchYRef.current = fy;
+                    scrollAnchorAimYRef.current = fyNorm;
+                    scrollTargetRef.current = findScrollableContainer(hitEl);
                   }
-                } else {
-                  lastPinchYRef.current = fy;
+                } else if (nowPinching && wasPinching && pinchModeRef.current === 'empty') {
+                  if (scrollAnchorAimYRef.current !== null) {
+                    const dyAim = fyNorm - scrollAnchorAimYRef.current;
+                    const scrollPx = dyAim * window.innerHeight * 2.2 * speed;
+                    if (Math.abs(scrollPx) > 1.2) {
+                      applyScrollDelta(scrollTargetRef.current, -scrollPx);
+                      scrollAnchorAimYRef.current = fyNorm;
+                    }
+                  } else {
+                    scrollAnchorAimYRef.current = fyNorm;
+                  }
+                } else if (!nowPinching) {
+                  pinchModeRef.current = null;
+                  lastPinchYRef.current = null;
+                  scrollAnchorAimYRef.current = null;
+                  scrollTargetRef.current = null;
                 }
-              } else if (!nowPinching) {
-                pinchModeRef.current = null;
-                lastPinchYRef.current = null;
-                scrollTargetRef.current = null;
-              }
 
-              setPinchingSafe(nowPinching);
+                setPinchingSafe(nowPinching);
+              }
             } else {
+              handMissedFramesRef.current++;
+              prevAimRef.current = null;
+              fistFramesRef.current = 0;
+              setClutchingSafe(false);
               if (handGraceRef.current > 0 && targetPosRef.current) {
                 handGraceRef.current--;
                 if (handGraceRef.current <= HAND_LOSS_GRACE_FRAMES - 4) {
@@ -803,7 +1071,7 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
                   setPinchingSafe(false);
                 }
               } else {
-                resetPointerTracking();
+                resetPointerTracking(false);
                 if (telemetryRef.current.handDetected) {
                   telemetryRef.current = { ...telemetryRef.current, handDetected: false };
                 }
@@ -820,7 +1088,8 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
       const renderDt = lastRenderTsRef.current > 0 ? Math.min(0.05, Math.max(0.001, (now - lastRenderTsRef.current) / 1000)) : 1 / 60;
       lastRenderTsRef.current = now;
       if (targetPosRef.current && renderPosRef.current) {
-        const followAlpha = 1 - Math.exp(-renderDt * RENDER_FOLLOW_SPEED);
+        const followSpeed = 14 + clampPointerSpeed(pointerSpeedRef.current) * 6;
+        const followAlpha = 1 - Math.exp(-renderDt * followSpeed);
         renderPosRef.current.x += (targetPosRef.current.x - renderPosRef.current.x) * followAlpha;
         renderPosRef.current.y += (targetPosRef.current.y - renderPosRef.current.y) * followAlpha;
         emitPointerFrame({
@@ -842,7 +1111,7 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
       }
       handLandmarkerRef.current = null;
       if (requestRef.current) cancelAnimationFrame(requestRef.current);
-      resetPointerTracking();
+      resetPointerTracking(true);
       setHasFaceSafe(false);
       frameCountRef.current = 0;
       faceGraceRef.current = 0;
@@ -860,7 +1129,7 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
       }
       if (requestRef.current) cancelAnimationFrame(requestRef.current);
     };
-  }, [enabled, emitPointerFrame, setHasFaceSafe, setPinchingSafe, setPointerVisibleSafe, setStatusSafe]);
+  }, [enabled, emitPointerFrame, setClutchingSafe, setHasFaceSafe, setPinchingSafe, setPointerVisibleSafe, setStatusSafe]);
 
   const contextValue = useMemo<GestureContextType>(
     () => ({
@@ -871,8 +1140,14 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
       subscribePointer,
       getPointerFrame,
       isPinching,
+      isClutching,
       hasFace,
       status,
+      pointerSpeed,
+      setPointerSpeed,
+      gestureSensitivity,
+      setGestureSensitivity,
+      resetGestureTuning,
       advanceGesture,
       setAdvanceGesture,
       proximityThreshold,
@@ -889,8 +1164,14 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
       subscribePointer,
       getPointerFrame,
       isPinching,
+      isClutching,
       hasFace,
       status,
+      pointerSpeed,
+      setPointerSpeed,
+      gestureSensitivity,
+      setGestureSensitivity,
+      resetGestureTuning,
       advanceGesture,
       setAdvanceGesture,
       proximityThreshold,
