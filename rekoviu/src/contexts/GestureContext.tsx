@@ -79,7 +79,9 @@ const GestureContext = createContext<GestureContextType>({
 const ONE_EURO_MIN_CUTOFF = 0.75;
 const ONE_EURO_BETA = 0.0018;
 const ONE_EURO_D_CUTOFF = 1.0;
-const EDGE_MARGIN = 0.02; // Full-frame reach with calm sensitivity
+const EDGE_MARGIN_X = 0.14; // Comfortable horizontal camera ROI so far-left/right buttons (BACK/CONTINUE) stay inside webcam view
+const EDGE_MARGIN_Y = 0.10; // Comfortable vertical camera ROI
+const HAND_LOSS_GRACE_FRAMES = 18; // ~0.6s hold so brief edge/flicker dropouts never vanish the cursor
 const RENDER_FOLLOW_SPEED = 12; // Weighted, silky-smooth 60fps glide without snap jitter
 const DEADZONE_PX = 1.5;
 const GESTURE_STORAGE_KEY = 'MediVERSE_gesture_enabled';
@@ -279,6 +281,7 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
   const clickCooldownRef = useRef(0);
   const pinchStableFramesRef = useRef(0);
   const faceGraceRef = useRef(0);
+  const handGraceRef = useRef(0);
   const humanInZoneRef = useRef(false);
   const telemetryRef = useRef<AdvanceGestureTelemetry>(DEFAULT_TELEMETRY);
   const lastTelemetryEmitRef = useRef(0);
@@ -530,9 +533,9 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
             },
             runningMode: "VIDEO",
             numHands: 1,
-            minHandDetectionConfidence: 0.55,
-            minHandPresenceConfidence: 0.55,
-            minTrackingConfidence: 0.55,
+            minHandDetectionConfidence: 0.45,
+            minHandPresenceConfidence: 0.40,
+            minTrackingConfidence: 0.40,
           }),
           FaceDetector.createFromOptions(vision, {
             baseOptions: {
@@ -580,6 +583,7 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
       lastPinchYRef.current = null;
       scrollTargetRef.current = null;
       pinchStableFramesRef.current = 0;
+      handGraceRef.current = 0;
       setPinchingSafe(false);
       setPointerVisibleSafe(false);
       emitPointerFrame(null);
@@ -681,6 +685,7 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
 
             if (handResults.landmarks && handResults.landmarks.length > 0) {
               const lm = handResults.landmarks[0];
+              handGraceRef.current = HAND_LOSS_GRACE_FRAMES;
               setStatusSafe('tracking');
               if (!telemetryRef.current.handDetected) {
                 telemetryRef.current = { ...telemetryRef.current, handDetected: true };
@@ -696,12 +701,13 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
               const aimX = indexTip.x * 0.75 + indexDip.x * 0.25;
               const aimY = indexTip.y * 0.75 + indexDip.y * 0.25;
 
-              // Map active camera region to full viewport
-              const span = 1 - EDGE_MARGIN * 2;
-              const normX = Math.max(0, Math.min(1, (1 - aimX - EDGE_MARGIN) / span));
-              const normY = Math.max(0, Math.min(1, (aimY - EDGE_MARGIN) / span));
-              const rawX = normX * window.innerWidth;
-              const rawY = normY * window.innerHeight;
+              // Map comfortable inner camera region to full viewport (inset slightly so cursor dot never clips past window edges)
+              const spanX = 1 - EDGE_MARGIN_X * 2;
+              const spanY = 1 - EDGE_MARGIN_Y * 2;
+              const normX = Math.max(0, Math.min(1, (1 - aimX - EDGE_MARGIN_X) / spanX));
+              const normY = Math.max(0, Math.min(1, (aimY - EDGE_MARGIN_Y) / spanY));
+              const rawX = Math.max(8, Math.min(window.innerWidth - 8, normX * window.innerWidth));
+              const rawY = Math.max(8, Math.min(window.innerHeight - 8, normY * window.innerHeight));
 
               // Scale-invariant pinch distance (normalized against palm size)
               const dx = indexTip.x - thumbTip.x;
@@ -790,11 +796,19 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
 
               setPinchingSafe(nowPinching);
             } else {
-              resetPointerTracking();
-              if (telemetryRef.current.handDetected) {
-                telemetryRef.current = { ...telemetryRef.current, handDetected: false };
+              if (handGraceRef.current > 0 && targetPosRef.current) {
+                handGraceRef.current--;
+                if (handGraceRef.current <= HAND_LOSS_GRACE_FRAMES - 4) {
+                  pinchStableFramesRef.current = 0;
+                  setPinchingSafe(false);
+                }
+              } else {
+                resetPointerTracking();
+                if (telemetryRef.current.handDetected) {
+                  telemetryRef.current = { ...telemetryRef.current, handDetected: false };
+                }
+                setStatusSafe(advOn ? 'face_detected' : 'tracking');
               }
-              setStatusSafe(advOn ? 'face_detected' : 'tracking');
             }
           }
         } catch (e) {

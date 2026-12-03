@@ -19,3 +19,10 @@ ts,session_id,event_type,page,element,value,extra
 2026-12-03T11:41:30Z,ea7f02ff-ee0f-440e-bc81-a298db4af5f5,input,/kiosk/identity,patient-phone,***,
 2026-12-03T11:41:30Z,ea7f02ff-ee0f-440e-bc81-a298db4af5f5,input,/kiosk/identity,patient-phone,***,
 2026-12-03T11:41:32Z,ea7f02ff-ee0f-440e-bc81-a298db4af5f5,input,/kiosk/identity,patient-phone,***,
+2026-12-03T11:42:52Z,dabfd999-3634-41cb-b24b-09cf7dc952ee,input,/kiosk/identity,patient-name,DKDDererer,
+2026-12-03T11:42:56Z,dabfd999-3634-41cb-b24b-09cf7dc952ee,input,/kiosk/identity,patient-phone,***,
+2026-12-03T11:43:22Z,dabfd999-3634-41cb-b24b-09cf7dc952ee,navigate,/kiosk/identity/,goto-/kiosk/details,,"{""from"": ""/kiosk/identity/"", ""to"": ""/kiosk/details"", ""recorded"": {""has_identity"": true, ""has_details"": false, ""department_id"": null, ""doctor_id"": ""duty_specialist"", ""combos_count"": 0, ""docs_count"": 0, ""server_ready"": false}}"
+2026-12-03T11:43:26Z,dabfd999-3634-41cb-b24b-09cf7dc952ee,input,/kiosk/details,patient-details,,"{""age"": 1, ""gender"": """"}"
+2026-12-03T11:43:26Z,dabfd999-3634-41cb-b24b-09cf7dc952ee,input,/kiosk/details,patient-details,,"{""age"": 16, ""gender"": """"}"
+2026-12-03T11:43:27Z,dabfd999-3634-41cb-b24b-09cf7dc952ee,input,/kiosk/details,patient-details,,"{""age"": 16, ""gender"": ""Female""}"
+2026-12-03T11:47:19Z,b428f511-a6bc-489f-bfa6-5cb2995c369b,input,/kiosk/identity,patient-name,sdfgsgdgd,

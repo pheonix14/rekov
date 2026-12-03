@@ -1,3 +1,6 @@
 id,session_id,status,patient_name,patient_phone,patient_dob,department_id,chief_complaint,documents,meta_json,created_at,expires_at
 1,d30f800d-ba6d-49ed-9ce2-3f518266ef5a,PENDING,,,,,,[],{},2026-12-03T11:40:38.493031,2026-12-03T11:45:38.493031
 2,cc1e86e5-bac2-408e-8340-21db341f7037,PENDING,,,,,,[],{},2026-12-03T11:40:43.512499,2026-12-03T11:45:43.512499
+3,9f31e54f-865a-4c95-9b07-bf9e86e9afa4,PENDING,,,,,,[],{},2026-12-03T11:42:46.007393,2026-12-03T11:47:46.007393
+4,dabfd999-3634-41cb-b24b-09cf7dc952ee,PENDING,,,,,,[],{},2026-12-03T11:43:22.795439,2026-12-03T13:43:22.795439
+5,b428f511-a6bc-489f-bfa6-5cb2995c369b,PENDING,,,,,,[],{},2026-12-03T11:47:10.369180,2026-12-03T13:47:10.369180
