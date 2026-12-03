@@ -119,14 +119,18 @@ class TestOmnichannelFlows(unittest.TestCase):
             self.assertEqual(up_j["intake_stage"], "UPLOAD_DOCS_QR")
             self.assertGreaterEqual(len(up_j["action_data"]["docs"]), 1)
 
-            # Done Uploading -> REVIEW_DETAILS ("We are almost done" — ONLY Confirm or Edit Details step!)
-            r_rev = _chat("Done")
+            # Done Uploading -> ASK_EXTRA_NOTES -> enter Extra Notes -> REVIEW_DETAILS ("We are almost done"!)
+            r_notes = _chat("Done")
+            self.assertEqual(r_notes["intake_stage"], "ASK_EXTRA_NOTES")
+            self.assertEqual(r_notes.get("action"), "ASK_EXTRA_NOTES")
+            r_rev = _chat("Allergic to penicillin")
             self.assertEqual(r_rev["intake_stage"], "REVIEW_DETAILS")
             self.assertIn("almost done", r_rev["reply"].lower())
             self.assertIn("31", r_rev["reply"])
+            self.assertIn("Allergic to penicillin", r_rev["reply"])
             self.assertEqual([b["label"] for b in r_rev["quick_replies"]], ["Confirm & Register", "Edit Details"])
 
-            # Click Edit Details -> asks 1..6 -> Edit Age (2) -> 32 -> straight back to REVIEW_DETAILS (no Yes/No)!
+            # Click Edit Details -> asks 1..7 -> Edit Age (2) -> 32 -> straight back to REVIEW_DETAILS (no Yes/No)!
             r_chg = _chat("Edit Details")
             self.assertEqual(r_chg["intake_stage"], "CHANGE_FIELD_PICK")
             self.assertEqual(_chat("2")["intake_stage"], "ASK_AGE")
@@ -146,6 +150,7 @@ class TestOmnichannelFlows(unittest.TestCase):
             self.assertIsNotNone(tck)
             self.assertEqual(tck.patient_age, 32)
             self.assertEqual(tck.patient_gender, "M")
+            self.assertEqual(tck.extra_notes, "Allergic to penicillin")
 
             try:
                 user_pdf_path, staff_pdf_path = generate_receipts(tck)
@@ -272,7 +277,9 @@ class TestOmnichannelFlows(unittest.TestCase):
             self.assertEqual(r_pdf["intake_stage"], "UPLOAD_DOCS_QR")
             self.assertIsNotNone(r_pdf.get("uploaded_document"))
 
-            r_rev = handle_telegram_update({"callback_query": {"id": "cb9", "data": "intake:val:Done", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
+            r_notes_tg = handle_telegram_update({"callback_query": {"id": "cb9", "data": "intake:val:Done", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
+            self.assertEqual(r_notes_tg["intake_stage"], "ASK_EXTRA_NOTES")
+            r_rev = handle_telegram_update({"callback_query": {"id": "cb9b", "data": "intake:val:Skip", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
             self.assertEqual(r_rev["intake_stage"], "REVIEW_DETAILS")
             r_ok = handle_telegram_update({"callback_query": {"id": "cb10", "data": "intake:val:Confirm", "from": {"id": 888111}, "message": {"chat": {"id": 888111}}}}, client=mock_tg, send_reply=True)
             self.assertEqual(r_ok["intake_stage"], "COMPLETED")

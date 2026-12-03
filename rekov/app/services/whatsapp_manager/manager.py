@@ -37,6 +37,65 @@ if not OUTBOX_DIR.parent.exists():
 OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
 DISPATCH_LOG = OUTBOX_DIR / "dispatches.jsonl"
 _OUTBOX_LOCK = threading.Lock()
+_RETRY_LOCK = threading.Lock()
+_RETRY_TIMER: Optional[threading.Timer] = None
+_RETRY_TARGET_AT: float = 0.0
+
+
+def _extract_retry_after_seconds(res: Optional[dict]) -> int:
+    if not isinstance(res, dict):
+        return 0
+    resp_body = res.get("response") if isinstance(res.get("response"), dict) else {}
+    raw_ra = res.get("retry_after") or resp_body.get("retry_after")
+    try:
+        if raw_ra is not None:
+            return max(1, int(float(raw_ra)))
+    except (TypeError, ValueError):
+        pass
+    if res.get("status_code") == 429:
+        return 62
+    return 0
+
+
+def schedule_outbox_retry(delay_seconds: float = 62.0) -> None:
+    """Schedule a single deduplicated background flush for RATE_LIMITED_QUEUED / PARTIAL_SENT outbox records."""
+    global _RETRY_TIMER, _RETRY_TARGET_AT
+    delay = max(3.0, min(130.0, float(delay_seconds)))
+    target_at = time.monotonic() + delay
+
+    def _run_flush():
+        global _RETRY_TIMER, _RETRY_TARGET_AT
+        with _RETRY_LOCK:
+            _RETRY_TIMER = None
+            _RETRY_TARGET_AT = 0.0
+        try:
+            flush_queued_whatsapp_dispatches()
+        except Exception as exc:
+            print(f"[WHATSAPP] Outbox retry error: {exc}")
+
+    with _RETRY_LOCK:
+        if _RETRY_TIMER is not None and _RETRY_TIMER.is_alive():
+            if _RETRY_TARGET_AT <= target_at + 1.0:
+                return
+            try:
+                _RETRY_TIMER.cancel()
+            except Exception:
+                pass
+        _RETRY_TARGET_AT = target_at
+        _RETRY_TIMER = threading.Timer(delay, _run_flush)
+        _RETRY_TIMER.daemon = True
+        _RETRY_TIMER.start()
+        print(f"[WHATSAPP] Scheduled automatic receipt/outbox retry in {delay:.0f}s")
+
+
+def has_pending_receipt_dispatch(ticket_id: Optional[str]) -> bool:
+    tid = str(ticket_id or "").strip()
+    if not tid:
+        return False
+    for entry in _read_outbox_entries():
+        if str(entry.get("ticket_id") or "").strip() == tid and entry.get("status") in ("QUEUED", "RATE_LIMITED_QUEUED"):
+            return True
+    return False
 
 
 def get_session_uploaded_documents(session_id: Optional[str]) -> List[dict]:
@@ -209,31 +268,41 @@ def _deliver_record(record: dict) -> dict:
 
     msg_text = str(record.get("message") or "").strip()
     atts = list(record.get("attachment_files") or [])
-    att_results: List[dict] = []
-    dm_res: dict = {"ok": False}
+    delivered_files = set(str(x) for x in (record.get("delivered_files") or []) if x)
+    att_results: List[dict] = list(record.get("attachment_results") or []) if delivered_files else []
+    dm_res: dict = dict(record.get("delivery_result") or {"ok": False}) if record.get("delivery_result", {}).get("ok") else {"ok": False}
 
     if atts:
         # Send first attachment (User PDF receipt) WITH the full confirmation summary as caption
         first_att = atts[0]
-        first_res = send_whatsapp_file(
-            phone,
-            first_att["path"],
-            caption=msg_text or first_att.get("caption", ""),
-            filename=first_att.get("name"),
-        )
-        att_results.append(first_res)
+        first_key = str(first_att.get("path") or first_att.get("name") or "")
+        if first_key and first_key in delivered_files and dm_res.get("ok"):
+            first_res = {"ok": True, "provider": provider, "filename": first_att.get("name"), "already_sent": True}
+        else:
+            first_res = send_whatsapp_file(
+                phone,
+                first_att["path"],
+                caption=msg_text or first_att.get("caption", ""),
+                filename=first_att.get("name"),
+            )
+            att_results.append(first_res)
+            if first_res.get("ok") and first_key:
+                delivered_files.add(first_key)
 
         if provider == "wasenderapi":
             if first_res.get("ok"):
                 dm_res = first_res
-            elif first_res.get("status_code") != 429:
+            elif first_res.get("status_code") != 429 and not dm_res.get("ok"):
                 dm_res = send_whatsapp_dm(phone, msg_text)
-            else:
+            elif not dm_res.get("ok"):
                 dm_res = first_res
-        else:
+        elif not dm_res.get("ok"):
             dm_res = send_whatsapp_dm(phone, msg_text)
 
         for att in atts[1:]:
+            att_key = str(att.get("path") or att.get("name") or "")
+            if att_key and att_key in delivered_files:
+                continue
             f_res = send_whatsapp_file(
                 phone,
                 att["path"],
@@ -241,10 +310,13 @@ def _deliver_record(record: dict) -> dict:
                 filename=att.get("name"),
             )
             att_results.append(f_res)
+            if f_res.get("ok") and att_key:
+                delivered_files.add(att_key)
     else:
-        dm_res = send_whatsapp_dm(phone, msg_text)
+        if not dm_res.get("ok"):
+            dm_res = send_whatsapp_dm(phone, msg_text)
 
-    all_att_ok = all(r.get("ok") for r in att_results) if att_results else True
+    all_att_ok = all((str(a.get("path") or a.get("name") or "") in delivered_files) for a in atts) if atts else True
     if dm_res.get("ok") and all_att_ok:
         record["status"] = "SENT"
     elif dm_res.get("ok") or any(r.get("ok") for r in att_results):
@@ -254,9 +326,17 @@ def _deliver_record(record: dict) -> dict:
     else:
         record["status"] = "WAHA_OFFLINE_QUEUED"
 
+    record["delivered_files"] = sorted(delivered_files)
     record["delivery_result"] = dm_res
     record["attachment_results"] = att_results
     record["last_attempt_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if record["status"] in ("RATE_LIMITED_QUEUED", "PARTIAL_SENT"):
+        ra = _extract_retry_after_seconds(dm_res) or max(
+            (_extract_retry_after_seconds(r) for r in att_results if not r.get("ok")),
+            default=0,
+        )
+        if 0 < ra <= 125:
+            schedule_outbox_retry(ra + 2.0)
     return record
 
 

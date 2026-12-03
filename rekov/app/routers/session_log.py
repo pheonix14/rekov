@@ -13,6 +13,7 @@ import json
 import datetime
 import threading
 from pathlib import Path
+from app.core.config import safe_print
 
 router = APIRouter(prefix="/session", tags=["Session Tracking"])
 
@@ -105,16 +106,16 @@ def log_session_event(evt: SessionEvent):
 
     # Print structured terminal log
     supabase_tag = "[SUPABASE OK]" if verified else "[LOCAL ONLY]"
-    print(f"\n[SESSION] {supabase_tag} session={evt.session_id}")
-    print(f"  event  : {evt.event_type}")
-    print(f"  page   : {evt.page or '-'}")
-    print(f"  element: {evt.element or '-'}")
+    safe_print(f"\n[SESSION] {supabase_tag} session={evt.session_id}")
+    safe_print(f"  event  : {evt.event_type}")
+    safe_print(f"  page   : {evt.page or '-'}")
+    safe_print(f"  element: {evt.element or '-'}")
     if evt.value:
-        print(f"  value  : {evt.value}")
+        safe_print(f"  value  : {evt.value}")
     if evt.extra:
-        print(f"  extra  : {extra_str[:120]}")
-    print(f"  ts     : {ts}")
-    print("-" * 60)
+        safe_print(f"  extra  : {extra_str[:120]}")
+    safe_print(f"  ts     : {ts}")
+    safe_print("-" * 60)
 
     return SessionEventResponse(status="ok", verified_supabase=verified, ts=ts)
 

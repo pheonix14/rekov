@@ -33,17 +33,21 @@ function VoiceAssistantContent() {
     isCallActive,
     callStatus,
     isMuted,
-    liveTranscript,
     messages,
     latestTicket,
     startCall,
-    endCall,
-    toggleCall,
     toggleMute,
     sendTextMessage,
     processingElapsed,
     addMessage,
-    isIvrMode
+    isIvrMode,
+    isRecordingNote,
+    isDecodingNote,
+    noteDurationSec,
+    noteError,
+    startNoteRecording,
+    stopNoteRecording,
+    cancelNoteRecording,
   } = useVoiceCall();
 
   const [inputVal, setInputVal] = useState('');
@@ -91,7 +95,7 @@ function VoiceAssistantContent() {
   // Scroll chat to bottom on new messages
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, liveTranscript]);
+  }, [messages]);
 
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,23 +105,22 @@ function VoiceAssistantContent() {
     sendTextMessage(txt);
   };
 
-  const isUserSpeaking = callStatus === 'USER_SPEAKING';
   const isAISpeaking = callStatus === 'AI_SPEAKING';
   const isThinking = callStatus === 'AI_THINKING';
 
-  const statusText = isMuted
-    ? 'MIC MUTED'
+  const statusText = isDecodingNote
+    ? 'DECODING VOICE NOTE...'
+    : isRecordingNote
+    ? `RECORDING NOTE (${noteDurationSec}s)...`
+    : isMuted
+    ? 'AUDIO MUTED · NOTES READY'
     : isAISpeaking
     ? (isIvrMode ? 'IVR SPEAKING — PLEASE WAIT...' : 'AI SPEAKING — PLEASE WAIT...')
     : isThinking
     ? `PROCESSING${processingElapsed > 0 ? ` (${processingElapsed}s)` : ''}...`
-    : liveTranscript
-    ? `WORD DETECTED: "${liveTranscript}"`
-    : isUserSpeaking
-    ? 'HEARING SPEECH...'
     : isCallActive
-    ? 'OPEN MIC LISTENING 24/7...'
-    : 'CALL INACTIVE';
+    ? 'NOTES MODE READY'
+    : 'STANDBY';
 
   return (
     <>
@@ -163,7 +166,7 @@ function VoiceAssistantContent() {
                   MediVERSE AI
                 </h3>
                 <p style={{ fontSize: 14, margin: 0 }}>
-                  Hello! Welcome to MediVERSE Hospital. Speak naturally or type a message below.
+                  Hello! Welcome to MediVERSE Hospital. Tap Notes to record a voice note or type below.
                 </p>
               </div>
             )}
@@ -218,19 +221,6 @@ function VoiceAssistantContent() {
               </div>
             ))}
 
-            {/* Live Interim Transcript */}
-            {liveTranscript && (
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <div style={{
-                  maxWidth: '80%', padding: '10px 16px', borderRadius: '18px 18px 4px 18px',
-                  background: 'rgba(100, 210, 255, 0.15)', border: '1px dashed #64d2ff',
-                  color: '#64d2ff', fontFamily: "'Space Grotesk', sans-serif", fontSize: 14
-                }}>
-                  "{liveTranscript}"
-                </div>
-              </div>
-            )}
-
             <div ref={chatEndRef} />
           </div>
 
@@ -243,7 +233,7 @@ function VoiceAssistantContent() {
               type="text"
               value={inputVal}
               onChange={e => setInputVal(e.target.value)}
-              placeholder="Type your message or speak naturally..."
+              placeholder="Type your message or record a Note..."
               style={{
                 flex: 1, padding: '12px 18px', borderRadius: 24,
                 background: 'var(--bg-card)', border: '1px solid var(--border-color)',
@@ -270,30 +260,37 @@ function VoiceAssistantContent() {
           alignItems: 'center', justifyContent: 'center', padding: 32,
           paddingTop: 90, background: 'rgba(0,0,0,0.2)'
         }}>
-          {/* Main Visualizer Orb */}
+          {/* Main Visualizer Orb (Tap to Record / Decode Note) */}
           <div
-            onClick={toggleCall}
+            onClick={() => {
+              if (isDecodingNote || isThinking) return;
+              if (isRecordingNote) {
+                void stopNoteRecording({ sendToChat: true });
+              } else {
+                void startNoteRecording();
+              }
+            }}
             style={{
               position: 'relative', width: 220, height: 220, borderRadius: '50%',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              cursor: 'pointer', marginBottom: 32
+              cursor: isDecodingNote || isThinking ? 'wait' : 'pointer', marginBottom: 32
             }}
           >
             {/* Outer Pulsing Glow Ring */}
             <div style={{
               position: 'absolute', width: 220, height: 220, borderRadius: '50%',
-              background: isMuted ? 'rgba(255,59,48,0.15)' : isAISpeaking ? (isIvrMode ? 'rgba(0,122,255,0.2)' : 'rgba(191,90,242,0.2)') : isUserSpeaking ? 'rgba(100,210,255,0.2)' : isCallActive ? 'rgba(48,209,88,0.15)' : 'rgba(217,22,54,0.15)',
-              border: `2px solid ${isMuted ? '#ff3b30' : isAISpeaking ? (isIvrMode ? '#007aff' : '#bf5af2') : isUserSpeaking ? '#64d2ff' : isCallActive ? '#30d158' : '#D91636'}`,
-              boxShadow: `0 0 40px ${isMuted ? 'rgba(255,59,48,0.4)' : isAISpeaking ? (isIvrMode ? 'rgba(0,122,255,0.5)' : 'rgba(191,90,242,0.5)') : isUserSpeaking ? 'rgba(100,210,255,0.5)' : isCallActive ? 'rgba(48,209,88,0.4)' : 'rgba(217,22,54,0.4)'}`,
-              animation: isUserSpeaking || isAISpeaking ? 'pulse 1.2s infinite ease-in-out' : 'none'
+              background: isRecordingNote ? 'rgba(255,69,58,0.2)' : isDecodingNote ? 'rgba(56,189,248,0.2)' : isMuted ? 'rgba(255,59,48,0.15)' : isAISpeaking ? (isIvrMode ? 'rgba(0,122,255,0.2)' : 'rgba(191,90,242,0.2)') : isCallActive ? 'rgba(56,189,248,0.16)' : 'rgba(217,22,54,0.15)',
+              border: `2px solid ${isRecordingNote ? '#ff453a' : isDecodingNote ? '#38bdf8' : isMuted ? '#ff3b30' : isAISpeaking ? (isIvrMode ? '#007aff' : '#bf5af2') : isCallActive ? '#38bdf8' : '#D91636'}`,
+              boxShadow: `0 0 40px ${isRecordingNote ? 'rgba(255,69,58,0.5)' : isDecodingNote ? 'rgba(56,189,248,0.5)' : isMuted ? 'rgba(255,59,48,0.4)' : isAISpeaking ? (isIvrMode ? 'rgba(0,122,255,0.5)' : 'rgba(191,90,242,0.5)') : isCallActive ? 'rgba(56,189,248,0.4)' : 'rgba(217,22,54,0.4)'}`,
+              animation: isRecordingNote || isAISpeaking ? 'pulse 1.2s infinite ease-in-out' : 'none'
             }} />
 
             {/* Inner Core Button */}
             <div style={{
               position: 'relative', zIndex: 2, width: 148, height: 148, borderRadius: '50%',
               overflow: 'hidden',
-              background: isMuted ? '#ff3b30' : isAISpeaking ? (isIvrMode ? '#007aff' : '#bf5af2') : isUserSpeaking ? '#64d2ff' : isCallActive ? '#30d158' : '#D91636',
-              border: `3px solid ${isMuted ? '#ff3b30' : isAISpeaking ? '#bf5af2' : isUserSpeaking ? '#64d2ff' : isCallActive ? '#30d158' : '#D91636'}`,
+              background: isRecordingNote ? '#ff453a' : isDecodingNote ? '#38bdf8' : isMuted ? '#ff3b30' : isAISpeaking ? (isIvrMode ? '#007aff' : '#bf5af2') : isCallActive ? '#38bdf8' : '#D91636',
+              border: `3px solid ${isRecordingNote ? '#ff453a' : isDecodingNote ? '#38bdf8' : isMuted ? '#ff3b30' : isAISpeaking ? '#bf5af2' : isCallActive ? '#38bdf8' : '#D91636'}`,
               display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff',
               boxShadow: '0 8px 32px rgba(0,0,0,0.55)', transition: 'all 0.3s ease'
             }}>
@@ -315,41 +312,75 @@ function VoiceAssistantContent() {
           {/* Status Label */}
           <div style={{
             fontFamily: "'Space Grotesk', sans-serif", fontSize: 16, fontWeight: 700,
-            color: isMuted ? '#ff3b30' : isAISpeaking ? (isIvrMode ? '#007aff' : '#bf5af2') : isUserSpeaking ? '#64d2ff' : isCallActive ? '#30d158' : '#ff4757',
-            letterSpacing: '0.06em', textAlign: 'center', marginBottom: 24
+            color: isRecordingNote ? '#ff453a' : isDecodingNote ? '#38bdf8' : isMuted ? '#ff3b30' : isAISpeaking ? (isIvrMode ? '#007aff' : '#bf5af2') : isCallActive ? '#38bdf8' : '#ff4757',
+            letterSpacing: '0.06em', textAlign: 'center', marginBottom: 12
           }}>
             {statusText}
           </div>
+          {noteError && (
+            <div style={{ fontSize: 13, color: '#ff9f0a', marginBottom: 14, textAlign: 'center' }}>
+              {noteError}
+            </div>
+          )}
 
           {/* Controls Bar */}
-          <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
-            {/* Mute Button */}
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center' }}>
+            {/* Mute Audio Button */}
             <button
               onClick={toggleMute}
               style={{
-                padding: '12px 24px', borderRadius: 24,
+                padding: '12px 20px', borderRadius: 24,
                 background: isMuted ? 'rgba(255, 59, 48, 0.2)' : 'rgba(255, 255, 255, 0.1)',
                 border: isMuted ? '1px solid #ff3b30' : '1px solid var(--border-color)',
                 color: isMuted ? '#ff3b30' : 'var(--text-primary)',
                 fontFamily: "'Space Grotesk', sans-serif", fontWeight: 700, cursor: 'pointer'
               }}
             >
-              {isMuted ? 'UNMUTE MIC' : 'MUTE MIC'}
+              {isMuted ? 'UNMUTE AUDIO' : 'MUTE AUDIO'}
             </button>
 
-            {/* Start / End Call Button */}
-            <button
-              onClick={toggleCall}
-              style={{
-                padding: '12px 28px', borderRadius: 24,
-                background: isCallActive ? '#ff2d55' : '#30d158',
-                color: '#fff', border: 'none',
-                fontFamily: "'Space Grotesk', sans-serif", fontWeight: 700, cursor: 'pointer',
-                boxShadow: '0 4px 16px rgba(0,0,0,0.3)'
-              }}
-            >
-              {isCallActive ? 'END CALL' : 'START VOICE CALL'}
-            </button>
+            {isRecordingNote ? (
+              <>
+                <button
+                  onClick={() => { void stopNoteRecording({ sendToChat: true }); }}
+                  style={{
+                    padding: '12px 24px', borderRadius: 24,
+                    background: '#30d158',
+                    color: '#031d0b', border: 'none',
+                    fontFamily: "'Space Grotesk', sans-serif", fontWeight: 800, cursor: 'pointer',
+                    boxShadow: '0 4px 16px rgba(0,0,0,0.3)'
+                  }}
+                >
+                  DECODE &amp; SEND
+                </button>
+                <button
+                  onClick={() => { void cancelNoteRecording(); }}
+                  style={{
+                    padding: '12px 20px', borderRadius: 24,
+                    background: 'rgba(255,255,255,0.08)',
+                    color: '#fff', border: '1px solid rgba(255,255,255,0.2)',
+                    fontFamily: "'Space Grotesk', sans-serif", fontWeight: 700, cursor: 'pointer'
+                  }}
+                >
+                  CANCEL
+                </button>
+              </>
+            ) : (
+              <button
+                disabled={isDecodingNote || isThinking}
+                onClick={() => { void startNoteRecording(); }}
+                style={{
+                  padding: '12px 28px', borderRadius: 24,
+                  background: isDecodingNote || isThinking ? 'rgba(56,189,248,0.3)' : '#38bdf8',
+                  color: '#041824', border: 'none',
+                  fontFamily: "'Space Grotesk', sans-serif", fontWeight: 800,
+                  cursor: isDecodingNote || isThinking ? 'wait' : 'pointer',
+                  boxShadow: '0 4px 16px rgba(0,0,0,0.3)'
+                }}
+              >
+                {isDecodingNote ? 'DECODING NOTE...' : 'NOTES · RECORD'}
+              </button>
+            )}
           </div>
 
           {/* Latest Ticket Confirmation Card if issued */}

@@ -25,6 +25,7 @@ function Resolve-Cloudflared {
     $cmd = Get-Command cloudflared -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     foreach ($cand in @(
+        (Join-Path $OutDir "cloudflared.exe"),
         "C:\Program Files (x86)\cloudflared\cloudflared.exe",
         "C:\Program Files\cloudflared\cloudflared.exe",
         "$env:LOCALAPPDATA\cloudflared\cloudflared.exe"
@@ -61,7 +62,9 @@ Write-Host "[*] Starting Cloudflare Tunnel for http://127.0.0.1:$LocalPort ..." 
 $argList = @("tunnel", "--url", "http://127.0.0.1:$LocalPort", "--metrics", "127.0.0.1:$MetricsPort", "--logfile", $LogFile)
 
 if ($Background) {
-    $proc = Start-Process -FilePath $cfExe -ArgumentList $argList -WindowStyle Minimized -PassThru
+    $quotedLog = "`"$LogFile`""
+    $procArgs = @("tunnel", "--url", "http://127.0.0.1:$LocalPort", "--metrics", "127.0.0.1:$MetricsPort", "--logfile", $quotedLog)
+    $proc = Start-Process -FilePath $cfExe -ArgumentList $procArgs -WindowStyle Minimized -PassThru
     $tunnelUrl = $null
     $deadline = (Get-Date).AddSeconds(25)
     while ((Get-Date) -lt $deadline) {

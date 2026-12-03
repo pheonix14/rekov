@@ -14,6 +14,13 @@ Or via interface.py -> 2 (Web UI) which auto-detects this file.
 
 import os
 import sys
+
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 import atexit
 import subprocess
 import shutil
@@ -439,6 +446,7 @@ def _ensure_whatsapp_cloudflared_tunnel() -> None:
     cf_exe = shutil.which("cloudflared")
     if not cf_exe:
         for cand in (
+            os.path.join(out_dir, "cloudflared.exe"),
             r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
             r"C:\Program Files\cloudflared\cloudflared.exe",
         ):

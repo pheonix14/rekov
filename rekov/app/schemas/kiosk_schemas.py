@@ -124,6 +124,7 @@ class TicketCreateRequest(BaseModel):
     payment_method: str = "EXPRESS_CARD"
     session_id: Optional[str] = None
     attached_docs: List[dict] = Field(default_factory=list)
+    extra_notes: Optional[str] = None
     skip_auto_whatsapp: bool = False
 
 class QueueTicket(BaseModel):
@@ -140,7 +141,8 @@ class QueueTicket(BaseModel):
     patient_gender: Optional[str] = None
     session_id: Optional[str] = None
     attached_docs: List[dict] = Field(default_factory=list)
-    status: str  # WAITING, IN_CONSULTATION, COMPLETED, CANCELLED, SKIPPED
+    extra_notes: Optional[str] = None
+    status: str  # WAITING, IN_CONSULTATION, COMPLETED, CANCELLED, SKIPPED, REJECTED
     priority_level: str  # EMERGENCY, URGENT, STANDARD
     triage_score: int
     combos_selected: List[str] = Field(default_factory=list)
@@ -149,7 +151,7 @@ class QueueTicket(BaseModel):
     estimated_call_time: str
     receipt_pdf_url: Optional[str] = None
     call_attempts: int = 0
-    max_calls: int = 5
+    max_calls: int = 50
     call_interval_seconds: int = 90
     next_call_in_seconds: Optional[int] = None
     last_called_at: Optional[str] = None
@@ -172,7 +174,7 @@ class QueueTicket(BaseModel):
 
 class RSSMeta(BaseModel):
     model_name: str = "RSS (Ranking & Scheduling System)"
-    max_calls: int = 5
+    max_calls: int = 50
     call_interval_seconds: int = 90
     active_waiting_count: int = 0
     skipped_no_show_count: int = 0
@@ -180,6 +182,7 @@ class RSSMeta(BaseModel):
 
 class QueueBoardResponse(BaseModel):
     now_calling: Optional[QueueTicket] = None
+    active_calls: List[QueueTicket] = Field(default_factory=list)
     recently_called: List[QueueTicket] = Field(default_factory=list)
     waiting_queue: List[QueueTicket] = Field(default_factory=list)
     skipped_no_shows: List[QueueTicket] = Field(default_factory=list)

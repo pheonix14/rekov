@@ -7,6 +7,8 @@ export interface DoctorStarMenuProps {
   doctor: Doctor;
   doctors?: Doctor[];
   departments?: Department[];
+  showAllPatients?: boolean;
+  onToggleShowAllPatients?: (val: boolean) => void;
   isSyncing: boolean;
   disabled?: boolean;
   compact?: boolean;
@@ -21,6 +23,8 @@ export function DoctorStarMenu({
   doctor,
   doctors = [],
   departments = [],
+  showAllPatients = false,
+  onToggleShowAllPatients,
   isSyncing,
   disabled = false,
   compact = false,
@@ -32,17 +36,17 @@ export function DoctorStarMenu({
 }: DoctorStarMenuProps) {
   const [authorizedDoctor, setAuthorizedDoctor] = useState(false);
   const [open, setOpen] = useState(false);
-  const [selectedDeptId, setSelectedDeptId] = useState<string>(doctor?.department_id || '');
+  const [selectedDeptId, setSelectedDeptId] = useState<string>(doctor?.department_id || 'ALL');
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (doctor?.department_id) {
+    if (doctor?.department_id && selectedDeptId !== 'ALL') {
       setSelectedDeptId(doctor.department_id);
     }
   }, [doctor?.department_id, open]);
 
-  // Group doctors by department and keep strictly max 2 doctors per department for clean live testing
-  const { deptOptions, doctorsByDept } = useMemo(() => {
+  // Group ALL doctors by department (unrestricted access to every doctor) + ALL Departments view
+  const { deptOptions, doctorsByDept, allDoctorsSorted } = useMemo(() => {
     const deptNameMap = new Map<string, string>();
     for (const dept of departments) {
       if (dept?.id) deptNameMap.set(dept.id, dept.name || dept.id);
@@ -50,40 +54,35 @@ export function DoctorStarMenu({
 
     const grouped = new Map<string, Doctor[]>();
     const sourceDoctors = doctors.length > 0 ? doctors : doctor?.id ? [doctor] : [];
-    for (const d of sourceDoctors) {
+    const sortedAll = [...sourceDoctors].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    for (const d of sortedAll) {
       const did = (d.department_id || '').trim() || 'unassigned';
       const bucket = grouped.get(did) || [];
       bucket.push(d);
       grouped.set(did, bucket);
     }
 
-    const cappedByDept = new Map<string, Doctor[]>();
-    for (const [did, list] of grouped.entries()) {
-      const topTwo = list.slice(0, 2);
-      if (doctor?.id && (doctor.department_id || '').trim() === did && !topTwo.some((x) => x.id === doctor.id)) {
-        const activeFull = list.find((x) => x.id === doctor.id) || doctor;
-        if (topTwo.length >= 2) {
-          topTwo[1] = activeFull;
-        } else {
-          topTwo.push(activeFull);
-        }
-      }
-      cappedByDept.set(did, topTwo);
-    }
-
-    const opts = Array.from(cappedByDept.keys()).map((did) => ({
+    const opts = Array.from(grouped.keys()).map((did) => ({
       id: did,
       name: deptNameMap.get(did) || did.replace(/^dep_/i, '').toUpperCase(),
     }));
     opts.sort((a, b) => a.name.localeCompare(b.name));
 
-    return { deptOptions: opts, doctorsByDept: cappedByDept };
+    return {
+      deptOptions: [{ id: 'ALL', name: 'All Departments (All Doctors)' }, ...opts],
+      doctorsByDept: grouped,
+      allDoctorsSorted: sortedAll,
+    };
   }, [doctors, departments, doctor]);
 
-  const activeDeptId = selectedDeptId && doctorsByDept.has(selectedDeptId)
-    ? selectedDeptId
-    : deptOptions[0]?.id || '';
-  const deptDoctors = doctorsByDept.get(activeDeptId) || [];
+  const activeDeptId = selectedDeptId === 'ALL'
+    ? 'ALL'
+    : (selectedDeptId && doctorsByDept.has(selectedDeptId)
+      ? selectedDeptId
+      : deptOptions[0]?.id || 'ALL');
+  const deptDoctors = activeDeptId === 'ALL'
+    ? allDoctorsSorted
+    : (doctorsByDept.get(activeDeptId) || []);
 
   // Strict Doctor-Only visibility guard
   useEffect(() => {
@@ -238,7 +237,7 @@ export function DoctorStarMenu({
                   textTransform: 'uppercase',
                 }}
               >
-                Live Switch (2 / Dept)
+                Doctor Switch (All Doctors)
               </div>
 
               <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -251,8 +250,10 @@ export function DoctorStarMenu({
                   onChange={(e) => {
                     const nextDeptId = e.target.value;
                     setSelectedDeptId(nextDeptId);
-                    const nextList = doctorsByDept.get(nextDeptId) || [];
-                    if (nextList[0]) {
+                    const nextList = nextDeptId === 'ALL'
+                      ? allDoctorsSorted
+                      : (doctorsByDept.get(nextDeptId) || []);
+                    if (nextList[0] && nextDeptId !== 'ALL') {
                       onSelectDoctor(nextList[0]);
                     }
                   }}
@@ -280,7 +281,7 @@ export function DoctorStarMenu({
 
               <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                 <span style={{ fontSize: 10, fontWeight: 700, color: '#9ca3af', textTransform: 'uppercase' }}>
-                  Doctor ({deptDoctors.length} max)
+                  Doctor ({deptDoctors.length} total)
                 </span>
                 <select
                   data-testid="star-menu-doctor-select"
@@ -312,6 +313,35 @@ export function DoctorStarMenu({
                   ))}
                 </select>
               </label>
+
+              {onToggleShowAllPatients && (
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 2 }}>
+                  <span style={{ fontSize: 10, fontWeight: 700, color: '#64d2ff', textTransform: 'uppercase' }}>
+                    Patient Queue Scope
+                  </span>
+                  <select
+                    data-testid="star-menu-patient-scope"
+                    value={showAllPatients ? 'all' : 'doctor'}
+                    onChange={(e) => onToggleShowAllPatients(e.target.value === 'all')}
+                    style={{
+                      width: '100%',
+                      padding: '7px 9px',
+                      borderRadius: 8,
+                      background: showAllPatients ? 'rgba(56, 151, 255, 0.16)' : '#1b1b24',
+                      border: `1px solid ${showAllPatients ? 'rgba(100, 210, 255, 0.55)' : 'rgba(255,255,255,0.14)'}`,
+                      color: showAllPatients ? '#7dd3fc' : '#f2f2f7',
+                      fontFamily: "'Space Grotesk'",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      outline: 'none',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <option value="doctor">My Patients Only</option>
+                    <option value="all">Show All Patients (All Doctors)</option>
+                  </select>
+                </label>
+              )}
             </div>
           )}
           <button

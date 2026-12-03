@@ -99,6 +99,7 @@ def _build_ticket_sync_payload(record: TicketModel, url: str) -> dict:
         "patient_gender": getattr(record, "patient_gender", None),
         "session_id": getattr(record, "session_id", None),
         "attached_docs": docs_json,
+        "extra_notes": getattr(record, "extra_notes", None) or "",
         "status": record.status,
         "priority_level": _map_priority_level(record.priority_level),
         "triage_score": record.triage_score or 1,
@@ -119,7 +120,7 @@ def _upsert_ticket_record(client, db, record: TicketModel, payload: dict) -> boo
         err_str = str(e)
         try:
             safe_payload = dict(payload)
-            for opt_col in ("receipt_pdf_url", "session_id", "patient_age", "patient_gender", "attached_docs"):
+            for opt_col in ("receipt_pdf_url", "session_id", "patient_age", "patient_gender", "attached_docs", "extra_notes"):
                 safe_payload.pop(opt_col, None)
             if "foreign key constraint" in err_str or "23503" in err_str:
                 safe_payload["department_id"] = None

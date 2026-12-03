@@ -156,6 +156,27 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
                 send_whatsapp_dm(chat_id, reply + f"\n(Gateway notice: {pdf_res.get('error') or pdf_res.get('reason')})", session=session)
             return reply
 
+    # If the patient has an active NOW_CALLING ticket and replies to acknowledge their turn, stop the 50-call auto-reject timer
+    import re as _re_turn
+    if _re_turn.match(
+        r"^(?:ok+|okay|yes|yeah|yep|haan+|ha+|ji|coming|on\s+(?:my\s+|the\s+)?way|here|arriving|wait|aa\s+rah[aei]|pahunch\s+rah[aei]|[1-5]\s*min(?:s|utes?)?)[.! ]*$",
+        lower_text,
+    ):
+        digits = _extract_sender_digits(chat_id)
+        if digits:
+            try:
+                from rss import rss_model
+                confirmed = rss_model.confirm_patient_reply(digits)
+                if confirmed:
+                    reply = (
+                        f"Confirmed! We have noted your reply for Token *{confirmed.token_number}* "
+                        f"({confirmed.doctor_name}, {confirmed.room_number}). Please proceed to {confirmed.room_number} now."
+                    )
+                    send_whatsapp_dm(chat_id, reply, session=session)
+                    return reply
+            except Exception:
+                pass
+
     res: dict = {}
     try:
         from app.services.whatsapp_manager import handle_whatsapp_bot_message, reset_whatsapp_bot_session
@@ -196,7 +217,9 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
         reply = "Hello! Welcome to MediVERSE Hospital! Please share your full name or reply 'status <TOKEN>'."
 
     result: dict = {}
+    used_file = False
     if res.get("send_welcome_photo") and res.get("welcome_photo_path"):
+        used_file = True
         result = send_whatsapp_file(
             chat_id,
             str(res["welcome_photo_path"]),
@@ -204,10 +227,37 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
             filename="mediverse_ai.jpg",
             session=session,
         )
-    if not result.get("ok"):
+    if not result.get("ok") and result.get("status_code") != 429:
+        used_file = False
         result = send_whatsapp_dm(chat_id, reply, session=session)
     if not result.get("ok"):
-        print(f"[WhatsApp] Reply to {chat_id} ({result.get('error') or result.get('reason')}): {reply}")
+        if result.get("status_code") == 429:
+            resp_body = result.get("response") if isinstance(result.get("response"), dict) else {}
+            try:
+                ra = int(float(resp_body.get("retry_after") or 60))
+            except (TypeError, ValueError):
+                ra = 60
+            if 0 < ra <= 125:
+                import threading as _th
+                def _retry_reply():
+                    if used_file and res.get("welcome_photo_path"):
+                        r2 = send_whatsapp_file(
+                            chat_id,
+                            str(res["welcome_photo_path"]),
+                            caption=reply,
+                            filename="mediverse_ai.jpg",
+                            session=session,
+                        )
+                        if not r2.get("ok") and r2.get("status_code") != 429:
+                            send_whatsapp_dm(chat_id, reply, session=session)
+                    else:
+                        send_whatsapp_dm(chat_id, reply, session=session)
+                _t = _th.Timer(ra + 2.0, _retry_reply)
+                _t.daemon = True
+                _t.start()
+                print(f"[WhatsApp] Rate-limited (429) on reply to {chat_id}; retrying automatically in {ra + 2}s.")
+        else:
+            print(f"[WhatsApp] Reply to {chat_id} ({result.get('error') or result.get('reason')}): {reply}")
     return reply
 
 
@@ -467,6 +517,34 @@ def send_ticket_whatsapp(ticket_id: str, phone_number: Optional[str] = None):
     result = send_ticket_user_pdf_whatsapp(ticket, phone_number=target_phone, ensure_pdf=True)
     if not result.get("ok"):
         code = int(result.get("status_code") or 0)
+        if code == 429:
+            resp_body = result.get("response") if isinstance(result.get("response"), dict) else {}
+            try:
+                ra = int(float(resp_body.get("retry_after") or 60))
+            except (TypeError, ValueError):
+                ra = 60
+            if 0 < ra <= 125:
+                try:
+                    from app.services.whatsapp_manager import send_registration_package_whatsapp
+                    from app.services.whatsapp_manager.manager import schedule_outbox_retry
+                    t_dict = ticket.model_dump() if hasattr(ticket, "model_dump") else (ticket.dict() if hasattr(ticket, "dict") else dict(ticket.__dict__))
+                    t_dict["patient_phone"] = target_phone
+                    send_registration_package_whatsapp(
+                        t_dict,
+                        receipt_url=getattr(ticket, "receipt_pdf_url", None),
+                        async_send=True,
+                    )
+                    schedule_outbox_retry(ra + 2.0)
+                    return {
+                        "ok": True,
+                        "queued": True,
+                        "status": "RATE_LIMITED_QUEUED",
+                        "retry_after": ra + 2,
+                        "chat_id": result.get("chat_id") or target_phone,
+                        "detail": f"Queued for automatic retry in {ra + 2}s (WaSenderAPI trial limit)",
+                    }
+                except Exception:
+                    pass
         status_code = 429 if code == 429 else (400 if result.get("skipped") else 502)
         raise HTTPException(
             status_code=status_code,

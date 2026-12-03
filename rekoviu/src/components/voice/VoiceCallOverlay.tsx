@@ -32,7 +32,7 @@ export const VoiceCallOverlay: React.FC = () => {
     ? `PROCESSING${processingElapsed > 0 ? ` (${processingElapsed}s)` : ''}...`
     : callStatus === 'USER_SPEAKING'
     ? 'LISTENING...'
-    : 'CALL ACTIVE • LISTENING 24/7';
+    : 'CALL ACTIVE • NOTES MODE';
 
   return (
     <div

@@ -325,6 +325,7 @@ class QueueService:
             patient_gender=p_gender,
             session_id=p_session,
             attached_docs=docs_list,
+            extra_notes=getattr(m, "extra_notes", None),
             status=m.status or "WAITING",
             priority_level=m.priority_level or "STANDARD",
             triage_score=int(m.triage_score or 1),
@@ -438,6 +439,7 @@ class QueueService:
                 patient_gender=req.patient.gender,
                 session_id=req.session_id,
                 attached_docs=json.dumps(req.attached_docs or []),
+                extra_notes=(getattr(req, "extra_notes", None) or "").strip() or None,
                 status="WAITING",
                 priority_level=priority_lvl,
                 triage_score=triage_sc,
@@ -451,6 +453,15 @@ class QueueService:
             db.add(db_ticket)
             db.commit()
             db.refresh(db_ticket)
+
+            # Reserve WaSenderAPI slot so RSS NOW_CALLING doesn't beat the registration receipt
+            skip_auto_wa = bool(getattr(req, "skip_auto_whatsapp", False))
+            if not skip_auto_wa and req.patient.phone:
+                try:
+                    from app.services.whatsapp_service import mark_ticket_receipt_pending
+                    mark_ticket_receipt_pending(ticket_id, ttl_seconds=12.0)
+                except Exception:
+                    pass
 
             # Immediately rank via RSS & notify real-time SSE listeners
             rss_scheduler.notify_change("ticket_created", evaluate=True)
@@ -491,8 +502,6 @@ class QueueService:
             print(f"[TICKET]  CREATED   {token_num:12s} | {req.patient.full_name} | {dep.name} | {clean_doctor_name(doc_name)} | {priority_lvl} (score={triage_sc}) | fee={total_fee}")
 
             # Fire and forget PDF Generation + Supabase Upload + Local QR Management
-            skip_auto_wa = bool(getattr(req, "skip_auto_whatsapp", False))
-
             def _process_receipts(tck: QueueTicket, skip_wa: bool = skip_auto_wa):
                 try:
                     print(f"[RECEIPT]  GENERATING  {tck.token_number} for {tck.patient_name}")
@@ -551,9 +560,28 @@ class QueueService:
                 finally:
                     if not skip_wa:
                         try:
-                            send_ticket_confirmation_dm(tck)
+                            wa_res = send_ticket_confirmation_dm(tck)
+                            if isinstance(wa_res, dict) and wa_res.get("status_code") == 429:
+                                resp_body = wa_res.get("response") if isinstance(wa_res.get("response"), dict) else {}
+                                ra = int(float(resp_body.get("retry_after") or 60))
+                                if 0 < ra <= 125:
+                                    from app.services.whatsapp_manager import send_registration_package_whatsapp
+                                    from app.services.whatsapp_manager.manager import schedule_outbox_retry
+                                    t_dict = tck.model_dump() if hasattr(tck, "model_dump") else (tck.dict() if hasattr(tck, "dict") else dict(tck.__dict__))
+                                    send_registration_package_whatsapp(
+                                        t_dict,
+                                        session_id=req.session_id,
+                                        receipt_url=tck.receipt_pdf_url,
+                                        async_send=True,
+                                    )
+                                    schedule_outbox_retry(ra + 2.0)
                         except Exception as wa_err:
                             print(f"[WAHA]     WARN        {tck.token_number} - {wa_err}")
+                    try:
+                        from app.services.whatsapp_service import clear_ticket_receipt_pending
+                        clear_ticket_receipt_pending(tck.ticket_id)
+                    except Exception:
+                        pass
 
             threading.Thread(target=_process_receipts, args=(t,), daemon=True).start()
 
@@ -612,20 +640,22 @@ class QueueService:
             if now_calling:
                 now_calling.sort(key=lambda t: (t.last_called_at or t.created_at or datetime.min), reverse=True)
             now_call = self._model_to_schema(now_calling[0]) if now_calling else None
+            active_calls_list = [self._model_to_schema(t) for t in now_calling]
 
             recently_called = [self._model_to_schema(t) for t in tickets if t.status == "IN_CONSULTATION"]
             recently_called.sort(key=lambda t: t.created_at, reverse=True)
 
-            skipped_all = [t for t in tickets if t.status == "SKIPPED"]
+            skipped_all = [t for t in tickets if t.status in ("SKIPPED", "REJECTED")]
             skipped_all.sort(key=lambda t: t.id, reverse=True)
 
             completed = [t for t in tickets if t.status == "COMPLETED"]
 
             return QueueBoardResponse(
                 now_calling=now_call,
-                recently_called=recently_called[:4],
+                active_calls=active_calls_list,
+                recently_called=recently_called if not doctor_id else recently_called[:4],
                 waiting_queue=[self._model_to_schema(t) for t in waiting],
-                skipped_no_shows=[self._model_to_schema(t) for t in skipped_all[:6]],
+                skipped_no_shows=[self._model_to_schema(t) for t in (skipped_all if not doctor_id else skipped_all[:6])],
                 completed_today=len(completed),
                 average_wait_minutes=6,
                 rss_meta=RSSMeta(
@@ -791,6 +821,10 @@ class QueueService:
                     t.rss_rank = 0
                     t.no_show_count = int(t.no_show_count or 0) + 1
                     t.promotion_note = f"Marked No-Show / Skipped"
+                elif new_status == "REJECTED":
+                    t.rss_rank = 0
+                    t.no_show_count = int(t.no_show_count or 0) + 1
+                    t.promotion_note = f"Rejected after {rss_model.config.max_calls} unanswered calls"
                 elif new_status == "COMPLETED":
                     t.rss_rank = 0
                 elif new_status == "WAITING":
@@ -807,9 +841,12 @@ class QueueService:
                 if new_status == "NOW_CALLING":
                     from app.services.turn_notification_service import notify_patient_turn_async
                     notify_patient_turn_async(schema, event_type="now_calling")
+                elif new_status == "REJECTED":
+                    from app.services.turn_notification_service import notify_patient_turn_async
+                    notify_patient_turn_async(schema, event_type="rejected")
                 rss_scheduler.notify_change(
                     f"status_{new_status}",
-                    evaluate=(new_status in ("COMPLETED", "SKIPPED", "CANCELLED", "WAITING")),
+                    evaluate=(new_status in ("COMPLETED", "SKIPPED", "REJECTED", "CANCELLED", "WAITING")),
                 )
                 return schema
             return None

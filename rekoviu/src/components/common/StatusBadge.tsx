@@ -50,6 +50,12 @@ export function StatusBadge({ type }: { type: string }) {
       border = 'rgba(255, 149, 0, 0.35)';
       label = 'NO-SHOW / SKIPPED';
       break;
+    case 'REJECTED':
+      bg = 'rgba(255, 59, 48, 0.16)';
+      color = '#ff3b30';
+      border = 'rgba(255, 59, 48, 0.45)';
+      label = 'REJECTED (NO REPLY)';
+      break;
   }
 
   return (

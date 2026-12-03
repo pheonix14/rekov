@@ -18,7 +18,7 @@ if _backend_env.exists():
 if _root_env.exists():
     load_dotenv(_root_env)
 
-from app.core.config import settings
+from app.core.config import settings, safe_print
 from app.services.ai_voice.medical_classifier import (
     DEPT_META,
     classify as medical_classify,
@@ -490,7 +490,7 @@ def classify_speech_intent(user_message: str, hf_api_token: str | None) -> dict:
             "clinical_meaning": result.get("clinical_meaning", ""),
         }
     except Exception as e:
-        print(f"[CLASSIFIER] Error: {e} — using basic heuristic")
+        safe_print(f"[CLASSIFIER] Error: {e} - using basic heuristic")
         lang = _detect_language(user_message)
         lower = normalize_bilingual_text(user_message)
         words = lower.split()
@@ -625,6 +625,7 @@ def _execute_ticket_booking(
     reg_number: str | None = None,
     session_id: str | None = None,
     attached_docs: list | None = None,
+    extra_notes: str | None = None,
     skip_auto_whatsapp: bool = False,
 ) -> dict:
     """
@@ -668,6 +669,7 @@ def _execute_ticket_booking(
             payment_method="EXPRESS_CARD",
             session_id=session_id,
             attached_docs=attached_docs or [],
+            extra_notes=(extra_notes or "").strip() or None,
             skip_auto_whatsapp=skip_auto_whatsapp,
         )
 
@@ -1301,7 +1303,7 @@ def generate_voice_response(
     _guided_set = {
         "MAIN_MENU", "ASK_NAME", "CONFIRM_NAME", "ASK_AGE", "CONFIRM_AGE",
         "ASK_PHONE", "WA_PHONE_CHOICE", "CONFIRM_PHONE", "ASK_GENDER", "CONFIRM_GENDER",
-        "CHOOSE_DOCTOR", "ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR", "REVIEW_DETAILS",
+        "CHOOSE_DOCTOR", "ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR", "ASK_EXTRA_NOTES", "REVIEW_DETAILS",
         "CHANGE_FIELD_PICK", "CONFIRM_REGISTRATION", "STATUS_WAIT_RECEIPT",
         "STATUS_ACTIVE", "CHECK_DOCTORS_AI", "CHOOSE_LANGUAGE",
     }
@@ -1404,7 +1406,7 @@ def generate_voice_response(
     active_guided_stages = {
         "ASK_LANGUAGE", "MAIN_MENU", "ASK_NAME", "CONFIRM_NAME", "ASK_AGE", "CONFIRM_AGE",
         "ASK_PHONE", "WA_PHONE_CHOICE", "CONFIRM_PHONE", "ASK_GENDER", "CONFIRM_GENDER",
-        "CHOOSE_DOCTOR", "ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR", "REVIEW_DETAILS",
+        "CHOOSE_DOCTOR", "ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR", "ASK_EXTRA_NOTES", "REVIEW_DETAILS",
         "CHANGE_FIELD_PICK", "CONFIRM_REGISTRATION", "STATUS_WAIT_RECEIPT",
         "STATUS_ACTIVE", "CHECK_DOCTORS_AI",
     }

@@ -594,6 +594,12 @@ def send_telegram_turn_notification(
             f"Doctor: **{doc}** | Room: **{room}**\n"
             f"Please stay ready near the consultation room."
         )
+    elif event_type == "rejected":
+        msg = (
+            f"**Appointment Auto-Rejected**\n"
+            f"Hello **{name}**, token **{token}** was automatically rejected after 50 calls with no reply.\n"
+            f"Send `/start` if you would like to book a new appointment."
+        )
     elif stepped_back_promoted_token:
         msg = (
             f"**Queue Update — Stepped Back to #2**\n"

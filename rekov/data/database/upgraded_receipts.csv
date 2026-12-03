@@ -1,2 +1,1 @@
 ticket_id,visit_verified,verified_at,verified_by,verified_doctor_id,receipt_version,diagnosis,prescription,doctor_notes,extra_items_json,base_fee,total_fee,upgraded_at
-tck-dfcf726b,1,2026-12-02 17:36:17,Dr. Amit Sharma,doc_5,1,,,,[],35.0,35.0,

@@ -11,6 +11,7 @@ import difflib
 import os
 import re
 from typing import Dict, List, Optional, Tuple
+from app.core.config import safe_print
 
 DEPT_META: Dict[str, Tuple[str, str]] = {
     "dep_emg": ("Emergency Triage", "EMG"),
@@ -388,7 +389,7 @@ def classify(text: str, hf_token: Optional[str] = None) -> dict:
     confidence = round(min(0.99, 0.58 + (best_score / 10.0)), 2)
     clinical_meaning = _DEPT_CLINICAL_GLOSS.get(best_dept_id, dept_name)
 
-    print(f"[CLASSIFIER] {best_dept_id} ({dept_name}) score={best_score:.1f} urgency={urgency} lang={lang} terms={matched[best_dept_id]}")
+    safe_print(f"[CLASSIFIER] {best_dept_id} ({dept_name}) score={best_score:.1f} urgency={urgency} lang={lang} terms={matched[best_dept_id]}")
     return {
         "intent": "MEDICAL",
         "department": dept_name,

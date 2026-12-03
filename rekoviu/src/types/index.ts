@@ -84,6 +84,7 @@ export interface TicketCreateRequest {
   payment_method: string;
   session_id?: string;
   attached_docs?: AttachedDocument[];
+  extra_notes?: string | null;
 }
 
 export interface QueueTicket {
@@ -100,7 +101,8 @@ export interface QueueTicket {
   patient_gender?: string | null;
   session_id?: string | null;
   attached_docs?: AttachedDocument[];
-  status: 'WAITING' | 'NOW_CALLING' | 'IN_CONSULTATION' | 'COMPLETED' | 'CANCELLED' | 'SKIPPED';
+  extra_notes?: string | null;
+  status: 'WAITING' | 'NOW_CALLING' | 'IN_CONSULTATION' | 'COMPLETED' | 'CANCELLED' | 'SKIPPED' | 'REJECTED';
   priority_level: 'EMERGENCY' | 'URGENT' | 'STANDARD';
   triage_score: number;
   combos_selected: string[];
@@ -142,6 +144,7 @@ export interface RSSMeta {
 
 export interface QueueBoardResponse {
   now_calling: QueueTicket | null;
+  active_calls?: QueueTicket[];
   recently_called: QueueTicket[];
   waiting_queue: QueueTicket[];
   skipped_no_shows?: QueueTicket[];

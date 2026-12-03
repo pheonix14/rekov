@@ -27,7 +27,9 @@ export default function ReceptionistPage() {
   const menuSaveTimerRef = useRef<any>(null);
   const editSaveTimerRef = useRef<any>(null);
   const scheduleSaveTimersRef = useRef<Record<string, any>>({});
-  const [queueScope, setQueueScope] = useState<'live' | 'all'>('live');
+  const [queueScope, setQueueScope] = useState<'live' | 'all'>('all');
+  const [selectedDoctorFilter, setSelectedDoctorFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [dataSourceTag, setDataSourceTag] = useState<string>('LIVE CSV');
   
   const [doctors, setDoctors] = useState<any[]>([]);
@@ -41,6 +43,8 @@ export default function ReceptionistPage() {
   const [editPhone, setEditPhone] = useState('');
   const [editAge, setEditAge] = useState('');
   const [editGender, setEditGender] = useState('');
+  const [editExtraNotes, setEditExtraNotes] = useState('');
+  const [editDoctorId, setEditDoctorId] = useState('');
   const [docsModalTicket, setDocsModalTicket] = useState<any>(null);
 
   // Receptionist Dedicated File Management System State
@@ -282,7 +286,10 @@ export default function ReceptionistPage() {
     }
   };
 
-  const handleStatusChange = async (ticketId: string, status: 'SUCCESS' | 'FAILED') => {
+  const handleStatusChange = async (
+    ticketId: string,
+    status: 'SUCCESS' | 'FAILED' | 'WAITING' | 'NOW_CALLING' | 'IN_CONSULTATION' | 'COMPLETED' | 'SKIPPED' | 'REJECTED'
+  ) => {
     try {
       await api.put(`/receptionist/tickets/${ticketId}/status`, { status });
       loadSyncStatus();
@@ -307,6 +314,8 @@ export default function ReceptionistPage() {
     phone: string,
     ageStr: string,
     genderStr: string,
+    extraNotesStr: string,
+    doctorIdStr: string,
     closeAfter = false
   ) => {
     if (!ticket) return;
@@ -321,6 +330,7 @@ export default function ReceptionistPage() {
       return;
     }
     const cleanGender = genderStr.trim() || undefined;
+    const cleanNotes = extraNotesStr.trim();
     setAutosaveLabel('AUTOSAVING...');
     try {
       await api.put(`/receptionist/patients/${ticket.ticket_id}`, {
@@ -328,9 +338,12 @@ export default function ReceptionistPage() {
         patient_phone: cleanPhone,
         ...(parsedAge !== null ? { patient_age: parsedAge } : {}),
         ...(cleanGender ? { patient_gender: cleanGender } : {}),
+        extra_notes: cleanNotes,
+        ...(doctorIdStr ? { doctor_id: doctorIdStr } : {}),
       });
       const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       setAutosaveLabel(`AUTOSAVED ${ts}`);
+      const matchedDoc = doctors.find((d: any) => d.id === doctorIdStr);
       setSyncStatus((prev: any) => ({
         ...prev,
         recent_tickets: (prev.recent_tickets || []).map((t: any) =>
@@ -341,6 +354,8 @@ export default function ReceptionistPage() {
                 patient_phone: cleanPhone,
                 patient_age: parsedAge ?? t.patient_age,
                 patient_gender: cleanGender ?? t.patient_gender,
+                extra_notes: cleanNotes,
+                ...(matchedDoc ? { doctor_id: matchedDoc.id, doctor_name: matchedDoc.name, department_id: matchedDoc.department_id, room_number: matchedDoc.room_number } : {}),
               }
             : t
         ),
@@ -351,7 +366,7 @@ export default function ReceptionistPage() {
       try {
         localStorage.setItem(
           `rec_draft_${ticket.ticket_id}`,
-          JSON.stringify({ patient_name: name, patient_phone: cleanPhone, patient_age: parsedAge, patient_gender: cleanGender })
+          JSON.stringify({ patient_name: name, patient_phone: cleanPhone, patient_age: parsedAge, patient_gender: cleanGender, extra_notes: cleanNotes, doctor_id: doctorIdStr })
         );
       } catch {}
       setAutosaveLabel('SAVED LOCALLY (FALLBACK)');
@@ -359,10 +374,10 @@ export default function ReceptionistPage() {
   };
 
   const handleSaveEdit = async () => {
-    await persistPatientEdit(editingTicket, editName, editPhone, editAge, editGender, true);
+    await persistPatientEdit(editingTicket, editName, editPhone, editAge, editGender, editExtraNotes, editDoctorId, true);
   };
 
-  const handleInlinePatientChange = (field: 'name' | 'phone' | 'age' | 'gender', val: string) => {
+  const handleInlinePatientChange = (field: 'name' | 'phone' | 'age' | 'gender' | 'extra_notes' | 'doctor_id', val: string) => {
     const cleanVal =
       field === 'phone'
         ? val.replace(/\D/g, '').slice(0, 10)
@@ -373,15 +388,19 @@ export default function ReceptionistPage() {
     const nextPhone = field === 'phone' ? cleanVal : editPhone;
     const nextAge = field === 'age' ? cleanVal : editAge;
     const nextGender = field === 'gender' ? cleanVal : editGender;
+    const nextNotes = field === 'extra_notes' ? cleanVal : editExtraNotes;
+    const nextDocId = field === 'doctor_id' ? cleanVal : editDoctorId;
     if (field === 'name') setEditName(cleanVal);
     else if (field === 'phone') setEditPhone(cleanVal);
     else if (field === 'age') setEditAge(cleanVal);
-    else setEditGender(cleanVal);
+    else if (field === 'gender') setEditGender(cleanVal);
+    else if (field === 'extra_notes') setEditExtraNotes(cleanVal);
+    else setEditDoctorId(cleanVal);
     if (!autosaveEnabled || !editingTicket) return;
     setAutosaveLabel('EDITING...');
     if (editSaveTimerRef.current) clearTimeout(editSaveTimerRef.current);
     editSaveTimerRef.current = setTimeout(() => {
-      persistPatientEdit(editingTicket, nextName, nextPhone, nextAge, nextGender, false);
+      persistPatientEdit(editingTicket, nextName, nextPhone, nextAge, nextGender, nextNotes, nextDocId, false);
     }, 650);
   };
 
@@ -390,6 +409,8 @@ export default function ReceptionistPage() {
     setEditPhone(String(ticket.patient_phone || '').replace(/\D/g, '').slice(-10));
     setEditAge(ticket.patient_age !== null && ticket.patient_age !== undefined ? String(ticket.patient_age) : '');
     setEditGender(ticket.patient_gender || '');
+    setEditExtraNotes(ticket.extra_notes || '');
+    setEditDoctorId(ticket.doctor_id || '');
     setEditingTicket(ticket);
   };
 
@@ -693,6 +714,19 @@ export default function ReceptionistPage() {
                 <div style={{ display: 'flex', border: '1px solid var(--border-color)', borderRadius: 6, overflow: 'hidden' }}>
                   <button
                     type="button"
+                    data-testid="receptionist-scope-all"
+                    onClick={() => { setQueueScope('all'); setStatusFilter('ALL'); loadSyncStatus(searchQuery, 'all'); }}
+                    style={{
+                      padding: '8px 12px', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 700,
+                      background: queueScope === 'all' ? '#D91636' : 'var(--bg-main)',
+                      color: queueScope === 'all' ? '#fff' : 'var(--text-secondary)',
+                    }}
+                  >
+                    Show All Patients
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="receptionist-scope-live"
                     onClick={() => { setQueueScope('live'); loadSyncStatus(searchQuery, 'live'); }}
                     style={{
                       padding: '8px 12px', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 700,
@@ -702,18 +736,42 @@ export default function ReceptionistPage() {
                   >
                     Active Queue
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => { setQueueScope('all'); loadSyncStatus(searchQuery, 'all'); }}
-                    style={{
-                      padding: '8px 12px', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 700,
-                      background: queueScope === 'all' ? '#D91636' : 'var(--bg-main)',
-                      color: queueScope === 'all' ? '#fff' : 'var(--text-secondary)',
-                    }}
-                  >
-                    All / History
-                  </button>
                 </div>
+                <select
+                  data-testid="receptionist-doctor-filter"
+                  aria-label="Filter by Doctor"
+                  value={selectedDoctorFilter}
+                  onChange={e => setSelectedDoctorFilter(e.target.value)}
+                  style={{
+                    padding: '8px 12px', background: 'var(--bg-main)', border: '1px solid var(--border-color)',
+                    borderRadius: 6, color: '#fff', fontFamily: "'Space Grotesk'", fontSize: 12.5, fontWeight: 700, cursor: 'pointer'
+                  }}
+                >
+                  <option value="ALL">All Doctors (All Patients)</option>
+                  {[...doctors].sort((a, b) => (a.name || '').localeCompare(b.name || '')).map((doc: any) => (
+                    <option key={doc.id} value={doc.id}>
+                      {doc.name}{doc.room_number ? ` • ${doc.room_number}` : ''}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  data-testid="receptionist-status-filter"
+                  aria-label="Filter by Status"
+                  value={statusFilter}
+                  onChange={e => setStatusFilter(e.target.value)}
+                  style={{
+                    padding: '8px 12px', background: 'var(--bg-main)', border: '1px solid var(--border-color)',
+                    borderRadius: 6, color: '#fff', fontFamily: "'Space Grotesk'", fontSize: 12.5, fontWeight: 700, cursor: 'pointer'
+                  }}
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="WAITING">WAITING</option>
+                  <option value="NOW_CALLING">NOW CALLING</option>
+                  <option value="IN_CONSULTATION">IN CONSULTATION</option>
+                  <option value="COMPLETED">COMPLETED</option>
+                  <option value="SKIPPED">SKIPPED</option>
+                  <option value="REJECTED">REJECTED</option>
+                </select>
                 <input
                   type="text"
                   placeholder="Search by ID, Name, Phone..."
@@ -725,7 +783,7 @@ export default function ReceptionistPage() {
                   }}
                   style={{
                     padding: '8px 12px', background: 'var(--bg-main)', border: '1px solid var(--border-color)',
-                    borderRadius: 6, color: '#fff', fontFamily: "'Space Grotesk'", width: 240, fontSize: 13
+                    borderRadius: 6, color: '#fff', fontFamily: "'Space Grotesk'", width: 220, fontSize: 13
                   }}
                 />
                 <button
@@ -740,27 +798,36 @@ export default function ReceptionistPage() {
               </div>
             </div>
 
-            {(!syncStatus.recent_tickets || syncStatus.recent_tickets.length === 0) ? (
-              <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-secondary)' }}>
-                No patient tickets registered yet. Issue a ticket at Kiosk or Voice Assistant.
-              </div>
-            ) : (
+            {(() => {
+              const visibleTickets = (syncStatus.recent_tickets || []).filter((t: any) => {
+                if (selectedDoctorFilter !== 'ALL' && t.doctor_id !== selectedDoctorFilter) return false;
+                if (statusFilter !== 'ALL' && t.status !== statusFilter) return false;
+                return true;
+              });
+              if (visibleTickets.length === 0) {
+                return (
+                  <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-secondary)' }}>
+                    No patient tickets found for this filter. Issue a ticket at Kiosk or Voice Assistant.
+                  </div>
+                );
+              }
+              return (
               <div style={{ overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
                   <thead>
                     <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)', fontSize: 13, textTransform: 'uppercase' }}>
                       <th style={{ padding: '12px 16px' }}>Token #</th>
-                      <th style={{ padding: '12px 16px' }}>Patient Info</th>
+                      <th style={{ padding: '12px 16px' }}>Patient &amp; Extra Notes</th>
                       <th style={{ padding: '12px 16px' }}>Age</th>
                       <th style={{ padding: '12px 16px' }}>Gender</th>
-                      <th style={{ padding: '12px 16px' }}>Department</th>
+                      <th style={{ padding: '12px 16px' }}>Doctor / Dept</th>
                       <th style={{ padding: '12px 16px' }}>Documents</th>
                       <th style={{ padding: '12px 16px' }}>Status / Sync</th>
                       <th style={{ padding: '12px 16px', textAlign: 'right' }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {syncStatus.recent_tickets.map((ticket: any, idx: number) => {
+                    {visibleTickets.map((ticket: any, idx: number) => {
                       const docList = Array.isArray(ticket.attached_docs) ? ticket.attached_docs : [];
                       return (
                       <tr key={ticket.ticket_id || idx} style={{ borderBottom: '1px solid var(--border-color)', fontSize: 14 }}>
@@ -772,6 +839,7 @@ export default function ReceptionistPage() {
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                               <input type="text" value={editName} onChange={e => handleInlinePatientChange('name', e.target.value)} style={{ padding: 5, background: '#000', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 4 }} />
                               <input type="tel" inputMode="numeric" pattern="[0-9]{10}" maxLength={10} placeholder="10-digit phone" value={editPhone} onChange={e => handleInlinePatientChange('phone', e.target.value)} style={{ padding: 5, background: '#000', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 4 }} />
+                              <input type="text" placeholder="Extra Notes..." value={editExtraNotes} onChange={e => handleInlinePatientChange('extra_notes', e.target.value)} style={{ padding: 5, background: '#000', color: '#7dd3fc', border: '1px solid rgba(100,210,255,0.35)', borderRadius: 4, fontSize: 12 }} />
                               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                                 <button onClick={handleSaveEdit} style={{ background: '#34c759', border: 'none', borderRadius: 4, color: '#000', fontWeight: 700, padding: '4px 10px', cursor: 'pointer' }}>Save &amp; Done</button>
                                 <button onClick={() => setEditingTicket(null)} style={{ background: '#333', border: 'none', borderRadius: 4, color: '#fff', padding: '4px 8px', cursor: 'pointer' }}>Close</button>
@@ -782,6 +850,11 @@ export default function ReceptionistPage() {
                               <div>
                                 <div style={{ fontWeight: 600 }}>{ticket.patient_name || 'Walk-in Patient'}</div>
                                 <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{ticket.patient_phone || '—'}</div>
+                                {ticket.extra_notes && (
+                                  <div style={{ color: '#7dd3fc', fontSize: 11.5, marginTop: 2 }}>
+                                    Extra Notes: {ticket.extra_notes}
+                                  </div>
+                                )}
                               </div>
                               <button onClick={() => openEdit(ticket)} style={{ background: 'none', border: 'none', color: '#007aff', cursor: 'pointer', fontSize: 12 }}>Edit</button>
                             </div>
@@ -820,9 +893,24 @@ export default function ReceptionistPage() {
                             <span>{ticket.patient_gender || '—'}</span>
                           )}
                         </td>
-                        <td style={{ padding: '14px 16px', textTransform: 'uppercase', fontSize: 12 }}>
-                          <div>{ticket.department_id ? ticket.department_id.replace('dep_', '') : 'GEN'}</div>
-                          <div style={{ color: 'var(--text-secondary)' }}>{ticket.doctor_id || 'Duty'}</div>
+                        <td style={{ padding: '14px 16px', fontSize: 12 }}>
+                          {editingTicket?.ticket_id === ticket.ticket_id ? (
+                            <select
+                              value={editDoctorId}
+                              onChange={e => handleInlinePatientChange('doctor_id', e.target.value)}
+                              style={{ padding: 5, background: '#000', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 4, maxWidth: 180 }}
+                            >
+                              <option value="">Unassigned / Duty</option>
+                              {[...doctors].sort((a, b) => (a.name || '').localeCompare(b.name || '')).map((doc: any) => (
+                                <option key={doc.id} value={doc.id}>{doc.name} ({doc.room_number})</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <>
+                              <div style={{ textTransform: 'uppercase' }}>{ticket.department_name || (ticket.department_id ? ticket.department_id.replace('dep_', '') : 'GEN')}</div>
+                              <div style={{ color: 'var(--text-secondary)' }}>{ticket.doctor_name || ticket.doctor_id || 'Duty'}</div>
+                            </>
+                          )}
                         </td>
                         <td style={{ padding: '14px 16px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -874,14 +962,14 @@ export default function ReceptionistPage() {
                             <span style={{
                               padding: '4px 8px', borderRadius: 4, fontSize: 11, fontWeight: 700, display: 'inline-block', width: 'fit-content',
                               background: ticket.status === 'WAITING' ? 'rgba(255, 214, 10, 0.15)' :
-                                          ticket.status === 'CALLING' ? 'rgba(217, 22, 54, 0.15)' :
-                                          ticket.status === 'SUCCESS' ? 'rgba(52, 199, 89, 0.15)' :
-                                          ticket.status === 'FAILED' ? 'rgba(255, 59, 48, 0.15)' :
+                                          ticket.status === 'NOW_CALLING' || ticket.status === 'CALLING' ? 'rgba(217, 22, 54, 0.15)' :
+                                          ticket.status === 'IN_CONSULTATION' || ticket.status === 'COMPLETED' || ticket.status === 'SUCCESS' ? 'rgba(52, 199, 89, 0.15)' :
+                                          ticket.status === 'FAILED' || ticket.status === 'REJECTED' || ticket.status === 'SKIPPED' ? 'rgba(255, 59, 48, 0.15)' :
                                           'rgba(0, 122, 255, 0.15)',
                               color: ticket.status === 'WAITING' ? '#ffd60a' :
-                                     ticket.status === 'CALLING' ? '#D91636' : 
-                                     ticket.status === 'SUCCESS' ? '#34c759' : 
-                                     ticket.status === 'FAILED' ? '#ff3b30' : '#007aff'
+                                     ticket.status === 'NOW_CALLING' || ticket.status === 'CALLING' ? '#D91636' : 
+                                     ticket.status === 'IN_CONSULTATION' || ticket.status === 'COMPLETED' || ticket.status === 'SUCCESS' ? '#34c759' : 
+                                     ticket.status === 'FAILED' || ticket.status === 'REJECTED' || ticket.status === 'SKIPPED' ? '#ff3b30' : '#007aff'
                             }}>
                               {ticket.status}
                             </span>
@@ -897,24 +985,42 @@ export default function ReceptionistPage() {
                           </div>
                         </td>
                         <td style={{ padding: '14px 16px', textAlign: 'right' }}>
-                          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                             {ticket.patient_phone && (
                               <button onClick={() => handleSendTicketWhatsApp(ticket)} style={{
                                 background: 'rgba(37, 211, 102, 0.12)', border: '1px solid #25D366', color: '#25D366',
-                                padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 12
+                                padding: '5px 10px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 11.5
                               }}>WhatsApp</button>
                             )}
-                            {(ticket.status !== 'SUCCESS' && ticket.status !== 'FAILED') && (
-                              <>
-                                <button onClick={() => handleStatusChange(ticket.ticket_id, 'SUCCESS')} style={{
-                                  background: 'rgba(52, 199, 89, 0.1)', border: '1px solid #34c759', color: '#34c759', 
-                                  padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 12
-                                }}>Success</button>
-                                <button onClick={() => handleStatusChange(ticket.ticket_id, 'FAILED')} style={{
-                                  background: 'rgba(255, 59, 48, 0.1)', border: '1px solid #ff3b30', color: '#ff3b30', 
-                                  padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 12
-                                }}>Fail</button>
-                              </>
+                            {ticket.status === 'WAITING' && (
+                              <button onClick={() => handleStatusChange(ticket.ticket_id, 'NOW_CALLING')} style={{
+                                background: 'rgba(217, 22, 54, 0.14)', border: '1px solid #D91636', color: '#ff8da1',
+                                padding: '5px 10px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 11.5
+                              }}>Call</button>
+                            )}
+                            {(ticket.status === 'WAITING' || ticket.status === 'NOW_CALLING') && (
+                              <button onClick={() => handleStatusChange(ticket.ticket_id, 'IN_CONSULTATION')} style={{
+                                background: 'rgba(52, 199, 89, 0.12)', border: '1px solid #34c759', color: '#34c759',
+                                padding: '5px 10px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 11.5
+                              }}>Consult</button>
+                            )}
+                            {(ticket.status !== 'COMPLETED' && ticket.status !== 'SUCCESS' && ticket.status !== 'FAILED') && (
+                              <button onClick={() => handleStatusChange(ticket.ticket_id, 'COMPLETED')} style={{
+                                background: 'rgba(56, 151, 255, 0.14)', border: '1px solid #3897ff', color: '#7dd3fc',
+                                padding: '5px 10px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 11.5
+                              }}>Complete</button>
+                            )}
+                            {(ticket.status === 'SKIPPED' || ticket.status === 'REJECTED' || ticket.status === 'COMPLETED' || ticket.status === 'IN_CONSULTATION') && (
+                              <button onClick={() => handleStatusChange(ticket.ticket_id, 'WAITING')} style={{
+                                background: 'rgba(255, 214, 10, 0.14)', border: '1px solid #ffd60a', color: '#ffd60a',
+                                padding: '5px 10px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 11.5
+                              }}>Requeue</button>
+                            )}
+                            {(ticket.status === 'WAITING' || ticket.status === 'NOW_CALLING') && (
+                              <button onClick={() => handleStatusChange(ticket.ticket_id, 'SKIPPED')} style={{
+                                background: 'rgba(255, 59, 48, 0.1)', border: '1px solid #ff3b30', color: '#ff3b30',
+                                padding: '5px 10px', borderRadius: 6, cursor: 'pointer', fontFamily: "'Space Grotesk'", fontWeight: 700, fontSize: 11.5
+                              }}>Skip</button>
                             )}
                           </div>
                         </td>
@@ -924,7 +1030,8 @@ export default function ReceptionistPage() {
                   </tbody>
                 </table>
               </div>
-            )}
+              );
+            })()}
           </div>
         )}
 

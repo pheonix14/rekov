@@ -12,26 +12,32 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
     isCallActive,
     callStatus,
     isMuted,
-    listen247,
-    isHearingUser,
-    liveTranscript,
+    isRecordingNote,
+    isDecodingNote,
     startCall,
-    toggleMute,
-    toggleCall,
   } = useVoiceCall();
 
   // Status configuration
   const isSpeaking = isCallActive && callStatus === 'AI_SPEAKING';
   const isThinking = isCallActive && callStatus === 'AI_THINKING';
 
-  // State label: GREEN ONLY WHEN ACTIVE AND HEARING USER; STANDBY only when Listen 24/7 is ON
-  let labelText = listen247 ? 'say "yes yes yes"' : 'tap to voice chat';
+  let labelText = 'tap to voice chat';
   let dotColor = '#94a3b8';
   let badgeBorder = 'rgba(255, 255, 255, 0.15)';
   let badgeBg = 'rgba(16, 18, 22, 0.94)';
 
-  if (isMuted) {
-    labelText = 'mic muted';
+  if (isDecodingNote) {
+    labelText = 'decoding note';
+    dotColor = '#38bdf8';
+    badgeBorder = 'rgba(56, 189, 248, 0.65)';
+    badgeBg = 'rgba(10, 24, 34, 0.95)';
+  } else if (isRecordingNote) {
+    labelText = 'recording note';
+    dotColor = '#ff453a';
+    badgeBorder = 'rgba(255, 69, 58, 0.7)';
+    badgeBg = 'rgba(30, 12, 12, 0.95)';
+  } else if (isMuted) {
+    labelText = 'audio muted';
     dotColor = '#ff3b30';
     badgeBorder = 'rgba(255, 59, 48, 0.5)';
     badgeBg = 'rgba(25, 12, 12, 0.94)';
@@ -46,28 +52,21 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
       dotColor = '#ff9f0a';
       badgeBorder = 'rgba(255, 159, 10, 0.6)';
       badgeBg = 'rgba(30, 20, 10, 0.94)';
-    } else if (isHearingUser) {
-      labelText = 'hearing you .';
-      dotColor = '#30d158';
-      badgeBorder = 'rgba(48, 209, 88, 0.7)';
-      badgeBg = 'rgba(8, 26, 14, 0.96)';
     } else {
-      labelText = 'listening .';
-      dotColor = '#94a3b8';
-      badgeBorder = 'rgba(148, 163, 184, 0.35)';
-      badgeBg = 'rgba(16, 20, 24, 0.95)';
+      labelText = 'notes ready';
+      dotColor = '#38bdf8';
+      badgeBorder = 'rgba(56, 189, 248, 0.45)';
+      badgeBg = 'rgba(12, 20, 28, 0.95)';
     }
   }
 
   const handleMicClick = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (isMuted) {
-      toggleMute();
-    } else if (!isCallActive) {
+    if (!isCallActive) {
       startCall();
       onExpand();
     } else {
-      toggleMute();
+      onExpand();
     }
   };
 
@@ -81,51 +80,21 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
         position: 'relative',
       }}
     >
-      {/* Live transcript preview floating below pill when positioned top-right */}
-      {liveTranscript && isCallActive && (
-        <div
-          style={{
-            position: 'absolute',
-            top: '100%',
-            right: 0,
-            marginTop: 8,
-            maxWidth: 340,
-            background: 'rgba(10, 12, 18, 0.96)',
-            border: '1.5px solid rgba(100, 210, 255, 0.6)',
-            boxShadow: '0 6px 28px rgba(0, 0, 0, 0.8), 0 0 20px rgba(100, 210, 255, 0.3)',
-            backdropFilter: 'blur(14px)',
-            borderRadius: 16,
-            padding: '6px 14px',
-            color: '#64d2ff',
-            fontSize: '12px',
-            fontFamily: "'Space Grotesk', sans-serif",
-            fontWeight: 600,
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            pointerEvents: 'none',
-          }}
-        >
-          <span style={{ color: 'rgba(255,255,255,0.5)', marginRight: 6, fontSize: '11px' }}>Listening:</span>
-          "{liveTranscript}"
-        </div>
-      )}
-
-      {/* Compact Top-Right Status Pill Badge: standby say "start chat" or active state */}
+      {/* Compact Top-Right Status Pill Badge */}
       <button
         type="button"
         onClick={() => {
           if (!isCallActive && !isMuted) startCall();
           onExpand();
         }}
-        title='Say "start chat" or click to open Voice AI Chat'
+        title='Click to open Voice AI Notes & Chat'
         style={{
           display: 'flex',
           alignItems: 'center',
           gap: 8,
           background: badgeBg,
           border: `1.5px solid ${badgeBorder}`,
-          boxShadow: isHearingUser ? '0 0 20px rgba(48, 209, 88, 0.45)' : '0 4px 16px rgba(0,0,0,0.5)',
+          boxShadow: isRecordingNote ? '0 0 20px rgba(255, 69, 58, 0.45)' : '0 4px 16px rgba(0,0,0,0.5)',
           backdropFilter: 'blur(16px)',
           padding: '8px 14px 8px 12px',
           borderRadius: 28,
@@ -145,11 +114,10 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
             borderRadius: '50%',
             background: dotColor,
             boxShadow: `0 0 10px ${dotColor}`,
-            animation: isHearingUser || isSpeaking ? 'pulse 1.2s infinite ease-in-out' : 'none',
+            animation: isRecordingNote || isSpeaking ? 'pulse 1.2s infinite ease-in-out' : 'none',
           }}
         />
 
-        {/* Text requested by user: "- tap tap." or "listening ." */}
         <span
           style={{
             fontSize: 13,
@@ -161,15 +129,6 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
         >
           {labelText}
         </span>
-
-        {/* Sound wave bars when active and hearing sound */}
-        {isHearingUser && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 2.5, height: 13, marginLeft: 1 }}>
-            <span style={{ width: 2.5, height: '100%', background: dotColor, borderRadius: 2, animation: 'pulse 0.6s infinite alternate' }} />
-            <span style={{ width: 2.5, height: '60%', background: dotColor, borderRadius: 2, animation: 'pulse 0.4s infinite alternate 0.1s' }} />
-            <span style={{ width: 2.5, height: '80%', background: dotColor, borderRadius: 2, animation: 'pulse 0.5s infinite alternate 0.2s' }} />
-          </div>
-        )}
 
         {/* Expand downward chevron hint */}
         <svg
@@ -205,22 +164,22 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
             width: 52,
             height: 52,
             borderRadius: '50%',
-            background: isHearingUser ? 'rgba(48, 209, 88, 0.35)' : 'rgba(148, 163, 184, 0.1)',
-            border: `2px solid ${isHearingUser ? '#30d158' : 'rgba(148, 163, 184, 0.3)'}`,
-            boxShadow: isHearingUser
-              ? '0 0 24px rgba(48, 209, 88, 0.85), inset 0 0 12px rgba(48, 209, 88, 0.5)'
+            background: isRecordingNote ? 'rgba(255, 69, 58, 0.35)' : 'rgba(148, 163, 184, 0.1)',
+            border: `2px solid ${isRecordingNote ? '#ff453a' : 'rgba(148, 163, 184, 0.3)'}`,
+            boxShadow: isRecordingNote
+              ? '0 0 24px rgba(255, 69, 58, 0.85), inset 0 0 12px rgba(255, 69, 58, 0.5)'
               : 'none',
-            animation: isHearingUser ? 'pulse 1.4s infinite ease-in-out' : 'none',
+            animation: isRecordingNote ? 'pulse 1.4s infinite ease-in-out' : 'none',
             pointerEvents: 'none',
           }}
         />
 
-        {/* Central AI Avatar + Mic action button */}
+        {/* Central AI Avatar + Notes Chat action button */}
         <button
           type="button"
           data-testid="voice-ai-avatar-btn"
           onClick={handleMicClick}
-          title={isCallActive ? (isMuted ? 'Unmute Mic' : 'End / Pause Voice') : 'Tap to start Voice AI'}
+          title={isCallActive ? 'Open Voice AI Notes & Chat' : 'Tap to open Voice AI'}
           style={{
             position: 'relative',
             zIndex: 2,
@@ -231,17 +190,17 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
             overflow: 'hidden',
             background: isCallActive && isMuted
               ? 'linear-gradient(135deg, #ff3b30, #ff9f0a)'
-              : isHearingUser
-              ? 'linear-gradient(135deg, #30d158, #00b0ff)'
+              : isRecordingNote
+              ? 'linear-gradient(135deg, #ff453a, #ff9f0a)'
               : 'linear-gradient(135deg, #334155, #1e293b)',
-            border: `2px solid ${isHearingUser ? '#30d158' : isMuted ? '#ff3b30' : 'rgba(100, 210, 255, 0.72)'}`,
+            border: `2px solid ${isRecordingNote ? '#ff453a' : isMuted ? '#ff3b30' : 'rgba(100, 210, 255, 0.72)'}`,
             color: '#fff',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             cursor: 'pointer',
-            boxShadow: isHearingUser
-              ? '0 4px 18px rgba(48, 209, 88, 0.8)'
+            boxShadow: isRecordingNote
+              ? '0 4px 18px rgba(255, 69, 58, 0.8)'
               : '0 4px 14px rgba(0, 0, 0, 0.55)',
             transition: 'transform 0.2s, box-shadow 0.2s',
           }}

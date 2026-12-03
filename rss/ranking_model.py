@@ -47,7 +47,7 @@ class RSSConfig:
     """Configuration constants for the RSS ranking & call scheduler."""
 
     model_name: str = "RSS (Ranking & Scheduling System)"
-    max_calls: int = 5
+    max_calls: int = 50
     call_interval_seconds: int = 90  # 1.5 minutes between calls
     priority_weights: Dict[str, float] = field(
         default_factory=lambda: {
@@ -204,8 +204,9 @@ class RSSRankingModel:
         self,
         ticket_model: TicketModel,
         stepped_back_promoted_token: Optional[str] = None,
+        event_type: str = "now_calling",
     ) -> None:
-        """Best-effort WhatsApp + Telegram notification when a patient is called or stepped back to #2."""
+        """Best-effort WhatsApp + Telegram notification when a patient is called, stepped back, or auto-rejected."""
         try:
             from app.services.queue_service import queue_service
             from app.services.turn_notification_service import notify_patient_turn_async
@@ -213,7 +214,7 @@ class RSSRankingModel:
             schema = queue_service._model_to_schema(ticket_model)
             notify_patient_turn_async(
                 schema,
-                event_type="now_calling",
+                event_type=event_type,
                 stepped_back_promoted_token=stepped_back_promoted_token,
             )
         except Exception:
@@ -264,6 +265,7 @@ class RSSRankingModel:
         force_miss_ticket_id: Optional[str],
         events: List[Dict[str, Any]],
         called_tickets_to_notify: List[Tuple[TicketModel, Optional[str]]],
+        rejected_tickets_to_notify: List[TicketModel],
     ) -> Dict[str, Any]:
         """Evaluate RSS state strictly for a single doctor's queue."""
         changed = False
@@ -294,7 +296,8 @@ class RSSRankingModel:
                 current.rss_score = current_score
                 changed = True
 
-            if not current.call_attempts or current.call_attempts < 1 or current.next_call_at is None:
+            replied_arriving = str(current.promotion_note or "").startswith("Patient replied")
+            if not replied_arriving and (not current.call_attempts or current.call_attempts < 1 or current.next_call_at is None):
                 current.call_attempts = max(1, int(current.call_attempts or 1))
                 current.last_called_at = current.last_called_at or now
                 current.next_call_at = current.last_called_at + timedelta(
@@ -343,7 +346,7 @@ class RSSRankingModel:
                     current.synced = False
 
                     eligible_now = self.rank_waiting(waiting_list, start_rank=1, now_utc=now)
-                    if current.no_show_count == 1 and eligible_now:
+                    if forced_miss and current.no_show_count == 1 and eligible_now:
                         top_token = eligible_now[0][0].token_number
                         top_name = eligible_now[0][0].patient_name or top_token
                         current.status = "WAITING"
@@ -355,8 +358,32 @@ class RSSRankingModel:
                         stepped_back_ticket = current
                         waiting_list.append(current)
                         print(
-                            f"[RSS] 5-CALL SWAP -> {top_name} ({top_token}) #1, "
+                            f"[RSS] CALL SWAP -> {top_name} ({top_token}) #1, "
                             f"{current.patient_name} ({current.token_number}) #2"
+                        )
+                    elif not forced_miss:
+                        current.status = "REJECTED"
+                        current.rss_rank = 0
+                        current.promotion_note = (
+                            f"Auto-rejected after {self.config.max_calls} unanswered calls "
+                            f"({self.config.call_interval_seconds}s interval)"
+                        )
+                        skipped_ticket = current
+                        rejected_tickets_to_notify.append(current)
+                        events.append(
+                            {
+                                "type": "rejected",
+                                "ticket_id": current.ticket_id,
+                                "token_number": current.token_number,
+                                "patient_name": current.patient_name,
+                                "call_attempt": attempts,
+                                "max_calls": self.config.max_calls,
+                                "timestamp": now.isoformat(),
+                            }
+                        )
+                        print(
+                            f"[RSS] NO-REPLY ({attempts}/{self.config.max_calls}) -> REJECTED | "
+                            f"{skipped_ticket.token_number} ({skipped_ticket.patient_name})"
                         )
                     else:
                         current.status = "SKIPPED"
@@ -472,6 +499,7 @@ class RSSRankingModel:
             db = SessionLocal()
             events: List[Dict[str, Any]] = []
             called_tickets_to_notify: List[Tuple[TicketModel, Optional[str]]] = []
+            rejected_tickets_to_notify: List[TicketModel] = []
 
             try:
                 all_active = (
@@ -497,6 +525,7 @@ class RSSRankingModel:
                         force_miss_ticket_id=force_miss_ticket_id,
                         events=events,
                         called_tickets_to_notify=called_tickets_to_notify,
+                        rejected_tickets_to_notify=rejected_tickets_to_notify,
                     )
                     total_waiting += g_res["waiting_count"]
                     if g_res["changed"]:
@@ -519,6 +548,8 @@ class RSSRankingModel:
                     self._save_state()
                     for t_notif, swapped_to in called_tickets_to_notify:
                         self._trigger_whatsapp_async(t_notif, stepped_back_promoted_token=swapped_to)
+                    for t_rej in rejected_tickets_to_notify:
+                        self._trigger_whatsapp_async(t_rej, event_type="rejected")
 
                 return {
                     "changed": changed,
@@ -532,6 +563,48 @@ class RSSRankingModel:
                 db.rollback()
                 print(f"[RSS] Cycle error: {exc}")
                 return {"changed": False, "events": [], "error": str(exc)}
+            finally:
+                db.close()
+
+    def confirm_patient_reply(self, phone_or_ticket: str) -> Optional[TicketModel]:
+        """Mark an active NOW_CALLING patient as having replied so the 50-call auto-reject timer stops."""
+        lookup = str(phone_or_ticket or "").strip()
+        if not lookup:
+            return None
+        digits = "".join(ch for ch in lookup if ch.isdigit())
+        tail10 = digits[-10:] if len(digits) >= 10 else ""
+        with self._lock:
+            db = SessionLocal()
+            try:
+                rows = (
+                    db.query(TicketModel)
+                    .filter(TicketModel.status == "NOW_CALLING")
+                    .order_by(TicketModel.last_called_at.desc())
+                    .all()
+                )
+                target: Optional[TicketModel] = None
+                for row in rows:
+                    if lookup in {row.ticket_id, row.token_number}:
+                        target = row
+                        break
+                    p_digits = "".join(ch for ch in (row.patient_phone or "") if ch.isdigit())
+                    if tail10 and p_digits.endswith(tail10):
+                        target = row
+                        break
+                if not target:
+                    return None
+                target.next_call_at = None
+                target.promotion_note = (
+                    f"Patient replied at Call {target.call_attempts or 1}/{self.config.max_calls} — arriving"
+                )
+                target.synced = False
+                db.add(target)
+                db.commit()
+                db.refresh(target)
+                self.last_promotion_event = f"{target.token_number} ({target.patient_name}) replied — on the way"
+                self._sync_ticket_archives([target])
+                self._save_state()
+                return target
             finally:
                 db.close()
 

@@ -519,6 +519,11 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const mySpeakSeq = ++speakSeqRef.current;
     cancelCurrentTTS();
     lastAiTextRef.current = text.toLowerCase();
+    if (isMutedRef.current) {
+      isSpeakingRef.current = false;
+      setCallStatus('MUTED');
+      return;
+    }
     isSpeakingRef.current = true;
     setCallStatus('AI_SPEAKING');
 
@@ -528,10 +533,10 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (mySpeakSeq !== speakSeqRef.current) return;
         isSpeakingRef.current = false;
         lastAiEndedAtRef.current = Date.now();
-        if (isCallActiveRef.current && !isMutedRef.current) {
-          setCallStatus('LISTENING');
-        } else if (!isCallActiveRef.current) {
-          setCallStatus('STANDBY');
+        if (isMutedRef.current) {
+          setCallStatus('MUTED');
+        } else {
+          setCallStatus(isCallActiveRef.current ? 'STANDBY' : 'IDLE');
         }
       }, ms);
     };
@@ -544,10 +549,10 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (ttsWatchdogRef.current) clearTimeout(ttsWatchdogRef.current);
       isSpeakingRef.current = false;
       lastAiEndedAtRef.current = Date.now();
-      if (isCallActiveRef.current && !isMutedRef.current) {
-        setCallStatus('LISTENING');
-      } else if (!isCallActiveRef.current) {
-        setCallStatus('STANDBY');
+      if (isMutedRef.current) {
+        setCallStatus('MUTED');
+      } else {
+        setCallStatus(isCallActiveRef.current ? 'STANDBY' : 'IDLE');
       }
     };
 
@@ -702,8 +707,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       } finally {
         isProcessingRef.current = false;
         setProcessingText('');
-        if (!isSpeakingRef.current && isCallActiveRef.current && !isMutedRef.current) {
-          setCallStatus('LISTENING');
+        if (!isSpeakingRef.current) {
+          setCallStatus(isMutedRef.current ? 'MUTED' : isCallActiveRef.current ? 'STANDBY' : 'IDLE');
         }
       }
     },
@@ -766,8 +771,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       } finally {
         isProcessingRef.current = false;
         setProcessingText('');
-        if (!isSpeakingRef.current && isCallActiveRef.current && !isMutedRef.current) {
-          setCallStatus('LISTENING');
+        if (!isSpeakingRef.current) {
+          setCallStatus(isMutedRef.current ? 'MUTED' : isCallActiveRef.current ? 'STANDBY' : 'IDLE');
         }
       }
     },
@@ -779,379 +784,12 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const confirmPhraseGateRef = useRef<() => void>(() => {});
   const dismissPhraseGateRef = useRef<() => void>(() => {});
 
-  // Core WebSocket + PCM listener (runs in light 'wake' standby OR active 'chat' mode)
+  // Auto-listening & continuous WebSocket STT removed: Notes tap-to-record is the primary voice input.
   const connectAlwaysOnListener = useCallback(
-    async (preferredMode?: MicMode) => {
-      if (typeof window === 'undefined') return;
-      if (isReceptionistRef.current || isReceptionistSession(pathname)) {
-        cleanupAudioPipeline();
-        return;
-      }
-      if (!listen247Ref.current && !isCallActiveRef.current) return;
-      if (isMutedRef.current) return;
-      if (isRecordingNoteRef.current || isDecodingNoteRef.current) return;
-      if (isConnectingRef.current) return;
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return;
-
-      isConnectingRef.current = true;
-      setMicError(null);
-      if (!isSpeakingRef.current && !isProcessingRef.current && isCallActiveRef.current) {
-        setCallStatus('CONNECTING');
-      }
-
-      const modeToTry: MicMode = preferredMode || micModeRef.current || 'browser_ws';
-      const lang = speechLangRef.current || 'en-IN';
-      const listenMode = isCallActiveRef.current ? 'chat' : 'wake';
-      const wsBase = getWsBaseUrl();
-
-      const attachWsHandlers = (ws: WebSocket, activeMode: MicMode) => {
-        ws.onmessage = ev => {
-          try {
-            const msg = JSON.parse(ev.data);
-            if (msg.type === 'ready') {
-              setMicMode(activeMode);
-              setMicError(null);
-              if (!isSpeakingRef.current && !isProcessingRef.current && !isMutedRef.current) {
-                setCallStatus(isCallActiveRef.current ? 'LISTENING' : 'STANDBY');
-              }
-            } else if (msg.type === 'processing') {
-              if (isCallActiveRef.current && !isSpeakingRef.current && !isProcessingRef.current && !isMutedRef.current) {
-                const hintTxt = (msg.text || '').trim();
-                setLiveTranscript('');
-                setProcessingText(hintTxt || 'speech detected');
-                setCallStatus('AI_THINKING');
-                if (sttWatchdogRef.current) clearTimeout(sttWatchdogRef.current);
-                sttWatchdogRef.current = setTimeout(() => {
-                  sttWatchdogRef.current = null;
-                  if (!isProcessingRef.current && !isSpeakingRef.current && isCallActiveRef.current) {
-                    setProcessingText('');
-                    setCallStatus(isMutedRef.current ? 'MUTED' : 'LISTENING');
-                  }
-                }, 8500);
-              }
-            } else if (msg.type === 'vad') {
-              if (!isMutedRef.current && !isSpeakingRef.current && !isProcessingRef.current) {
-                const lvl = msg.rms ?? 0;
-                setMicLevel(lvl);
-                if (isCallActiveRef.current && (msg.speaking || lvl >= 3)) {
-                  triggerHearingPulse();
-                  setCallStatus('USER_SPEAKING');
-                }
-              }
-            } else if (msg.type === 'partial') {
-              if (isSpeakingRef.current || isProcessingRef.current) {
-                return;
-              }
-              const txt = (msg.text || '').trim();
-              if (!txt) return;
-
-              const msSinceAiPartial = Date.now() - lastAiEndedAtRef.current;
-              const lowPartial = txt.toLowerCase();
-              const isAiSelfEcho =
-                msSinceAiPartial < 1500 &&
-                Boolean(lastAiTextRef.current) &&
-                lastAiTextRef.current.includes(lowPartial);
-              if (isAiSelfEcho) {
-                return;
-              }
-
-              // Cancel when idle/listening on "stop stop stop" or "cancel chat"
-              if (CANCEL_RE.test(txt) && Date.now() - lastCommandAtRef.current > 1200) {
-                lastCommandAtRef.current = Date.now();
-                setLiveTranscript('');
-                if (phraseGatePendingRef.current) {
-                  dismissPhraseGateRef.current();
-                } else if (isCallActiveRef.current) {
-                  endCallRef.current();
-                }
-                return;
-              }
-
-              // Voice Gate Verification: must repeat easy 3-word phrase ("yes yes yes")
-              if (phraseGatePendingRef.current) {
-                triggerHearingPulse();
-                setLiveTranscript(txt);
-                if (matchesThreeWordPhrase(txt) && Date.now() - lastCommandAtRef.current > 1200) {
-                  lastCommandAtRef.current = Date.now();
-                  setLiveTranscript('');
-                  confirmPhraseGateRef.current();
-                }
-                return;
-              }
-
-              // Wake phrase while in Standby
-              if (!isCallActiveRef.current) {
-                if (WAKE_RE.test(txt) && Date.now() - lastCommandAtRef.current > 1200) {
-                  lastCommandAtRef.current = Date.now();
-                  setLiveTranscript('');
-                  startCallRef.current();
-                }
-                return;
-              }
-
-              triggerHearingPulse();
-              setLiveTranscript(txt);
-              setCallStatus('USER_SPEAKING');
-            } else if (msg.type === 'final') {
-              if (sttWatchdogRef.current) {
-                clearTimeout(sttWatchdogRef.current);
-                sttWatchdogRef.current = null;
-              }
-              // Never allow user voice to interrupt AI while thinking or speaking
-              if (isSpeakingRef.current || isProcessingRef.current) {
-                setLiveTranscript('');
-                return;
-              }
-              const txt = (msg.text || '').trim();
-              setLiveTranscript('');
-              setProcessingText('');
-              if (!txt) {
-                if (isCallActiveRef.current && !isMutedRef.current) {
-                  setCallStatus('LISTENING');
-                }
-                return;
-              }
-
-              // Guard against AI hearing its own speaker TTS echo (including partial/multi-word speaker leakage)
-              const msSinceAi = Date.now() - lastAiEndedAtRef.current;
-              const lowTxt = txt.toLowerCase();
-              if (msSinceAi < 2200 && isAiEchoText(lowTxt, lastAiTextRef.current)) {
-                setProcessingText('');
-                if (isCallActiveRef.current && !isMutedRef.current) {
-                  setCallStatus('LISTENING');
-                }
-                return;
-              }
-
-              // Immediate cancel when AI is finished on "stop stop stop" or "cancel chat"
-              if (CANCEL_RE.test(txt) && Date.now() - lastCommandAtRef.current > 1200) {
-                lastCommandAtRef.current = Date.now();
-                setProcessingText('');
-                if (phraseGatePendingRef.current) {
-                  dismissPhraseGateRef.current();
-                } else if (isCallActiveRef.current) {
-                  endCallRef.current();
-                }
-                return;
-              }
-
-              // Gate Verification mode: accept "yes yes yes", block random chatter without looping self-echo reminders
-              if (phraseGatePendingRef.current) {
-                setProcessingText('');
-                if (matchesThreeWordPhrase(txt)) {
-                  lastCommandAtRef.current = Date.now();
-                  confirmPhraseGateRef.current();
-                } else if (
-                  msSinceAi >= 2200 &&
-                  isMeaningfulVoiceTranscript(txt) &&
-                  Date.now() - lastGatePromptAtRef.current > 20000
-                ) {
-                  lastGatePromptAtRef.current = Date.now();
-                  const remind = `Say "${CONFIRM_PHRASE}" to start, or "stop stop stop" to close.`;
-                  setMessages(prev => {
-                    const last = prev[prev.length - 1];
-                    if (last && last.role === 'assistant' && last.content === remind) return prev;
-                    return [
-                      ...prev,
-                      { role: 'assistant', content: remind, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) },
-                    ];
-                  });
-                  speakAIResponse(remind);
-                }
-                return;
-              }
-
-              // Wake phrase or random-speech confirmation check while in Standby
-              if (!isCallActiveRef.current) {
-                setProcessingText('');
-                if (matchesThreeWordPhrase(txt) || (WAKE_RE.test(txt) && Date.now() - lastCommandAtRef.current > 1200)) {
-                  lastCommandAtRef.current = Date.now();
-                  startCallRef.current();
-                } else if (
-                  isMeaningfulVoiceTranscript(txt) &&
-                  Date.now() - lastGatePromptAtRef.current > 20000 &&
-                  Date.now() - lastFaceDismissedAtRef.current > 8000
-                ) {
-                  beginPhraseGateRef.current('speech', txt);
-                }
-                return;
-              }
-
-              // Suppress trailing final echo of the 3-word wake gate confirmation ("yes yes yes")
-              if (matchesThreeWordPhrase(txt) && Date.now() - gateConfirmedAtRef.current < 3500) {
-                setProcessingText('');
-                return;
-              }
-
-              // Ignore stray single filler/background noise fragments ('and', 'if', 'the', 'uh', etc.)
-              if (!isMeaningfulVoiceTranscript(txt, intakeStageRef.current)) {
-                setProcessingText('');
-                if (isCallActiveRef.current && !isMutedRef.current) {
-                  setCallStatus('LISTENING');
-                }
-                return;
-              }
-
-              processUserMessage(txt);
-            } else if (msg.type === 'error') {
-              setMicError(msg.detail || 'STT error');
-            }
-          } catch {}
-        };
-
-        ws.onerror = () => {
-          isConnectingRef.current = false;
-        };
-
-        ws.onclose = () => {
-          isConnectingRef.current = false;
-          wsRef.current = null;
-        };
-      };
-
-      if (modeToTry === 'browser_ws') {
-        try {
-          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            throw new Error('Browser mediaDevices unavailable (switching to host mic)');
-          }
-
-          // Timeout guard so pending browser mic prompts (e.g. Brave Shields) never stall forever
-          const stream = await Promise.race([
-            navigator.mediaDevices.getUserMedia({
-              audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-                channelCount: 1,
-              },
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('Browser mic request timed out (switching to host mic)')), 3500)
-            ),
-          ]);
-
-          if (isMutedRef.current) {
-            stream.getTracks().forEach(t => t.stop());
-            isConnectingRef.current = false;
-            return;
-          }
-
-          cleanupAudioPipeline();
-          isConnectingRef.current = true;
-          streamRef.current = stream;
-
-          const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
-          const ctx: AudioContext = new AudioCtx();
-          audioCtxRef.current = ctx;
-          if (ctx.state === 'suspended') {
-            ctx.resume().catch(() => {});
-          }
-
-          const source = ctx.createMediaStreamSource(stream);
-          const processor = ctx.createScriptProcessor(4096, 1, 1);
-          const silentSink = ctx.createGain();
-          silentSink.gain.value = 0;
-
-          processorRef.current = processor;
-          source.connect(processor);
-          processor.connect(silentSink);
-          silentSink.connect(ctx.destination);
-
-          const ws = new WebSocket(`${wsBase}/ai_voice/ws/listen?lang=${encodeURIComponent(lang)}&mode=${listenMode}&intake_stage=${encodeURIComponent(intakeStageRef.current || 'START')}`);
-          ws.binaryType = 'arraybuffer';
-          wsRef.current = ws;
-          attachWsHandlers(ws, 'browser_ws');
-
-          ws.onopen = () => {
-            isConnectingRef.current = false;
-            setMicMode('browser_ws');
-            setMicError(null);
-            if (!isSpeakingRef.current && !isProcessingRef.current) {
-              setCallStatus(isCallActiveRef.current ? 'LISTENING' : 'STANDBY');
-            }
-            // If browser sends zero live PCM frames (e.g. suspended AudioContext or muted browser stream), fallback on localhost
-            if (browserStallTimerRef.current) clearTimeout(browserStallTimerRef.current);
-            browserStallTimerRef.current = setTimeout(() => {
-              const isLocalHost =
-                window.location.hostname === 'localhost' ||
-                window.location.hostname === '127.0.0.1';
-              if (
-                isLocalHost &&
-                !isMutedRef.current &&
-                micModeRef.current === 'browser_ws' &&
-                nonZeroFramesRef.current === 0
-              ) {
-                console.warn('Browser mic yielded no audio frames; switching to host kiosk microphone.');
-                cleanupAudioPipeline();
-                connectAlwaysOnListener('host_mic_ws');
-              }
-            }, 3000);
-          };
-
-          processor.onaudioprocess = ev => {
-            if (isMutedRef.current) return;
-            const inputData = ev.inputBuffer.getChannelData(0);
-
-            let sum = 0;
-            for (let i = 0; i < inputData.length; i += 4) {
-              sum += inputData[i] * inputData[i];
-            }
-            const rms = Math.sqrt(sum / Math.max(1, inputData.length / 4));
-            if (rms > 0.0001) {
-              nonZeroFramesRef.current += 1;
-            }
-            const lvl = isSpeakingRef.current || isProcessingRef.current ? 0 : Math.min(100, Math.round(rms * 900));
-            setMicLevel(lvl);
-            if (isCallActiveRef.current && lvl >= 6 && !isSpeakingRef.current && !isProcessingRef.current) {
-              triggerHearingPulse();
-            }
-
-            if (ws.readyState === WebSocket.OPEN) {
-              const pcm16k = downsampleTo16kInt16(inputData, ctx.sampleRate);
-              ws.send(pcm16k.buffer);
-            }
-          };
-          return;
-        } catch (err: any) {
-          cleanupAudioPipeline();
-          const isLocalHost =
-            window.location.hostname === 'localhost' ||
-            window.location.hostname === '127.0.0.1';
-          if (isLocalHost) {
-            console.warn('Browser mic unavailable, falling back to kiosk host microphone:', err?.message);
-            isConnectingRef.current = false;
-            await connectAlwaysOnListener('host_mic_ws');
-            return;
-          }
-          setMicError(err?.name === 'NotAllowedError' ? 'Mic permission denied — click Allow' : (err?.message || 'Mic unavailable'));
-          setIsMuted(true);
-          setCallStatus('MUTED');
-          isConnectingRef.current = false;
-          return;
-        }
-      }
-
-      // Host Kiosk Microphone Mode (Windows sounddevice -> Vosk/Google STT over WebSocket)
-      try {
-        cleanupAudioPipeline();
-        isConnectingRef.current = true;
-        const ws = new WebSocket(`${wsBase}/ai_voice/ws/host-mic?lang=${encodeURIComponent(lang)}&mode=${listenMode}&intake_stage=${encodeURIComponent(intakeStageRef.current || 'START')}`);
-        wsRef.current = ws;
-        attachWsHandlers(ws, 'host_mic_ws');
-        ws.onopen = () => {
-          isConnectingRef.current = false;
-          setMicMode('host_mic_ws');
-          setMicError(null);
-          if (!isSpeakingRef.current && !isProcessingRef.current) {
-            setCallStatus(isCallActiveRef.current ? 'LISTENING' : 'STANDBY');
-          }
-        };
-      } catch (err: any) {
-        isConnectingRef.current = false;
-        setMicError(err?.message || 'Host mic unavailable');
-      }
+    async (_preferredMode?: MicMode) => {
+      cleanupAudioPipeline();
     },
-    [cleanupAudioPipeline, interruptAI, processUserMessage, triggerHearingPulse]
+    [cleanupAudioPipeline]
   );
 
   // Disable and clean up patient Voice AI whenever Receptionist is logged in or on /receptionist
@@ -1170,9 +808,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isSpeakingRef.current = false;
         isProcessingRef.current = false;
         cleanupAudioPipeline();
-      } else if (wasRec && !isMutedRef.current && (listen247Ref.current || isCallActiveRef.current)) {
-        setCallStatus(isCallActiveRef.current ? 'CONNECTING' : 'STANDBY');
-        connectAlwaysOnListener();
+      } else if (wasRec) {
+        setCallStatus(isMutedRef.current ? 'MUTED' : isCallActiveRef.current ? 'STANDBY' : 'IDLE');
       }
     };
 
@@ -1184,49 +821,21 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       window.removeEventListener('storage', syncRoleGuard);
       window.removeEventListener('mediverse-role-change', syncRoleGuard);
     };
-  }, [pathname, cleanupAudioPipeline, connectAlwaysOnListener]);
+  }, [pathname, cleanupAudioPipeline]);
 
-  // Sync Listen 24/7 & AI Mode settings from backend + Settings panel toggle
+  // Sync AI Mode settings; keep Listen 24/7 permanently disabled (Notes-first voice input)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const applyListenSetting = (en: boolean) => {
-      listen247Ref.current = en;
-      setListen247(en);
-      if (isReceptionistRef.current || isReceptionistSession(pathname)) return;
-      if (!en) {
-        if (!isCallActiveRef.current) {
-          cleanupAudioPipeline();
-          setCallStatus('IDLE');
-        }
-        if (phraseGatePendingRef.current) {
-          setPhraseGatePending(false);
-          phraseGatePendingRef.current = false;
-          setPhrasePromptReason(null);
-        }
-      } else if (!isMutedRef.current) {
-        setCallStatus(isCallActiveRef.current ? 'LISTENING' : 'STANDBY');
-        connectAlwaysOnListener();
-      }
-    };
-
+    listen247Ref.current = false;
+    setListen247(false);
     try {
-      const savedL = localStorage.getItem('MediVERSE_listen_24_7');
-      if (savedL !== null) applyListenSetting(savedL === 'true');
+      localStorage.removeItem('MediVERSE_listen_24_7');
       const savedM = localStorage.getItem('MediVERSE_ai_mode') as 'local' | 'huggingface' | 'simple' | null;
       if (savedM && ['local', 'huggingface', 'simple'].includes(savedM)) setAiMode(savedM);
     } catch {}
 
     const origin = window.location.origin;
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
-    fetch(`${apiUrl}/settings/listen_247`)
-      .then(r => (r.ok ? r.json() : null))
-      .then(d => {
-        if (typeof d?.enabled === 'boolean') {
-          try { localStorage.setItem('MediVERSE_listen_24_7', String(d.enabled)); } catch {}
-          applyListenSetting(d.enabled);
-        }
-      })
-      .catch(() => {});
     fetch(`${apiUrl}/settings/ai_mode`)
       .then(r => (r.ok ? r.json() : null))
       .then(d => {
@@ -1237,86 +846,25 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       })
       .catch(() => {});
 
-    const onListenEvent = (e: Event) => {
-      const en = Boolean((e as CustomEvent)?.detail?.enabled);
-      applyListenSetting(en);
-    };
     const onModeEvent = (e: Event) => {
       const m = (e as CustomEvent)?.detail?.mode;
       if (m && ['local', 'huggingface', 'simple'].includes(m)) setAiMode(m);
     };
-    window.addEventListener('mediverse-listen-247-change', onListenEvent);
     window.addEventListener('mediverse-ai-mode-change', onModeEvent);
     return () => {
-      window.removeEventListener('mediverse-listen-247-change', onListenEvent);
       window.removeEventListener('mediverse-ai-mode-change', onModeEvent);
     };
-  }, [pathname, cleanupAudioPipeline, connectAlwaysOnListener]);
+  }, []);
 
-  // Connect automatically on mount ONLY when Listen 24/7 is enabled (never Receptionist)
+  // Ensure no background audio stream remains open on mount/unmount
   useEffect(() => {
-    if (!isReceptionistSession(pathname)) {
-      isReceptionistRef.current = false;
-      if (listen247Ref.current) {
-        connectAlwaysOnListener();
-      } else {
-        setCallStatus('IDLE');
-      }
-    } else {
-      isReceptionistRef.current = true;
-      cleanupAudioPipeline();
-    }
+    isReceptionistRef.current = isReceptionistSession(pathname);
+    cleanupAudioPipeline();
+    setCallStatus(isReceptionistRef.current ? 'MUTED' : 'IDLE');
     return () => {
       cleanupAudioPipeline();
     };
   }, []);
-
-  // Self-Healing 2.5s Watchdog: only keeps WebSocket alive when actively chatting or Listen 24/7 is ON
-  useEffect(() => {
-    const interval = setInterval(() => {
-      if (isReceptionistSession(pathname)) {
-        if (!isReceptionistRef.current) {
-          isReceptionistRef.current = true;
-          cleanupAudioPipeline();
-        }
-        return;
-      }
-      isReceptionistRef.current = false;
-      if (!isCallActiveRef.current && !listen247Ref.current) {
-        return;
-      }
-      if (isRecordingNoteRef.current || isDecodingNoteRef.current) {
-        return;
-      }
-      if (!isMutedRef.current && !isConnectingRef.current) {
-        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-          connectAlwaysOnListener();
-        }
-      }
-    }, 2500);
-    return () => clearInterval(interval);
-  }, [pathname, cleanupAudioPipeline, connectAlwaysOnListener]);
-
-  // First gesture audio-context resume & reconnect if Listen 24/7 or active call is enabled
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleGesture = () => {
-      if (isReceptionistRef.current || isReceptionistSession(pathname)) return;
-      if (isRecordingNoteRef.current || isDecodingNoteRef.current) return;
-      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
-        audioCtxRef.current.resume().catch(() => {});
-      }
-      if ((isCallActiveRef.current || listen247Ref.current) && !isMutedRef.current && (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN)) {
-        connectAlwaysOnListener();
-      }
-    };
-    window.addEventListener('pointerdown', handleGesture, { passive: true });
-    window.addEventListener('keydown', handleGesture, { passive: true });
-    return () => {
-      window.removeEventListener('pointerdown', handleGesture);
-      window.removeEventListener('keydown', handleGesture);
-    };
-  }, [pathname, connectAlwaysOnListener]);
 
   const warmupQwen = useCallback(() => {
     if (typeof window === 'undefined') return;
@@ -1337,27 +885,12 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const startCall = useCallback((options?: { skipGreet?: boolean; afterGate?: boolean }) => {
     if (isReceptionistRef.current || isReceptionistSession(pathname)) return;
     setIsCallActive(true);
-    setIsMuted(false);
     isCallActiveRef.current = true;
-    isMutedRef.current = false;
-    setCallStatus('LISTENING');
+    setCallStatus(isMutedRef.current ? 'MUTED' : 'STANDBY');
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('open-voice-overlay'));
     }
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      try {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'config',
-            mode: 'chat',
-            lang: speechLangRef.current || 'en-IN',
-            intake_stage: intakeStageRef.current || 'START',
-          })
-        );
-      } catch {}
-    } else {
-      connectAlwaysOnListener();
-    }
+    cleanupAudioPipeline();
 
     const msgs = messagesRef.current;
     const isTransientGreetingMsg = (m: ChatMessage) =>
@@ -1405,7 +938,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           isGreetingInFlightRef.current = false;
         });
     }
-  }, [pathname, connectAlwaysOnListener, speakAIResponse]);
+  }, [pathname, cleanupAudioPipeline, speakAIResponse]);
 
   const endCall = useCallback(() => {
     if (isRecordingNoteRef.current) {
@@ -1424,50 +957,15 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('close-voice-overlay'));
     }
-    if (!listen247Ref.current) {
-      cleanupAudioPipeline();
-      setCallStatus(isMutedRef.current ? 'MUTED' : 'IDLE');
-      return;
-    }
-    setCallStatus(isMutedRef.current ? 'MUTED' : 'STANDBY');
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      try {
-        wsRef.current.send(JSON.stringify({ type: 'config', mode: 'wake' }));
-      } catch {}
-    }
+    cleanupAudioPipeline();
+    setCallStatus(isMutedRef.current ? 'MUTED' : 'IDLE');
   }, [cleanupAudioPipeline]);
 
   const beginPhraseGate = useCallback(
-    (reason: 'face' | 'speech', heardTxt?: string) => {
-      if (!listen247Ref.current) return;
-      if (isReceptionistRef.current || isReceptionistSession(pathname) || isMutedRef.current) return;
-      if (isCallActiveRef.current || phraseGatePendingRef.current) return;
-      lastGatePromptAtRef.current = Date.now();
-      setPhraseGatePending(true);
-      phraseGatePendingRef.current = true;
-      setPhrasePromptReason(reason);
-      setIsCallActive(true);
-      isCallActiveRef.current = true;
-      setCallStatus('LISTENING');
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('open-voice-overlay'));
-      }
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        try {
-          wsRef.current.send(JSON.stringify({ type: 'config', mode: 'chat' }));
-        } catch {}
-      } else {
-        connectAlwaysOnListener();
-      }
-      const promptMsg =
-        reason === 'face'
-          ? `Hello! Should I help you register? Say "${CONFIRM_PHRASE}" to start, or "stop stop stop" to close.`
-          : `Did you say something? Say "${CONFIRM_PHRASE}" to start, or "stop stop stop" to close.`;
-      const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      setMessages(prev => [...prev, { role: 'assistant', content: promptMsg, timestamp: ts }]);
-      speakAIResponse(promptMsg);
+    (_reason: 'face' | 'speech', _heardTxt?: string) => {
+      // Auto-listening & face/speech wake prompts are disabled; Notes is primary.
     },
-    [pathname, connectAlwaysOnListener, speakAIResponse]
+    []
   );
 
   const confirmPhraseGate = useCallback(() => {
@@ -1489,53 +987,19 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   confirmPhraseGateRef.current = confirmPhraseGate;
   dismissPhraseGateRef.current = dismissPhraseGate;
 
-  // Face detection auto-welcome: offers registration help with 3-word confirmation phrase
+  // Face detection auto-welcome disabled (Notes tap-to-record is primary)
   useEffect(() => {
-    if (!hasFace) {
-      if (faceStableTimerRef.current) {
-        clearTimeout(faceStableTimerRef.current);
-        faceStableTimerRef.current = null;
-      }
-      return;
+    if (faceStableTimerRef.current) {
+      clearTimeout(faceStableTimerRef.current);
+      faceStableTimerRef.current = null;
     }
-    if (
-      !listen247Ref.current ||
-      isReceptionistRef.current ||
-      isReceptionistSession(pathname) ||
-      isCallActiveRef.current ||
-      phraseGatePendingRef.current ||
-      isMutedRef.current
-    ) {
-      return;
-    }
-    if (Date.now() - lastFaceDismissedAtRef.current < 45000 || Date.now() - lastGatePromptAtRef.current < 45000) {
-      return;
-    }
-    faceStableTimerRef.current = setTimeout(() => {
-      if (
-        listen247Ref.current &&
-        !isReceptionistRef.current &&
-        !isReceptionistSession(pathname) &&
-        !isCallActiveRef.current &&
-        !phraseGatePendingRef.current &&
-        !isMutedRef.current
-      ) {
-        beginPhraseGateRef.current('face');
-      }
-    }, 900);
-    return () => {
-      if (faceStableTimerRef.current) {
-        clearTimeout(faceStableTimerRef.current);
-        faceStableTimerRef.current = null;
-      }
-    };
-  }, [hasFace, listen247, pathname]);
+  }, [hasFace, pathname]);
 
   const toggleCall = () => {
     if (!isCallActive) {
       startCall();
     } else {
-      toggleMute();
+      endCall();
     }
   };
 
@@ -1544,19 +1008,14 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setIsMuted(nextMute);
     isMutedRef.current = nextMute;
     if (nextMute) {
-      if (isRecordingNoteRef.current) {
-        void cancelNoteRecordingRef.current();
-      }
+      cancelCurrentTTS();
+      speakSeqRef.current += 1;
+      isSpeakingRef.current = false;
       setCallStatus('MUTED');
       setLiveTranscript('');
       cleanupAudioPipeline();
     } else {
-      if (!isCallActiveRef.current && !listen247Ref.current) {
-        startCall();
-      } else {
-        setCallStatus(isCallActiveRef.current ? 'CONNECTING' : 'STANDBY');
-        connectAlwaysOnListener();
-      }
+      setCallStatus(isCallActiveRef.current ? 'STANDBY' : 'IDLE');
     }
   };
 
@@ -1565,9 +1024,6 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setMicMode(next);
     micModeRef.current = next;
     cleanupAudioPipeline();
-    if (!isMutedRef.current) {
-      connectAlwaysOnListener(next);
-    }
   };
 
   const sendTextMessage = async (text: string) => {
@@ -1680,21 +1136,14 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const resumeRealtimeAfterNote = useCallback(() => {
-    if (
-      !wasMutedBeforeNoteRef.current &&
-      !isMutedRef.current &&
-      !isReceptionistRef.current &&
-      !isReceptionistSession(pathname) &&
-      (isCallActiveRef.current || listen247Ref.current)
-    ) {
-      setCallStatus(isCallActiveRef.current ? 'LISTENING' : 'STANDBY');
-      connectAlwaysOnListener();
-    } else if (wasMutedBeforeNoteRef.current || isMutedRef.current) {
+    if (isMutedRef.current || wasMutedBeforeNoteRef.current) {
       setCallStatus('MUTED');
-    } else if (!isCallActiveRef.current) {
-      setCallStatus(listen247Ref.current ? 'STANDBY' : 'IDLE');
+    } else if (isCallActiveRef.current) {
+      setCallStatus('STANDBY');
+    } else {
+      setCallStatus('IDLE');
     }
-  }, [pathname, connectAlwaysOnListener]);
+  }, []);
 
   const startNoteRecording = useCallback(async () => {
     if (typeof window === 'undefined') return;

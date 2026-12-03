@@ -105,7 +105,7 @@ export default function QueueBoardPage() {
     if (prevCallKey.current !== callKey) {
       prevCallKey.current = callKey;
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        const maxCalls = now.max_calls || 5;
+        const maxCalls = now.max_calls || 50;
         const spokenPatient = now.patient_name?.trim() || `Token ${now.token_number}`;
         const doctorLabel = /^dr\.?\s/i.test(now.doctor_name || '')
           ? now.doctor_name
@@ -213,7 +213,7 @@ export default function QueueBoardPage() {
   }
 
   const now = boardData.now_calling;
-  const maxCalls = now?.max_calls || boardData.rss_meta?.max_calls || 5;
+  const maxCalls = now?.max_calls || boardData.rss_meta?.max_calls || 50;
   const currentCallNum = now?.call_attempts || 1;
   const skippedNoShows = boardData.skipped_no_shows || [];
 
@@ -823,7 +823,7 @@ export default function QueueBoardPage() {
                       fontFamily: "'Space Grotesk'", fontSize: 10, color: '#ff9f0a',
                       letterSpacing: '.14em', textTransform: 'uppercase', marginBottom: 4, fontWeight: 700,
                     }}>
-                      NO-SHOW / SKIPPED (MISSED 5 CALLS)
+                      NO-SHOW / REJECTED (MISSED {maxCalls} CALLS)
                     </p>
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                       {skippedNoShows.slice(0, 4).map((t) => (

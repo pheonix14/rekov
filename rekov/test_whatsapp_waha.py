@@ -783,7 +783,8 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
                 ("Keep 9476495488", "ASK_GENDER"),
                 ("1", "CHOOSE_DOCTOR"),
                 ("1", "ASK_UPLOAD_DOCS"),
-                ("Skip Documents", "REVIEW_DETAILS"),
+                ("Skip Documents", "ASK_EXTRA_NOTES"),
+                ("No extra allergies", "REVIEW_DETAILS"),
                 ("Edit Details", "CHANGE_FIELD_PICK"),
                 ("Back to Summary", "REVIEW_DETAILS"),
             ]

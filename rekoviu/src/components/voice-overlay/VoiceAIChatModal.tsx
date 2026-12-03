@@ -170,6 +170,103 @@ const UploadDocsInlineCard: React.FC<UploadDocsInlineCardProps> = ({
   );
 };
 
+interface ExtraNotesInlineCardProps {
+  initialNote?: string;
+  active: boolean;
+  disabled?: boolean;
+  onSubmitNote: (msg: string) => void;
+}
+
+const ExtraNotesInlineCard: React.FC<ExtraNotesInlineCardProps> = ({
+  initialNote = '',
+  active,
+  disabled = false,
+  onSubmitNote,
+}) => {
+  const [note, setNote] = useState(initialNote);
+  return (
+    <div
+      data-testid="voice-extra-notes-card"
+      style={{
+        marginTop: 10,
+        padding: 10,
+        borderRadius: 10,
+        background: 'rgba(0,0,0,0.42)',
+        border: '1px solid rgba(100,210,255,0.4)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+      }}
+    >
+      <div style={{ fontSize: 11, fontWeight: 800, color: '#7dd3fc', letterSpacing: '0.06em' }}>
+        EXTRA NOTES (OPTIONAL)
+      </div>
+      <textarea
+        data-testid="voice-extra-notes-input"
+        rows={2}
+        disabled={!active || disabled}
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        placeholder="Type allergies, medications, symptoms, or special notes..."
+        style={{
+          width: '100%',
+          padding: '8px 10px',
+          borderRadius: 8,
+          border: '1px solid rgba(255,255,255,0.18)',
+          background: 'rgba(15, 23, 42, 0.72)',
+          color: '#f8fafc',
+          fontSize: 13,
+          fontFamily: "'Space Grotesk', sans-serif",
+          resize: 'vertical',
+          outline: 'none',
+        }}
+      />
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          data-testid="voice-extra-notes-save-btn"
+          disabled={!active || disabled || !note.trim()}
+          onClick={() => {
+            if (note.trim()) onSubmitNote(note.trim());
+          }}
+          style={{
+            flex: 1,
+            minWidth: 120,
+            padding: '7px 12px',
+            borderRadius: 8,
+            border: '1px solid rgba(48,209,88,0.55)',
+            background: note.trim() ? 'rgba(48,209,88,0.22)' : 'rgba(255,255,255,0.06)',
+            color: note.trim() ? '#63e6be' : '#94a3b8',
+            fontSize: 12,
+            fontWeight: 700,
+            cursor: !active || disabled || !note.trim() ? 'not-allowed' : 'pointer',
+          }}
+        >
+          Save Extra Notes
+        </button>
+        <button
+          type="button"
+          data-testid="voice-extra-notes-skip-btn"
+          disabled={!active || disabled}
+          onClick={() => onSubmitNote('Skip')}
+          style={{
+            padding: '7px 12px',
+            borderRadius: 8,
+            border: '1px solid rgba(255,255,255,0.22)',
+            background: 'rgba(255,255,255,0.08)',
+            color: '#cbd5e1',
+            fontSize: 12,
+            fontWeight: 700,
+            cursor: !active || disabled ? 'not-allowed' : 'pointer',
+          }}
+        >
+          Skip
+        </button>
+      </div>
+    </div>
+  );
+};
+
 interface VoiceAIChatModalProps {
   onMinimize: () => void;
 }
@@ -306,17 +403,17 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
     modalGlow = '0 20px 60px rgba(0, 0, 0, 0.9), 0 0 32px rgba(56, 189, 248, 0.32)';
   } else if (isRecordingNote) {
     statusColor = '#ff453a';
-    statusText = `recording note (${formatNoteTimer(noteDurationSec)}) · real-time paused`;
+    statusText = `recording note (${formatNoteTimer(noteDurationSec)})`;
     modalBorder = 'rgba(255, 69, 58, 0.6)';
     modalGlow = '0 20px 60px rgba(0, 0, 0, 0.9), 0 0 34px rgba(255, 69, 58, 0.32)';
   } else if (isMuted) {
     statusColor = '#ff3b30';
-    statusText = 'mic muted';
+    statusText = 'audio muted · notes ready';
     modalBorder = 'rgba(255, 59, 48, 0.4)';
     modalGlow = '0 20px 60px rgba(0, 0, 0, 0.9), 0 0 25px rgba(255, 59, 48, 0.2)';
   } else if (!isCallActive) {
     statusColor = '#94a3b8';
-    statusText = 'standby · say "start chat"';
+    statusText = 'ready · tap notes or type';
   } else if (isSpeaking) {
     statusColor = '#bf5af2';
     statusText = 'ai speaking · please wait...';
@@ -327,17 +424,10 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
     statusText = processingElapsed > 0 ? `processing (${processingElapsed}s)...` : 'processing query...';
     modalBorder = 'rgba(255, 159, 10, 0.55)';
     modalGlow = '0 20px 60px rgba(0, 0, 0, 0.9), 0 0 32px rgba(255, 159, 10, 0.28)';
-  } else if (isHearingUser) {
-    // GREEN ONLY WHEN IT CAN ACTUALLY HEAR THE USER!
-    statusColor = '#30d158';
-    statusText = liveTranscript ? `"${liveTranscript}"` : 'listening (hearing voice)';
-    modalBorder = 'rgba(48, 209, 88, 0.55)';
-    modalGlow = '0 20px 60px rgba(0, 0, 0, 0.9), 0 0 35px rgba(48, 209, 88, 0.35)';
   } else {
-    // Active call, waiting for speech — neutral slate (NOT GREEN!)
-    statusColor = '#94a3b8';
-    statusText = 'listening . (speak now)';
-    modalBorder = 'rgba(148, 163, 184, 0.25)';
+    statusColor = '#38bdf8';
+    statusText = 'notes ready · tap to record';
+    modalBorder = 'rgba(56, 189, 248, 0.3)';
     modalGlow = '0 20px 60px rgba(0, 0, 0, 0.9)';
   }
 
@@ -414,12 +504,12 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           </span>
         </button>
 
-        {/* Mute / Unmute Mic */}
+        {/* Mute / Unmute AI Audio */}
         <button
           type="button"
           onClick={toggleMute}
-          title={isMuted ? 'Unmute Mic' : 'Mute Mic'}
-          aria-label={isMuted ? 'Unmute Mic' : 'Mute Mic'}
+          title={isMuted ? 'Unmute AI Audio' : 'Mute AI Audio'}
+          aria-label={isMuted ? 'Unmute AI Audio' : 'Mute AI Audio'}
           style={actionCircleStyle('#ff3b30', isMuted)}
         >
           {isMuted ? (
@@ -675,7 +765,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                     textOverflow: 'ellipsis',
                   }}
                 >
-                  REC {formatNoteTimer(noteDurationSec)} · Real-time listening paused
+                  REC {formatNoteTimer(noteDurationSec)} · Tap Decode &amp; Send when done
                 </span>
               </div>
               <span style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.65)', flexShrink: 0 }}>
@@ -794,31 +884,10 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
               {isThinking
                 ? `Processing${processingText ? ` "${processingText}"` : ''}${processingElapsed > 0 ? ` (${processingElapsed}s)` : ''}...`
                 : isSpeaking
-                ? 'AI speaking — tap Notes to record instead'
+                ? 'AI speaking — tap Notes to record'
                 : 'Notes · Tap to record & decode'}
             </span>
           </button>
-        )}
-
-        {isHearingUser && !isRecordingNote && ['ASK_NAME', 'ASK_PHONE', 'ASK_AGE'].includes(intakeStage) && (
-          <div style={{ marginTop: 6, display: 'flex', justifyContent: 'flex-end' }}>
-            <button
-              type="button"
-              onClick={flushSpeech}
-              style={{
-                background: 'rgba(48, 209, 88, 0.2)',
-                border: '1px solid rgba(48, 209, 88, 0.65)',
-                color: '#86efac',
-                borderRadius: 8,
-                padding: '3px 10px',
-                fontSize: 10,
-                fontWeight: 800,
-                cursor: 'pointer',
-              }}
-            >
-              Done Speaking ✓
-            </button>
-          </div>
         )}
 
         {/* Live RMS Audio Level Bar / Animated Processing Progress + Active Engine */}
@@ -1039,7 +1108,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
               Hello! Welcome to MediVERSE Hospital.
             </div>
             <div>
-              Ask about symptoms, doctors, fees, or simply say <span style={{ color: '#30d158' }}>&quot;Hello&quot;</span>.
+              Ask about symptoms, doctors, fees, or tap <span style={{ color: '#7dd3fc' }}>Notes</span> to record your voice.
             </div>
           </div>
         ) : (
@@ -1157,6 +1226,15 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                       No, Change
                     </button>
                   </div>
+                )}
+
+                {m.role === 'assistant' && m.action === 'ASK_EXTRA_NOTES' && (
+                  <ExtraNotesInlineCard
+                    initialNote={m.actionData?.current_note || ''}
+                    active={idx === messages.length - 1}
+                    disabled={isAiBusy}
+                    onSubmitNote={sendTextMessage}
+                  />
                 )}
 
                 {m.role === 'assistant' && m.action === 'SHOW_DOCUMENT_UPLOAD' && m.actionData?.session_id && (
@@ -1376,6 +1454,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                     diagnosis: m.actionData.diagnosis,
                     prescription: m.actionData.prescription,
                     doctor_notes: m.actionData.doctor_notes,
+                    extra_notes: m.actionData.extra_notes,
                     extra_items: Array.isArray(m.actionData.extra_items) ? m.actionData.extra_items : [],
                     base_fee: m.actionData.base_fee,
                   };

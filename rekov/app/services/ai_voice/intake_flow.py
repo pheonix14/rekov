@@ -720,7 +720,9 @@ def _stage_continue_footer(stage: str, intake: dict) -> str:
     if stage in ("ASK_PROBLEM", "START"):
         return "\n\n---\nWhenever ready, describe your symptoms or say your full name to continue registration."
     if stage in ("ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR"):
-        return "\n\n---\nSay **Yes** for Upload QR, **Done** if uploaded, or **No** to choose your doctor."
+        return "\n\n---\nSay **Yes** for Upload QR, **Done** if uploaded, or **No** to proceed to Extra Notes."
+    if stage == "ASK_EXTRA_NOTES":
+        return "\n\n---\nPlease share any **Extra Notes** for the doctor, or tap **Skip Extra Notes** to review your booking."
     if stage == "CHOOSE_DOCTOR":
         return "\n\n---\nPick a doctor by number/name or say **Show All Doctors** to proceed."
     if stage == "CONFIRM_DOCTOR":
@@ -1006,6 +1008,7 @@ def _change_field_quick_replies(lang: str = "en") -> List[dict]:
             {"label": "4. लिंग", "value": "4", "variant": "secondary"},
             {"label": "5. डॉक्टर", "value": "5", "variant": "secondary"},
             {"label": "6. दस्तावेज़", "value": "6", "variant": "secondary"},
+            {"label": "7. अतिरिक्त नोट्स", "value": "7", "variant": "secondary"},
             {"label": "सारांश पर वापस जाएं", "value": "back", "variant": "accent"},
         ]
     return CHANGE_FIELD_QUICK_REPLIES
@@ -1018,6 +1021,7 @@ CHANGE_FIELD_QUICK_REPLIES: List[dict] = [
     {"label": "4. Gender", "value": "4", "variant": "secondary"},
     {"label": "5. Doctor", "value": "5", "variant": "secondary"},
     {"label": "6. Documents", "value": "6", "variant": "secondary"},
+    {"label": "7. Extra Notes", "value": "7", "variant": "secondary"},
     {"label": "Back to Summary", "value": "back", "variant": "accent"},
 ]
 
@@ -1224,6 +1228,51 @@ def _prompt_docs_upload(
     )
 
 
+def _prompt_extra_notes_step(
+    *,
+    sid: str,
+    intake: dict,
+    history: List[dict],
+    reply_and_save_cb: Callable[..., dict],
+) -> dict:
+    intake["stage"] = "ASK_EXTRA_NOTES"
+    lang = str(intake.get("lang") or "en")
+    hi = _is_hi(lang)
+    current_note = str(intake.get("extra_notes") or "").strip()
+    if hi:
+        msg = (
+            "**अतिरिक्त नोट्स (Extra Notes)** (वैकल्पिक)\n"
+            "कृपया डॉक्टर के लिए कोई अतिरिक्त जानकारी लिखें या बोलें (जैसे एलर्जी, चल रही दवाइयाँ, लक्षण या विशेष अनुरोध), "
+            "या आगे बढ़ने के लिए **छोड़ें (Skip Extra Notes)** दबाएं।"
+        )
+        qr = [
+            {"label": "अतिरिक्त नोट्स छोड़ें (Skip)", "value": "Skip", "variant": "secondary"},
+            {"label": "Qwen से पूछें", "value": "ask qwen extra notes", "variant": "accent"},
+            *_nav_quick_replies(intake),
+        ]
+    else:
+        msg = (
+            "**Extra Notes** (Optional)\n"
+            "Please type or speak any extra notes for your doctor (allergies, current medications, symptoms, or special instructions), "
+            "or tap **Skip Extra Notes** to continue."
+        )
+        qr = [
+            {"label": "Skip Extra Notes", "value": "Skip", "variant": "secondary"},
+            {"label": "Ask to Qwen", "value": "ask qwen extra notes", "variant": "accent"},
+            *_nav_quick_replies(intake),
+        ]
+    return reply_and_save_cb(
+        sid,
+        history,
+        msg,
+        action="ASK_EXTRA_NOTES",
+        action_data={"session_id": sid, "current_note": current_note},
+        quick_replies=qr,
+        backend="scripted:ask-extra-notes",
+        intake_stage="ASK_EXTRA_NOTES",
+    )
+
+
 def _render_review_response(
     *,
     sid: str,
@@ -1247,6 +1296,8 @@ def _render_review_response(
     p_age = intake.get("patient_age") or "-"
     p_phone = intake.get("patient_phone") or "-"
     p_gender = intake.get("patient_gender") or "-"
+    extra_notes_val = str(intake.get("extra_notes") or "").strip()
+    extra_notes_disp = extra_notes_val if extra_notes_val else ("कोई नहीं" if hi else "None")
     doc_name = picked.get("name") or "Specialist"
     dept_name = picked.get("department_name") or intake.get("department") or "General Medicine"
     room_lbl = clean_room_label(picked.get("room_number") or "Room 101")
@@ -1262,7 +1313,8 @@ def _render_review_response(
             f"3. **फ़ोन**: {p_phone}\n"
             f"4. **लिंग**: {p_gender_disp}\n"
             f"5. **डॉक्टर**: {doc_name} ({dept_name}, {room_lbl} — Rs. {fee_disp})\n"
-            f"6. **दस्तावेज़**: {len(uploaded)} संलग्न ({doc_names})\n\n"
+            f"6. **दस्तावेज़**: {len(uploaded)} संलग्न ({doc_names})\n"
+            f"7. **अतिरिक्त नोट्स**: {extra_notes_disp}\n\n"
             f"अपनी रसीद बनाने के लिए **रजिस्ट्रेशन कन्फर्म करें** दबाएं, या कुछ बदलने के लिए **विवरण बदलें** दबाएं।"
         )
     else:
@@ -1273,7 +1325,8 @@ def _render_review_response(
             f"3. **Phone**: {p_phone}\n"
             f"4. **Gender**: {p_gender}\n"
             f"5. **Doctor**: {doc_name} ({dept_name}, {room_lbl} — Rs. {fee_disp})\n"
-            f"6. **Documents**: {len(uploaded)} attached ({doc_names})\n\n"
+            f"6. **Documents**: {len(uploaded)} attached ({doc_names})\n"
+            f"7. **Extra Notes**: {extra_notes_disp}\n\n"
             f"Tap **Confirm & Register** to generate your receipt, or **Edit Details** if you want to change anything."
         )
     return reply_and_save_cb(
@@ -1293,6 +1346,7 @@ def _render_review_response(
             "total_fee": picked.get("fee") or 35.0,
             "fee_display": fee_disp,
             "documents_count": len(uploaded),
+            "extra_notes": extra_notes_val,
         },
         quick_replies=_review_quick_replies(lang),
         backend="scripted:review-details",
@@ -2296,8 +2350,9 @@ def handle_guided_intake(
             or any(w in lower for w in ("skip", "no document", "no docs", "without document"))
             or any(w in text for w in ("छोड़ें", "नहीं", "आगे"))
         ):
-            intake.pop("editing_field", None)
-            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            if intake.pop("editing_field", None) == "docs":
+                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            return _prompt_extra_notes_step(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         if (
             _is_yes(text, cls)
             or lower in ("1", "upload", "add", "add documents", "add documents (pdf / photo)", "yes, add documents")
@@ -2333,8 +2388,9 @@ def handle_guided_intake(
             or any(w in lower for w in ("done", "finish", "finished", "skip", "next", "continue", "ready", "review", "confirm"))
             or any(w in text for w in ("हो गया", "छोड़ें", "आगे", "सारांश"))
         ):
-            intake.pop("editing_field", None)
-            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            if intake.pop("editing_field", None) == "docs":
+                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            return _prompt_extra_notes_step(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         uploaded = get_session_uploaded_documents(sid)
         return _prompt_docs_upload(
             sid=sid,
@@ -2343,6 +2399,62 @@ def handle_guided_intake(
             channel=channel,
             reply_and_save_cb=reply_and_save_cb,
         )
+
+    # 6C. ASK_EXTRA_NOTES (Optional patient notes before Review)
+    if stage == "ASK_EXTRA_NOTES":
+        lower_clean = re.sub(r"[.!?,।]+$", "", lower).strip()
+        if intake.get("editing_field") and lower_clean in ("back", "cancel", "review", "back to summary"):
+            intake.pop("editing_field", None)
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+
+        if (
+            _is_no(text, cls)
+            or lower_clean in ("skip", "skip it", "skip this", "skip step", "skip extra notes", "skip notes", "none", "no note", "no notes", "nothing", "na", "n/a", "next", "continue", "done", "pass")
+            or any(w in lower_clean for w in ("skip", "no extra note", "no notes", "nothing else"))
+            or any(w in text for w in ("छोड़ें", "नहीं", "कुछ नहीं", "आगे"))
+        ):
+            if intake.pop("editing_field", None) == "extra_notes":
+                intake["extra_notes"] = ""
+            else:
+                intake.setdefault("extra_notes", "")
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+
+        if "qwen" in lower_clean or any(w in text for w in ("Qwen", "सलाह")):
+            sol_text, used_b = _invoke_qwen_solution(
+                problem_text=str(intake.get("department") or ""),
+                user_query=text,
+                dept_id=str(intake.get("dept_id") or "dep_gen"),
+                department=str(intake.get("department") or "General Medicine"),
+                patient_name=str(intake.get("patient_name") or ""),
+                depts=depts,
+                docs=docs,
+                history=history,
+                lang=lang,
+                hf_api_token=hf_api_token,
+                stage="ASK_EXTRA_NOTES",
+                intake=intake,
+            )
+            return reply_and_save_cb(
+                sid,
+                history,
+                sol_text,
+                action="ASK_EXTRA_NOTES",
+                action_data={"session_id": sid, "current_note": intake.get("extra_notes") or ""},
+                quick_replies=[
+                    {"label": "अतिरिक्त नोट्स छोड़ें (Skip)" if hi else "Skip Extra Notes", "value": "Skip", "variant": "secondary"},
+                    *_nav_quick_replies(intake),
+                ],
+                backend=used_b,
+                intake_stage="ASK_EXTRA_NOTES",
+            )
+
+        cleaned_note = re.sub(r"\s+", " ", (text or "").strip())[:500]
+        if not cleaned_note:
+            return _prompt_extra_notes_step(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+
+        intake["extra_notes"] = cleaned_note
+        intake.pop("editing_field", None)
+        return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
 
     # 7A. REVIEW_DETAILS ("We are almost done!" — Confirm vs Edit Details)
     if stage in ("REVIEW_DETAILS", "CONFIRM_REGISTRATION"):
@@ -2356,17 +2468,17 @@ def handle_guided_intake(
                 sid,
                 history,
                 (
-                    "आप कौन-सा विवरण बदलना चाहते हैं? बटन दबाएं या **1–6** लिखें:\n\n"
-                    "1. नाम\n2. उम्र\n3. फ़ोन नंबर\n4. लिंग\n5. डॉक्टर\n6. दस्तावेज़"
+                    "आप कौन-सा विवरण बदलना चाहते हैं? बटन दबाएं या **1–7** लिखें:\n\n"
+                    "1. नाम\n2. उम्र\n3. फ़ोन नंबर\n4. लिंग\n5. डॉक्टर\n6. दस्तावेज़\n7. अतिरिक्त नोट्स"
                     if hi
-                    else "Which detail do you want to edit? Tap a button or reply **1–6**:\n\n"
-                    "1. Name\n2. Age\n3. Phone Number\n4. Gender\n5. Doctor\n6. Documents"
+                    else "Which detail do you want to edit? Tap a button or reply **1–7**:\n\n"
+                    "1. Name\n2. Age\n3. Phone Number\n4. Gender\n5. Doctor\n6. Documents\n7. Extra Notes"
                 ),
                 quick_replies=_change_field_quick_replies(lang),
                 backend="scripted:change-field-pick",
                 intake_stage="CHANGE_FIELD_PICK",
             )
-        # Allow direct inline field pick like "change phone" / "edit age" / "3"
+        # Allow direct inline field pick like "change phone" / "edit extra notes" / "3"
         inline_pick_map = {
             "change name": "name",
             "edit name": "name",
@@ -2384,6 +2496,12 @@ def handle_guided_intake(
             "edit document": "docs",
             "change documents": "docs",
             "edit documents": "docs",
+            "change note": "extra_notes",
+            "edit note": "extra_notes",
+            "change notes": "extra_notes",
+            "edit notes": "extra_notes",
+            "change extra notes": "extra_notes",
+            "edit extra notes": "extra_notes",
         }
         for phrase, fld in inline_pick_map.items():
             if phrase in lower:
@@ -2405,6 +2523,8 @@ def handle_guided_intake(
                     return reply_and_save_cb(sid, history, _format_roster_reply(roster, "Please select another doctor:"), action="SHOW_DOCTORS_LIST", action_data=roster, quick_replies=_nav_quick_replies(intake), backend="scripted:edit-doctor", intake_stage="CHOOSE_DOCTOR")
                 if fld == "docs":
                     return _prompt_docs_upload(sid=sid, intake=intake, history=history, channel=channel, reply_and_save_cb=reply_and_save_cb)
+                if fld == "extra_notes":
+                    return _prompt_extra_notes_step(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
 
         if (
             _is_yes(text, cls)
@@ -2441,6 +2561,7 @@ def handle_guided_intake(
             p_gender_code = _gender_code(p_gender_lbl)
             priority = "EMERGENCY" if intake.get("dept_id") == "dep_emg" else "STANDARD"
             docs_attached = get_session_uploaded_documents(sid)
+            extra_notes_val = str(intake.get("extra_notes") or "").strip()
 
             t_dict = book_ticket_cb(
                 dept_id=intake.get("dept_id") or "dep_gen",
@@ -2453,6 +2574,7 @@ def handle_guided_intake(
                 reg_number=reg_no,
                 session_id=sid,
                 attached_docs=docs_attached,
+                extra_notes=extra_notes_val or None,
                 skip_auto_whatsapp=(channel == "whatsapp"),
             )
 
@@ -2501,6 +2623,7 @@ def handle_guided_intake(
                 "reg_number": reg_no,
                 "patient_age": p_age,
                 "patient_gender": p_gender_code,
+                "extra_notes": extra_notes_val or t_dict.get("extra_notes"),
                 "receipt_url": receipt_url,
                 "uploaded_docs": docs_attached,
                 "whatsapp_dispatch": wa_res,
@@ -2514,22 +2637,24 @@ def handle_guided_intake(
             fee_disp = _format_fee(t_dict.get("total_fee"))
             if hi:
                 docs_note = f" ({len(docs_attached)} दस्तावेज़ संलग्न)" if docs_attached else ""
+                extra_note_line = f"\nअतिरिक्त नोट्स: {extra_notes_val}" if extra_notes_val else ""
                 reply_msg = (
                     f"रजिस्ट्रेशन कन्फर्म हो गया!\n"
                     f"रेफ़रेंस: **#{reg_no}** | टोकन: **{t_dict.get('token_number')}**\n"
                     f"मरीज़: **{p_name}** ({p_age} वर्ष, {p_gender_lbl}, {p_phone})\n"
                     f"डॉक्टर: **{t_dict.get('doctor_name')}** ({t_dict.get('department_name')}, {clean_room_label(t_dict.get('room_number'))})\n"
-                    f"कुल बिल: **Rs. {fee_disp}**{docs_note}\n\n"
+                    f"कुल बिल: **Rs. {fee_disp}**{docs_note}{extra_note_line}\n\n"
                     f"आपकी रसीद QR और PDF नीचे/चैट में भेज दी गई है। आपकी बारी आने पर हम आपको सूचित करेंगे!"
                 )
             else:
                 docs_note = f" ({len(docs_attached)} document(s) attached)" if docs_attached else ""
+                extra_note_line = f"\nExtra Notes: {extra_notes_val}" if extra_notes_val else ""
                 reply_msg = (
                     f"Registration Confirmed!\n"
                     f"Ref: **#{reg_no}** | Token: **{t_dict.get('token_number')}**\n"
                     f"Patient: **{p_name}** ({p_age} yrs, {p_gender_lbl}, {p_phone})\n"
                     f"Doctor: **{t_dict.get('doctor_name')}** ({t_dict.get('department_name')}, {clean_room_label(t_dict.get('room_number'))})\n"
-                    f"Total Bill: **Rs. {fee_disp}**{docs_note}\n\n"
+                    f"Total Bill: **Rs. {fee_disp}**{docs_note}{extra_note_line}\n\n"
                     f"Your receipt QR & PDF are {wa_note}"
                 )
             return reply_and_save_cb(
@@ -2605,13 +2730,21 @@ def handle_guided_intake(
                 channel=channel,
                 reply_and_save_cb=reply_and_save_cb,
             )
+        if lower in ("7", "note", "notes", "extra note", "extra notes", "7. extra notes") or any(w in lower for w in ("note", "extra")) or "नोट्स" in text:
+            intake["editing_field"] = "extra_notes"
+            return _prompt_extra_notes_step(
+                sid=sid,
+                intake=intake,
+                history=history,
+                reply_and_save_cb=reply_and_save_cb,
+            )
         return reply_and_save_cb(
             sid,
             history,
             (
-                "कृपया चुनें कि आप क्या बदलना चाहते हैं (`1` नाम, `2` उम्र, `3` फ़ोन, `4` लिंग, `5` डॉक्टर, `6` दस्तावेज़, या `वापस`):"
+                "कृपया चुनें कि आप क्या बदलना चाहते हैं (`1` नाम, `2` उम्र, `3` फ़ोन, `4` लिंग, `5` डॉक्टर, `6` दस्तावेज़, `7` अतिरिक्त नोट्स, या `वापस`):"
                 if hi
-                else "Please pick what you want to change (`1` Name, `2` Age, `3` Phone, `4` Gender, `5` Doctor, `6` Documents, or `back` to return):"
+                else "Please pick what you want to change (`1` Name, `2` Age, `3` Phone, `4` Gender, `5` Doctor, `6` Documents, `7` Extra Notes, or `back` to return):"
             ),
             quick_replies=_change_field_quick_replies(lang),
             backend="scripted:change-field-retry",

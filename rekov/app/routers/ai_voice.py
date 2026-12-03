@@ -9,6 +9,7 @@ import base64
 import asyncio
 import threading
 import numpy as np
+from app.core.config import safe_print
 from app.services.ai_voice.voice_service import (
     generate_voice_response,
     get_session_history,
@@ -126,11 +127,11 @@ def chat_with_voice_assistant(request: ChatRequest):
     action_summary = ""
     if action_data and isinstance(action_data, dict):
         action_summary = "  " + "  ".join(f"{k}={v}" for k, v in list(action_data.items())[:4])
-    print(f"\n[VOICE] session={sid}")
-    print(f"  USER : {request.message}")
-    print(f"  AI   : {result.get('reply', '')}")
-    print(f"  ACTION : {action_name}{action_summary}")
-    print("-" * 60)
+    safe_print(f"\n[VOICE] session={sid}")
+    safe_print(f"  USER : {request.message}")
+    safe_print(f"  AI   : {result.get('reply', '')}")
+    safe_print(f"  ACTION : {action_name}{action_summary}")
+    safe_print("-" * 60)
     # -----------------------------------------------------------------------------
 
     # Frontend speakBilingualText() fetches /ai_voice/tts directly; omit duplicate synthesis here to save latency & credits

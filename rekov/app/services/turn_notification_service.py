@@ -58,12 +58,16 @@ def notify_patient_turn(
     try:
         from app.services.whatsapp_service import (
             send_now_calling_dm_async,
+            send_rejected_no_reply_dm_async,
             send_stepped_back_dm_async,
             send_upcoming_turn_dm,
         )
 
         if event_type == "upcoming":
             wa_res = send_upcoming_turn_dm(ticket)
+        elif event_type == "rejected":
+            send_rejected_no_reply_dm_async(ticket)
+            wa_res = {"ok": True, "queued": True}
         elif stepped_back_promoted_token:
             send_stepped_back_dm_async(ticket, stepped_back_promoted_token)
             wa_res = {"ok": True, "queued": True}
@@ -99,16 +103,46 @@ def notify_patient_turn_async(
     if not _should_send_alert(tid, event_type, attempts, last_called):
         return
 
-    # Invoke WhatsApp async dispatchers immediately (they spawn their own daemon threads cleanly)
+    # Invoke WhatsApp async dispatchers (deferring briefly if registration receipt is still generating/queued)
     try:
         from app.services.whatsapp_service import (
+            is_ticket_receipt_pending,
             send_now_calling_dm_async,
+            send_rejected_no_reply_dm_async,
             send_stepped_back_dm_async,
             send_upcoming_turn_dm,
         )
 
-        if event_type == "upcoming":
+        def _dispatch_wa():
+            if tid and is_ticket_receipt_pending(tid):
+                deadline = time.monotonic() + 12.0
+                while time.monotonic() < deadline and is_ticket_receipt_pending(tid):
+                    time.sleep(0.25)
+                try:
+                    from app.services.whatsapp_manager.manager import has_pending_receipt_dispatch
+                    if has_pending_receipt_dispatch(tid):
+                        q_deadline = time.monotonic() + 70.0
+                        while time.monotonic() < q_deadline and has_pending_receipt_dispatch(tid):
+                            time.sleep(1.0)
+                except Exception:
+                    pass
+                time.sleep(0.5)
+
+            if event_type == "upcoming":
+                send_upcoming_turn_dm(ticket)
+            elif event_type == "rejected":
+                send_rejected_no_reply_dm_async(ticket)
+            elif stepped_back_promoted_token:
+                send_stepped_back_dm_async(ticket, stepped_back_promoted_token)
+            else:
+                send_now_calling_dm_async(ticket)
+
+        if tid and is_ticket_receipt_pending(tid):
+            threading.Thread(target=_dispatch_wa, daemon=True).start()
+        elif event_type == "upcoming":
             threading.Thread(target=send_upcoming_turn_dm, args=(ticket,), daemon=True).start()
+        elif event_type == "rejected":
+            send_rejected_no_reply_dm_async(ticket)
         elif stepped_back_promoted_token:
             send_stepped_back_dm_async(ticket, stepped_back_promoted_token)
         else:

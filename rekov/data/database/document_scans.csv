@@ -1,3 +1,1 @@
 cache_key,session_id,filename,scan_meta_json
-8347b211-4523-4483-ab0a-2a1f0a03cdea::sample_rx.txt,8347b211-4523-4483-ab0a-2a1f0a03cdea,sample_rx.txt,"{""document_type"": ""General Document"", ""category"": ""DOCUMENT"", ""ocr_engine"": ""none"", ""confidence"": 0.72, ""needs_review"": false}"
-86ba3b5f-0f21-4059-a61e-5bc9854ef79e::sample_rx.txt,86ba3b5f-0f21-4059-a61e-5bc9854ef79e,sample_rx.txt,"{""document_type"": ""Medical Prescription / Lab Report"", ""category"": ""CLINICAL"", ""ocr_engine"": ""plain_text"", ""confidence"": 0.58, ""medications"": [""Patient Prescription: Paracetamol 500mg BD x 3 days""], ""needs_review"": true, ""ocr_excerpt"": ""Patient Prescription: Paracetamol 500mg BD x 3 days""}"

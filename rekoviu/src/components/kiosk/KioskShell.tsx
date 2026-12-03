@@ -159,9 +159,25 @@ export function KioskShell({
     : transition.active
     ? transition.progress
     : 0;
+  const cleanBackText = backLabel.replace(/^<-\s*/, '').trim() || 'BACK';
+  const cleanNextText = nextLabel.replace(/\s*->$/, '').trim() || 'CONTINUE';
 
   return (
     <>
+      <style dangerouslySetInnerHTML={{__html: `
+        .kiosk-side-nav-btn { display: none !important; }
+        .kiosk-footer-nav-btn { display: inline-flex; }
+        .kiosk-footer-bar { justify-content: space-between; }
+        .kiosk-shell-scroll { padding: 2px 28px 6px; }
+        .kiosk-shell-bottom { padding: 8px 28px 12px; }
+        @media (min-width: 900px) {
+          .kiosk-side-nav-btn { display: flex !important; }
+          .kiosk-footer-nav-btn { display: none !important; }
+          .kiosk-footer-bar { justify-content: center !important; gap: 18px !important; }
+          .kiosk-shell-scroll { padding: 4px clamp(132px, 10.5vw, 172px) 8px; }
+          .kiosk-shell-bottom { padding: 8px clamp(132px, 10.5vw, 172px) 12px; }
+        }
+      `}} />
       {(transition.active || uploadState.isOpen) && (
         <div
           aria-hidden="true"
@@ -202,11 +218,11 @@ export function KioskShell({
         <div
           ref={scrollRef}
           data-gesture-scroll="true"
+          className="kiosk-shell-scroll"
           style={{
             flex: '0 1 auto',
             minHeight: 0,
             overflowY: 'auto',
-            padding: '2px 28px 6px',
             touchAction: 'pan-y pinch-zoom',
           }}
           onTouchStart={handleTouchStart}
@@ -252,15 +268,152 @@ export function KioskShell({
           </div>
         </div>
 
+        {/* Big Side-Margin Back & Continue Buttons (Desktop / Kiosk >= 900px) */}
+        {!hideFooter && !ticket && onBack && (
+          <button
+            type="button"
+            className="kiosk-side-nav-btn"
+            onClick={onBack}
+            disabled={isBusy}
+            aria-label={backLabel}
+            style={{
+              position: 'fixed',
+              left: 16,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              zIndex: 90,
+              width: 'clamp(104px, 8.2vw, 136px)',
+              minHeight: 'clamp(136px, 20vh, 190px)',
+              padding: '18px 10px',
+              borderRadius: 22,
+              background: 'rgba(15, 17, 24, 0.9)',
+              border: '2px solid rgba(255, 255, 255, 0.22)',
+              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.6)',
+              backdropFilter: 'blur(14px)',
+              WebkitBackdropFilter: 'blur(14px)',
+              color: 'var(--text-primary)',
+              fontFamily: "'Space Grotesk'",
+              fontSize: 'clamp(14px, 1.15vw, 17px)',
+              fontWeight: 800,
+              letterSpacing: '.08em',
+              textTransform: 'uppercase',
+              lineHeight: 1.2,
+              textAlign: 'center',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 10,
+              cursor: isBusy ? 'not-allowed' : 'pointer',
+              opacity: isBusy ? 0.4 : 1,
+              transition: 'all 0.2s ease',
+            }}
+            onMouseEnter={(e) => {
+              if (!isBusy) {
+                e.currentTarget.style.borderColor = '#D91636';
+                e.currentTarget.style.color = '#ffffff';
+                e.currentTarget.style.background = 'rgba(217, 22, 54, 0.22)';
+                e.currentTarget.style.boxShadow = '0 14px 36px rgba(217, 22, 54, 0.35)';
+              }
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.22)';
+              e.currentTarget.style.color = 'var(--text-primary)';
+              e.currentTarget.style.background = 'rgba(15, 17, 24, 0.9)';
+              e.currentTarget.style.boxShadow = '0 12px 32px rgba(0, 0, 0, 0.6)';
+            }}
+          >
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="19" y1="12" x2="5" y2="12" />
+              <polyline points="12 19 5 12 12 5" />
+            </svg>
+            <span>{cleanBackText}</span>
+          </button>
+        )}
+
+        {!hideFooter && !ticket && onNext && (
+          <button
+            type="button"
+            className="kiosk-side-nav-btn"
+            onClick={onNext}
+            disabled={nextDisabled || isBusy}
+            aria-label={nextLabel}
+            style={{
+              position: 'fixed',
+              right: 16,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              zIndex: 90,
+              width: 'clamp(104px, 8.2vw, 136px)',
+              minHeight: 'clamp(136px, 20vh, 190px)',
+              padding: '18px 10px',
+              borderRadius: 22,
+              background: isBusy ? 'rgba(180,10,35,0.88)' : '#D91636',
+              border: '2px solid rgba(255, 138, 158, 0.45)',
+              boxShadow: nextDisabled ? '0 8px 20px rgba(0,0,0,0.45)' : '0 14px 38px rgba(217, 22, 54, 0.5)',
+              color: '#fff',
+              fontFamily: "'Space Grotesk'",
+              fontSize: 'clamp(14px, 1.15vw, 17px)',
+              fontWeight: 800,
+              letterSpacing: '.08em',
+              textTransform: 'uppercase',
+              lineHeight: 1.2,
+              textAlign: 'center',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 10,
+              cursor: nextDisabled || isBusy ? 'not-allowed' : 'pointer',
+              opacity: nextDisabled ? 0.38 : 1,
+              transition: 'all 0.18s ease',
+            }}
+            onMouseEnter={(e) => {
+              if (!nextDisabled && !isBusy) {
+                e.currentTarget.style.background = '#e81e40';
+                e.currentTarget.style.boxShadow = '0 18px 44px rgba(217, 22, 54, 0.68)';
+              }
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = isBusy ? 'rgba(180,10,35,0.88)' : '#D91636';
+              e.currentTarget.style.boxShadow = nextDisabled ? '0 8px 20px rgba(0,0,0,0.45)' : '0 14px 38px rgba(217, 22, 54, 0.5)';
+            }}
+          >
+            {isBusy ? (
+              <>
+                <span
+                  style={{
+                    width: 28,
+                    height: 28,
+                    border: '3px solid rgba(255,255,255,0.3)',
+                    borderTopColor: '#fff',
+                    borderRadius: '50%',
+                    display: 'inline-block',
+                    animation: 'spin 0.8s linear infinite',
+                    flexShrink: 0,
+                  }}
+                />
+                <span>{submitting ? 'TICKET...' : 'LOADING...'}</span>
+              </>
+            ) : (
+              <>
+                <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                  <polyline points="12 5 19 12 12 19" />
+                </svg>
+                <span>{cleanNextText}</span>
+              </>
+            )}
+          </button>
+        )}
+
         {/* Unified Bottom Action + 5-Step Progress Dock (hugs directly below step content) */}
         {!hideFooter && !ticket && (
           <div
+            className="kiosk-footer-bar"
             style={{
               padding: '10px 28px',
               marginTop: 4,
               borderTop: '1px solid var(--border-color)',
               display: 'flex',
-              justifyContent: 'space-between',
               alignItems: 'center',
               gap: 12,
               flexWrap: 'wrap',
@@ -270,6 +423,7 @@ export function KioskShell({
             }}
           >
             <button
+              className="kiosk-footer-nav-btn"
               onClick={onBack}
               disabled={isBusy}
               style={{
@@ -439,6 +593,7 @@ export function KioskShell({
 
               {onNext && (
                 <button
+                  className="kiosk-footer-nav-btn"
                   onClick={onNext}
                   disabled={nextDisabled || isBusy}
                   style={{
@@ -454,7 +609,6 @@ export function KioskShell({
                     cursor: nextDisabled || isBusy ? 'not-allowed' : 'pointer',
                     opacity: nextDisabled ? 0.4 : 1,
                     transition: 'all 0.15s',
-                    display: 'flex',
                     alignItems: 'center',
                     gap: 10,
                     minWidth: 160,
@@ -489,10 +643,10 @@ export function KioskShell({
         {/* Optional Bottom Dock Below Footer (e.g. Attached Documents Tray) */}
         {bottomPanel && !ticket && (
           <div
+            className="kiosk-shell-bottom"
             style={{
               flex: '1 0 auto',
               minHeight: 0,
-              padding: '8px 28px 12px',
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'center',

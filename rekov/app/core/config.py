@@ -1,7 +1,36 @@
 import os
+import sys
 import json
 from pathlib import Path
 from typing import Optional, Any
+
+
+def configure_utf8_stdio() -> None:
+    """Ensure Windows consoles and pipes never raise UnicodeEncodeError on UTF-8 logs."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def safe_print(*args: Any, **kwargs: Any) -> None:
+    """Print safely even if stdout/stderr is wrapped by a non-UTF-8 encoding."""
+    try:
+        print(*args, **kwargs)
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "ascii"
+        sep = kwargs.get("sep", " ")
+        end = kwargs.get("end", "\n")
+        text = sep.join(str(a) for a in args) + end
+        safe_text = text.encode(enc, errors="replace").decode(enc, errors="replace")
+        sys.stdout.write(safe_text)
+        if kwargs.get("flush"):
+            sys.stdout.flush()
+
+
+configure_utf8_stdio()
 
 try:
     from dotenv import load_dotenv

@@ -40,9 +40,20 @@ export function DoctorDeskView() {
   const [queueCollapsed, setQueueCollapsed] = useState(false);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [activeConsultId, setActiveConsultId] = useState<string | null>(null);
+  const [showAllPatients, setShowAllPatients] = useState<boolean>(false);
+  const showAllPatientsRef = useRef<boolean>(false);
   const [previewDoc, setPreviewDoc] = useState<{ name: string; src: string; meta?: AttachedDocument['scan_meta'] } | null>(null);
   const lastPresenceToggleAtRef = useRef<number>(0);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
+
+  const toggleShowAllPatients = (nextVal: boolean) => {
+    setShowAllPatients(nextVal);
+    showAllPatientsRef.current = nextVal;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('dd_show_all_patients', nextVal ? 'true' : 'false');
+    }
+    void loadBoard(doctor?.id, nextVal);
+  };
 
   const applyPresenceState = (present: boolean) => {
     setIsPresent(present);
@@ -108,6 +119,9 @@ export function DoctorDeskView() {
     const role = localStorage.getItem('user_role');
     const docId = localStorage.getItem('user_id');
     const docName = localStorage.getItem('user_name');
+    const savedShowAll = localStorage.getItem('dd_show_all_patients') === 'true';
+    setShowAllPatients(savedShowAll);
+    showAllPatientsRef.current = savedShowAll;
 
     if (role !== 'DOCTOR' || !docId) {
       router.push('/login');
@@ -125,7 +139,7 @@ export function DoctorDeskView() {
         experience_years: 0,
       });
       syncDoctorFromList(docId, docName);
-      loadBoard(docId);
+      loadBoard(docId, savedShowAll);
     }
   }, [router]);
 
@@ -155,13 +169,14 @@ export function DoctorDeskView() {
     return norm(t.doctor_name || '') === norm(doc.name || '');
   };
 
-  const loadBoard = async (explicitDocId?: string) => {
+  const loadBoard = async (explicitDocId?: string, explicitShowAll?: boolean) => {
     try {
+      const useAll = explicitShowAll !== undefined ? explicitShowAll : showAllPatientsRef.current;
       const targetDocId =
         explicitDocId ||
         doctor?.id ||
         (typeof window !== 'undefined' ? localStorage.getItem('user_id') || '' : '');
-      const data = await fetchQueueBoard(targetDocId || undefined);
+      const data = await fetchQueueBoard(useAll ? undefined : (targetDocId || undefined));
       setBoardData(data);
     } catch (e) {
       console.error(e);
@@ -196,16 +211,16 @@ export function DoctorDeskView() {
   useEffect(() => {
     if (!doctor?.id) return;
     const activeDocId = doctor.id;
-    loadBoard(activeDocId);
+    loadBoard(activeDocId, showAllPatients);
     loadSyncStatus();
     const interval = setInterval(() => {
-      loadBoard(activeDocId);
+      loadBoard(activeDocId, showAllPatientsRef.current);
       loadSyncStatus();
       const docName = typeof window !== 'undefined' ? localStorage.getItem('user_name') : null;
       syncDoctorFromList(activeDocId, docName);
     }, 5000);
     return () => clearInterval(interval);
-  }, [doctor?.id]);
+  }, [doctor?.id, showAllPatients]);
 
   useEffect(() => {
     if (workspaceRef.current) {
@@ -245,7 +260,11 @@ export function DoctorDeskView() {
     if (!doctor || !isPresent) return;
     setLoading(true);
     try {
-      const called = await callNextPatient(doctor.id, doctor.room_number || '');
+      const ownWait = (boardData?.waiting_queue || []).find((t) => ticketMatchesDoctor(t, doctor));
+      const fallbackTop = showAllPatientsRef.current ? (boardData?.waiting_queue || [])[0] : undefined;
+      const targetDocId = ownWait ? doctor.id : (fallbackTop?.doctor_id || doctor.id);
+      const targetRoom = ownWait ? (doctor.room_number || '') : (fallbackTop?.room_number || doctor.room_number || '');
+      const called = await callNextPatient(targetDocId, targetRoom);
       if (!called) {
         setNotifyMsg('Could not call next patient — verify waiting queue or server connection.');
         await loadBoard(doctor.id);
@@ -330,6 +349,19 @@ export function DoctorDeskView() {
     }
   };
 
+  const handleRequeueWaiting = async (ticketId: string) => {
+    if (!isPresent) return;
+    setLoading(true);
+    try {
+      await updateTicketStatus(ticketId, 'WAITING');
+      setActiveConsultId((prev) => (prev === ticketId ? null : prev));
+      setNotifyMsg('Patient moved back to WAITING queue.');
+      await loadBoard();
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSendNotification = async (ticketId: string) => {
     if (!isPresent) return;
     setNotifyMsg('Sending 5-min WhatsApp alert...');
@@ -381,26 +413,45 @@ export function DoctorDeskView() {
     );
   }
 
-  const doctorWaitingQueue = (boardData.waiting_queue || []).filter((t: QueueTicket) =>
-    ticketMatchesDoctor(t, doctor)
-  );
-  const nowCallingPatient = ticketMatchesDoctor(boardData.now_calling, doctor)
+  const doctorWaitingQueue = showAllPatients
+    ? (boardData.waiting_queue || [])
+    : (boardData.waiting_queue || []).filter((t: QueueTicket) => ticketMatchesDoctor(t, doctor));
+  const nowCallingPatient = (
+    showAllPatients
+      ? Boolean(boardData.now_calling)
+      : ticketMatchesDoctor(boardData.now_calling, doctor)
+  )
     ? boardData.now_calling
     : null;
   const inConsultationPatient = !nowCallingPatient && activeConsultId
     ? (boardData.recently_called || []).find(
-        (t: QueueTicket) => t.ticket_id === activeConsultId && t.status === 'IN_CONSULTATION' && ticketMatchesDoctor(t, doctor)
+        (t: QueueTicket) =>
+          t.ticket_id === activeConsultId &&
+          t.status === 'IN_CONSULTATION' &&
+          (showAllPatients || ticketMatchesDoctor(t, doctor))
       ) || null
     : null;
   const currentPatient = nowCallingPatient || inConsultationPatient;
 
+  const allBoardPool: QueueTicket[] = [
+    ...(boardData.now_calling ? [boardData.now_calling] : []),
+    ...(boardData.active_calls || []),
+    ...(boardData.recently_called || []),
+    ...doctorWaitingQueue,
+    ...(boardData.skipped_no_shows || []),
+  ];
+  const uniqueAllPatients: QueueTicket[] = Array.from(
+    new Map(allBoardPool.map((t) => [t.ticket_id, t])).values()
+  );
+  const displayedQueueRows: QueueTicket[] = showAllPatients
+    ? uniqueAllPatients
+    : doctorWaitingQueue;
+
   const explicitSelectedPatient = selectedTicketId
-    ? ([currentPatient, ...doctorWaitingQueue, ...(boardData.recently_called || [])].find(
-        (t) => t && t.ticket_id === selectedTicketId
-      ) as QueueTicket | undefined) || null
+    ? (uniqueAllPatients.find((t) => t.ticket_id === selectedTicketId) || null)
     : null;
   const inspectedPatient: QueueTicket | null =
-    explicitSelectedPatient || currentPatient || doctorWaitingQueue[0] || null;
+    explicitSelectedPatient || currentPatient || doctorWaitingQueue[0] || uniqueAllPatients[0] || null;
 
   const getSyncBadge = (t: QueueTicket) => {
     const syncedOk = Boolean(t.synced) && Boolean(syncStatus.supabase_connected);
@@ -634,6 +685,8 @@ export function DoctorDeskView() {
               doctor={doctor}
               doctors={allDoctors}
               departments={allDepartments}
+              showAllPatients={showAllPatients}
+              onToggleShowAllPatients={toggleShowAllPatients}
               isSyncing={isSyncing}
               disabled={!isPresent}
               compact={callPanelCollapsed}
@@ -989,7 +1042,7 @@ export function DoctorDeskView() {
                           </div>
                         </div>
 
-                        {(p.promotion_note || p.diagnosis || p.prescription || p.doctor_notes || ocrSymptoms.length > 0 || ocrMeds.length > 0 || (p.combos_selected && p.combos_selected.length > 0)) && (
+                        {(p.extra_notes || p.promotion_note || p.diagnosis || p.prescription || p.doctor_notes || ocrSymptoms.length > 0 || ocrMeds.length > 0 || (p.combos_selected && p.combos_selected.length > 0)) && (
                           <div style={{
                             marginTop: 10,
                             paddingTop: 10,
@@ -1000,6 +1053,11 @@ export function DoctorDeskView() {
                             fontFamily: "'Space Grotesk'",
                             fontSize: 12,
                           }}>
+                            {p.extra_notes && (
+                              <div style={{ color: '#7dd3fc' }}>
+                                <strong>Extra Notes:</strong> {p.extra_notes}
+                              </div>
+                            )}
                             {p.promotion_note && <div style={{ color: '#fbbf24' }}>{p.promotion_note}</div>}
                             {p.combos_selected && p.combos_selected.length > 0 && (
                               <div style={{ color: '#cbd5e1' }}><strong>Packages:</strong> {p.combos_selected.join(', ')}</div>
@@ -1016,29 +1074,97 @@ export function DoctorDeskView() {
                           </div>
                         )}
 
-                        {p.status === 'WAITING' && !isActiveCall && (
-                          <button
-                            type="button"
-                            disabled={loading || !isPresent}
-                            onClick={() => handleCallSpecific(p.ticket_id)}
-                            style={{
-                              width: '100%',
-                              marginTop: 12,
-                              padding: '8px 12px',
-                              borderRadius: 6,
-                              background: 'rgba(217, 22, 54, 0.16)',
-                              border: '1px solid rgba(217, 22, 54, 0.55)',
-                              color: '#ff8da1',
-                              fontFamily: "'Space Grotesk'",
-                              fontSize: 12,
-                              fontWeight: 800,
-                              letterSpacing: '.06em',
-                              cursor: !isPresent || loading ? 'not-allowed' : 'pointer',
-                            }}
-                          >
-                            CALL THIS PATIENT NOW
-                          </button>
-                        )}
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 12 }}>
+                          {p.status === 'WAITING' && !isActiveCall && (
+                            <button
+                              type="button"
+                              disabled={loading || !isPresent}
+                              onClick={() => handleCallSpecific(p.ticket_id)}
+                              style={{
+                                flex: 1,
+                                minWidth: 120,
+                                padding: '8px 10px',
+                                borderRadius: 6,
+                                background: 'rgba(217, 22, 54, 0.16)',
+                                border: '1px solid rgba(217, 22, 54, 0.55)',
+                                color: '#ff8da1',
+                                fontFamily: "'Space Grotesk'",
+                                fontSize: 11.5,
+                                fontWeight: 800,
+                                letterSpacing: '.06em',
+                                cursor: !isPresent || loading ? 'not-allowed' : 'pointer',
+                              }}
+                            >
+                              CALL THIS PATIENT
+                            </button>
+                          )}
+                          {(p.status === 'NOW_CALLING' || p.status === 'WAITING') && (
+                            <button
+                              type="button"
+                              disabled={loading || !isPresent}
+                              onClick={() => handleMarkPresent(p.ticket_id)}
+                              style={{
+                                flex: 1,
+                                minWidth: 100,
+                                padding: '8px 10px',
+                                borderRadius: 6,
+                                background: 'rgba(52, 199, 89, 0.16)',
+                                border: '1px solid rgba(52, 199, 89, 0.5)',
+                                color: '#34c759',
+                                fontFamily: "'Space Grotesk'",
+                                fontSize: 11.5,
+                                fontWeight: 800,
+                                cursor: !isPresent || loading ? 'not-allowed' : 'pointer',
+                              }}
+                            >
+                              IN CONSULT
+                            </button>
+                          )}
+                          {(p.status === 'IN_CONSULTATION' || p.status === 'NOW_CALLING') && (
+                            <button
+                              type="button"
+                              disabled={loading || !isPresent}
+                              onClick={() => handleMarkCompleted(p.ticket_id)}
+                              style={{
+                                flex: 1,
+                                minWidth: 100,
+                                padding: '8px 10px',
+                                borderRadius: 6,
+                                background: 'rgba(56, 151, 255, 0.16)',
+                                border: '1px solid rgba(56, 151, 255, 0.5)',
+                                color: '#7dd3fc',
+                                fontFamily: "'Space Grotesk'",
+                                fontSize: 11.5,
+                                fontWeight: 800,
+                                cursor: !isPresent || loading ? 'not-allowed' : 'pointer',
+                              }}
+                            >
+                              COMPLETE
+                            </button>
+                          )}
+                          {(p.status === 'SKIPPED' || p.status === 'REJECTED' || p.status === 'IN_CONSULTATION') && (
+                            <button
+                              type="button"
+                              disabled={loading || !isPresent}
+                              onClick={() => handleRequeueWaiting(p.ticket_id)}
+                              style={{
+                                flex: 1,
+                                minWidth: 100,
+                                padding: '8px 10px',
+                                borderRadius: 6,
+                                background: 'rgba(255, 214, 10, 0.14)',
+                                border: '1px solid rgba(255, 214, 10, 0.45)',
+                                color: '#ffd60a',
+                                fontFamily: "'Space Grotesk'",
+                                fontSize: 11.5,
+                                fontWeight: 800,
+                                cursor: !isPresent || loading ? 'not-allowed' : 'pointer',
+                              }}
+                            >
+                              REQUEUE
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {/* Documents & Receipts Section in Left Panel */}
@@ -1280,7 +1406,7 @@ export function DoctorDeskView() {
                         background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.2)',
                         color: '#fff', borderRadius: 4,
                       }}>
-                        CALL {currentPatient.call_attempts || 1}/{currentPatient.max_calls || 5}
+                        CALL {currentPatient.call_attempts || 1}/{currentPatient.max_calls || 50}
                       </span>
                       <span style={{
                         fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, padding: '3px 8px',
@@ -1302,11 +1428,34 @@ export function DoctorDeskView() {
 
             {/* Queue Table */}
             <div style={{ flex: queueCollapsed ? '0 0 auto' : 1, overflow: 'auto', padding: '0 28px 28px', transition: 'flex 0.25s ease' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '20px 0 12px', borderBottom: '1px solid var(--border-color)', gap: 12 }}>
-                <span style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(15px, 1.6vw, 19px)', fontWeight: 700, letterSpacing: '.05em' }}>UPCOMING QUEUE</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '20px 0 12px', borderBottom: '1px solid var(--border-color)', gap: 12, flexWrap: 'wrap' }}>
+                <span style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(15px, 1.6vw, 19px)', fontWeight: 700, letterSpacing: '.05em' }}>
+                  {showAllPatients ? 'ALL HOSPITAL PATIENTS' : 'UPCOMING QUEUE'}
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <select
+                    data-testid="doctor-patient-scope-select"
+                    aria-label="Patient View Selector"
+                    value={showAllPatients ? 'all' : 'doctor'}
+                    onChange={(e) => toggleShowAllPatients(e.target.value === 'all')}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: 8,
+                      background: showAllPatients ? 'rgba(56, 151, 255, 0.16)' : 'var(--bg-card)',
+                      border: `1px solid ${showAllPatients ? 'rgba(100, 210, 255, 0.55)' : 'var(--border-color)'}`,
+                      color: showAllPatients ? '#7dd3fc' : 'var(--text-primary)',
+                      fontFamily: "'Space Grotesk'",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      outline: 'none',
+                    }}
+                  >
+                    <option value="doctor">My Doctor Queue</option>
+                    <option value="all">Show All Patients (All Doctors)</option>
+                  </select>
                   <span style={{ fontFamily: "'Space Grotesk'", fontSize: 'clamp(13px, 1.3vw, 17px)', color: 'var(--text-secondary)', padding: '3px 10px', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: 12 }}>
-                    {doctorWaitingQueue.length} waiting
+                    {showAllPatients ? `${displayedQueueRows.length} total` : `${doctorWaitingQueue.length} waiting`}
                   </span>
                   <button
                     type="button"
@@ -1361,7 +1510,10 @@ export function DoctorDeskView() {
               <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 8 }}>
                 <thead>
                   <tr>
-                    {['Token', 'Patient', 'Docs', 'Wait', 'Sync'].map((h) => (
+                    {(showAllPatients
+                      ? ['Token', 'Patient', 'Doctor / Dept', 'Status', 'Docs', 'Wait', 'Sync']
+                      : ['Token', 'Patient', 'Docs', 'Wait', 'Sync']
+                    ).map((h) => (
                       <th key={h} style={{
                         fontFamily: "'Space Grotesk'", fontSize: 'clamp(12px, 1.2vw, 15px)', fontWeight: 700,
                         color: 'var(--text-secondary)', letterSpacing: '.1em',
@@ -1372,7 +1524,7 @@ export function DoctorDeskView() {
                   </tr>
                 </thead>
                 <tbody>
-                  {doctorWaitingQueue.map((t: QueueTicket) => {
+                  {displayedQueueRows.map((t: QueueTicket) => {
                     const isSelectedRow = inspectedPatient?.ticket_id === t.ticket_id;
                     const docCount = Array.isArray(t.attached_docs) ? t.attached_docs.length : 0;
                     const syncBadge = getSyncBadge(t);
@@ -1388,7 +1540,32 @@ export function DoctorDeskView() {
                         }}
                       >
                         <td style={{ padding: '12px', fontFamily: "'Space Grotesk'", fontSize: 'clamp(14px, 1.4vw, 17px)', fontWeight: 700 }}>{t.token_number}</td>
-                        <td style={{ padding: '12px', fontFamily: "'Space Grotesk'", fontSize: 'clamp(14px, 1.4vw, 17px)', color: isSelectedRow ? '#fff' : 'var(--text-secondary)' }}>{t.patient_name}</td>
+                        <td style={{ padding: '12px', fontFamily: "'Space Grotesk'", fontSize: 'clamp(14px, 1.4vw, 17px)', color: isSelectedRow ? '#fff' : 'var(--text-secondary)' }}>
+                          <div>{t.patient_name}</div>
+                          {t.extra_notes && (
+                            <div style={{ fontSize: 11, color: '#7dd3fc', marginTop: 2 }}>
+                              Note: {t.extra_notes}
+                            </div>
+                          )}
+                        </td>
+                        {showAllPatients && (
+                          <td style={{ padding: '12px', fontFamily: "'Space Grotesk'", fontSize: 12, color: '#cbd5e1' }}>
+                            <div style={{ fontWeight: 700 }}>{t.doctor_name || 'Duty Specialist'}</div>
+                            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{t.department_name} • {t.room_number}</div>
+                          </td>
+                        )}
+                        {showAllPatients && (
+                          <td style={{ padding: '12px', fontFamily: "'Space Grotesk'", fontSize: 11, fontWeight: 800 }}>
+                            <span style={{
+                              padding: '2px 7px',
+                              borderRadius: 5,
+                              background: t.status === 'NOW_CALLING' ? 'rgba(217,22,54,0.2)' : t.status === 'IN_CONSULTATION' ? 'rgba(52,199,89,0.2)' : 'rgba(255,255,255,0.08)',
+                              color: t.status === 'NOW_CALLING' ? '#ff8da1' : t.status === 'IN_CONSULTATION' ? '#34c759' : '#ffd60a',
+                            }}>
+                              {t.status}
+                            </span>
+                          </td>
+                        )}
                         <td style={{ padding: '12px', fontFamily: "'Space Grotesk'", fontSize: 12, color: docCount > 0 ? '#7cc4ff' : 'var(--text-secondary)' }}>
                           {docCount > 0 ? `${docCount} file(s)` : '—'}
                         </td>

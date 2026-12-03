@@ -24,8 +24,12 @@ import json
 from collections import deque
 from datetime import datetime
 
-if sys.stdout.encoding.lower() != 'utf-8' and hasattr(sys.stdout, 'reconfigure'):
-    sys.stdout.reconfigure(encoding='utf-8')
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, 'reconfigure'):
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:
+            pass
 
 # -- REKOV credits banner -----------------------------------------------------
 try:
@@ -261,6 +265,8 @@ def _record_crash_diagnostics(proc: subprocess.Popen, rc: int) -> None:
 def _spawn(cmd, cwd: str, name: str):
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"]        = "1"
+    env["PYTHONIOENCODING"]        = "utf-8"
+    env["PYTHONUTF8"]              = "1"
     env["NEXT_TELEMETRY_DISABLED"] = "1"
     env["KMP_DUPLICATE_LIB_OK"]    = "TRUE"
     env.setdefault("OMP_NUM_THREADS", "1")

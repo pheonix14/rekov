@@ -645,38 +645,6 @@ export function MediVERSENav({
                 )}
               </div>
 
-              {/* Listen 24/7 (Always-On Wake Mic & Face Prompt Toggle) */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, paddingTop: 16, borderTop: `1px solid ${borderColor}` }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingRight: 10 }}>
-                  <span style={{ fontFamily: "'Space Grotesk'", fontSize: 15, color: textColor }}>Listen 24/7</span>
-                  <span style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: mutedColor }}>
-                    {listen247
-                      ? 'Always-on wake listening & camera auto-prompt enabled.'
-                      : 'Manual mic only (disables background "yes yes yes" / "stop stop stop" wakeups).'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={listen247}
-                  onClick={handleListen247Toggle}
-                  style={{
-                    background: listen247 ? 'rgba(0,230,118,0.16)' : 'rgba(255,255,255,0.04)',
-                    border: `1px solid ${listen247 ? '#00e676' : borderColor}`,
-                    color: listen247 ? '#00e676' : mutedColor,
-                    padding: '4px 12px',
-                    fontSize: 13,
-                    fontFamily: "'Space Grotesk'",
-                    borderRadius: 4,
-                    cursor: 'pointer',
-                    fontWeight: 700,
-                    minWidth: 56,
-                  }}
-                >
-                  {listen247 ? 'ON' : 'OFF'}
-                </button>
-              </div>
-
               {/* Gestures */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, paddingTop: 16, borderTop: `1px solid ${borderColor}` }}>
                 <span style={{ fontFamily: "'Space Grotesk'", fontSize: 15, color: textColor }}>Gestures</span>

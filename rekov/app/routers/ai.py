@@ -502,6 +502,7 @@ def _collect_ticket_dossier(ticket_lookup: Optional[str] = None, doctor_id: Opti
             "triage_score": int(ticket.triage_score or 1),
             "combos": combos,
             "chief_complaint": chief_complaint,
+            "extra_notes": str(getattr(ticket, "extra_notes", None) or arch.get("extra_notes") or "").strip(),
             "promotion_note": str(ticket.promotion_note or "").strip(),
             "up_diag": up_diag,
             "up_rx": up_rx,
@@ -522,6 +523,8 @@ def _collect_ticket_dossier(ticket_lookup: Optional[str] = None, doctor_id: Opti
             f"Chief Complaint / Intake Notes: {chief_complaint or 'Not recorded at intake'}",
             f"Attached Documents ({len(doc_summaries)}): {' | '.join(doc_summaries[:3]) if doc_summaries else 'None'}",
         ]
+        if ticket_info["extra_notes"]:
+            short_lines.append(f"Patient Extra Notes: {ticket_info['extra_notes']}")
         if ticket_info["promotion_note"]:
             short_lines.append(f"Queue Note: {ticket_info['promotion_note']}")
         if up_diag:
@@ -629,6 +632,8 @@ def _build_copilot_brief(dossier: Dict[str, Any], ai_insight: Optional[str] = No
         intake_lines.append(f"• Chief Complaint / Intake: {ticket['chief_complaint']}")
     if ticket.get("combos"):
         intake_lines.append(f"• Requested Tests / Packages: {', '.join(ticket['combos'])}")
+    if ticket.get("extra_notes"):
+        intake_lines.append(f"• Patient Extra Notes: {ticket['extra_notes']}")
     if ticket.get("promotion_note"):
         intake_lines.append(f"• Queue Note: {ticket['promotion_note']}")
     if ticket.get("up_diag") or ticket.get("up_rx") or ticket.get("up_notes"):

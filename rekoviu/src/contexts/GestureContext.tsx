@@ -1,7 +1,15 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiBase } from '@/services/api';
+
+export interface PointerFrame {
+  x: number;
+  y: number;
+  pinching: boolean;
+}
+
+export type PointerListener = (frame: PointerFrame | null) => void;
 
 export interface AdvanceGestureTelemetry {
   detected: boolean;
@@ -20,6 +28,9 @@ interface GestureContextType {
   enabled: boolean;
   setEnabled: (val: boolean) => void;
   pointerPos: { x: number; y: number } | null;
+  pointerVisible: boolean;
+  subscribePointer: (listener: PointerListener) => () => void;
+  getPointerFrame: () => PointerFrame | null;
   isPinching: boolean;
   hasFace: boolean;
   status: GestureStatus;
@@ -48,6 +59,9 @@ const GestureContext = createContext<GestureContextType>({
   enabled: false,
   setEnabled: () => {},
   pointerPos: null,
+  pointerVisible: false,
+  subscribePointer: () => () => {},
+  getPointerFrame: () => null,
   isPinching: false,
   hasFace: false,
   status: 'off',
@@ -61,11 +75,49 @@ const GestureContext = createContext<GestureContextType>({
   getVideoElement: () => null,
 });
 
-// Smoothing factor for pointer (0 = no smoothing, 1 = frozen)
-const SMOOTH = 0.55;
+// Calm, precision-damped One-Euro adaptive filter + 60fps display interpolation constants
+const ONE_EURO_MIN_CUTOFF = 0.75;
+const ONE_EURO_BETA = 0.0018;
+const ONE_EURO_D_CUTOFF = 1.0;
+const EDGE_MARGIN = 0.02; // Full-frame reach with calm sensitivity
+const RENDER_FOLLOW_SPEED = 12; // Weighted, silky-smooth 60fps glide without snap jitter
+const DEADZONE_PX = 1.5;
 const GESTURE_STORAGE_KEY = 'MediVERSE_gesture_enabled';
 const ADVANCE_GESTURE_STORAGE_KEY = 'MediVERSE_advance_gesture';
 const PROXIMITY_STORAGE_KEY = 'MediVERSE_advance_gesture_distance';
+
+function lowPassAlpha(cutoffHz: number, dtSec: number): number {
+  const tau = 1 / (2 * Math.PI * cutoffHz);
+  return 1 / (1 + tau / Math.max(dtSec, 1e-4));
+}
+
+class OneEuroFilter1D {
+  private xPrev: number | null = null;
+  private dxPrev = 0;
+
+  reset() {
+    this.xPrev = null;
+    this.dxPrev = 0;
+  }
+
+  filter(x: number, dtSec: number): number {
+    if (this.xPrev === null) {
+      this.xPrev = x;
+      this.dxPrev = 0;
+      return x;
+    }
+    const safeDt = Math.max(dtSec, 1 / 240);
+    const dx = (x - this.xPrev) / safeDt;
+    const aD = lowPassAlpha(ONE_EURO_D_CUTOFF, safeDt);
+    const dxHat = aD * dx + (1 - aD) * this.dxPrev;
+    const cutoff = ONE_EURO_MIN_CUTOFF + ONE_EURO_BETA * Math.abs(dxHat);
+    const aX = lowPassAlpha(cutoff, safeDt);
+    const xHat = aX * x + (1 - aX) * this.xPrev;
+    this.xPrev = xHat;
+    this.dxPrev = dxHat;
+    return xHat;
+  }
+}
 
 export function estimateDistanceCm(faceRatio: number): number | null {
   if (!faceRatio || faceRatio <= 0.01) return null;
@@ -193,7 +245,7 @@ function applyScrollDelta(target: HTMLElement | null, scrollDelta: number): void
 
 export function GestureProvider({ children }: { children: React.ReactNode }) {
   const [enabled, setEnabledState] = useState(false);
-  const [pointerPos, setPointerPos] = useState<{ x: number; y: number } | null>(null);
+  const [pointerVisible, setPointerVisible] = useState(false);
   const [isPinching, setIsPinching] = useState(false);
   const [hasFace, setHasFace] = useState(false);
   const [status, setStatus] = useState<GestureStatus>('off');
@@ -208,10 +260,21 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
   const requestRef = useRef<number>();
   const isPinchingRef = useRef(false);
   const enabledRef = useRef(false);
+  const statusRef = useRef<GestureStatus>('off');
+  const hasFaceRef = useRef(false);
+  const pointerVisibleRef = useRef(false);
+  const previewOpenRef = useRef(false);
   const advanceGestureRef = useRef(false);
   const proximityThresholdRef = useRef(0.22);
   const manualToggleRef = useRef(false);
   const smoothPosRef = useRef<{ x: number; y: number } | null>(null);
+  const targetPosRef = useRef<{ x: number; y: number } | null>(null);
+  const renderPosRef = useRef<{ x: number; y: number } | null>(null);
+  const filterXRef = useRef(new OneEuroFilter1D());
+  const filterYRef = useRef(new OneEuroFilter1D());
+  const lastDetectTsRef = useRef<number>(0);
+  const lastRenderTsRef = useRef<number>(0);
+  const pointerListenersRef = useRef<Set<PointerListener>>(new Set());
   const frameCountRef = useRef(0);
   const clickCooldownRef = useRef(0);
   const pinchStableFramesRef = useRef(0);
@@ -223,6 +286,67 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
   const pinchModeRef = useRef<'empty' | 'interactive' | null>(null);
   const lastPinchYRef = useRef<number | null>(null);
   const scrollTargetRef = useRef<HTMLElement | null>(null);
+
+  const setStatusSafe = useCallback((next: GestureStatus) => {
+    if (statusRef.current !== next) {
+      statusRef.current = next;
+      setStatus(next);
+    }
+  }, []);
+
+  const setHasFaceSafe = useCallback((next: boolean) => {
+    if (hasFaceRef.current !== next) {
+      hasFaceRef.current = next;
+      setHasFace(next);
+    }
+  }, []);
+
+  const setPinchingSafe = useCallback((next: boolean) => {
+    if (isPinchingRef.current !== next) {
+      isPinchingRef.current = next;
+      setIsPinching(next);
+    }
+  }, []);
+
+  const setPointerVisibleSafe = useCallback((next: boolean) => {
+    if (pointerVisibleRef.current !== next) {
+      pointerVisibleRef.current = next;
+      setPointerVisible(next);
+    }
+  }, []);
+
+  const emitPointerFrame = useCallback((frame: PointerFrame | null) => {
+    pointerListenersRef.current.forEach((listener) => {
+      try {
+        listener(frame);
+      } catch {}
+    });
+  }, []);
+
+  const subscribePointer = useCallback((listener: PointerListener) => {
+    pointerListenersRef.current.add(listener);
+    if (renderPosRef.current) {
+      listener({
+        x: renderPosRef.current.x,
+        y: renderPosRef.current.y,
+        pinching: isPinchingRef.current,
+      });
+    } else {
+      listener(null);
+    }
+    return () => {
+      pointerListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const getPointerFrame = useCallback((): PointerFrame | null => {
+    if (!renderPosRef.current) return null;
+    return {
+      x: renderPosRef.current.x,
+      y: renderPosRef.current.y,
+      pinching: isPinchingRef.current,
+    };
+  }, []);
 
   const getVideoElement = useCallback(() => videoRef.current, []);
 
@@ -356,22 +480,28 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => { enabledRef.current = enabled; }, [enabled]);
   useEffect(() => { advanceGestureRef.current = advanceGesture; }, [advanceGesture]);
   useEffect(() => { proximityThresholdRef.current = proximityThreshold; }, [proximityThreshold]);
+  useEffect(() => { previewOpenRef.current = previewOpen; }, [previewOpen]);
 
   useEffect(() => {
     let active = true;
 
     async function init() {
       if (!enabled) return;
-      setStatus('loading');
+      setStatusSafe('loading');
 
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
           throw new Error("Camera API not available. Ensure HTTPS or localhost.");
         }
 
-        // 1. Get camera stream
+        // 1. Get camera stream (prefer 60fps when supported for ultra-low pointer latency)
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+          video: {
+            facingMode: 'user',
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 60, min: 24 },
+          }
         });
         if (!active) { stream.getTracks().forEach(t => t.stop()); return; }
 
@@ -399,7 +529,10 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
               delegate: "GPU"
             },
             runningMode: "VIDEO",
-            numHands: 1
+            numHands: 1,
+            minHandDetectionConfidence: 0.55,
+            minHandPresenceConfidence: 0.55,
+            minTrackingConfidence: 0.55,
           }),
           FaceDetector.createFromOptions(vision, {
             baseOptions: {
@@ -414,7 +547,8 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
         handLandmarkerRef.current = handLandmarker;
         faceDetectorRef.current = faceDetector;
 
-        setStatus('tracking');
+        setStatusSafe('tracking');
+        lastRenderTsRef.current = performance.now();
         detectLoop();
 
       } catch (err: any) {
@@ -429,25 +563,39 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
           console.info("[Gesture] Auto-start skipped (camera/model unavailable):", err?.message || err);
         }
         setEnabledState(false);
-        setStatus('off');
+        setStatusSafe('off');
       }
     }
 
     let lastVideoTime = -1;
+
+    const resetPointerTracking = () => {
+      smoothPosRef.current = null;
+      targetPosRef.current = null;
+      renderPosRef.current = null;
+      filterXRef.current.reset();
+      filterYRef.current.reset();
+      lastDetectTsRef.current = 0;
+      pinchModeRef.current = null;
+      lastPinchYRef.current = null;
+      scrollTargetRef.current = null;
+      pinchStableFramesRef.current = 0;
+      setPinchingSafe(false);
+      setPointerVisibleSafe(false);
+      emitPointerFrame(null);
+    };
 
     function detectLoop() {
       const video = videoRef.current;
       const handLandmarker = handLandmarkerRef.current;
 
       if (!video || !handLandmarker || !enabledRef.current) return;
-      if (video.readyState < 2) {
-        requestRef.current = requestAnimationFrame(detectLoop);
-        return;
-      }
+      const now = performance.now();
 
-      if (video.currentTime !== lastVideoTime) {
+      if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
         lastVideoTime = video.currentTime;
-        const now = performance.now();
+        const detectDt = lastDetectTsRef.current > 0 ? Math.min(0.1, Math.max(0.004, (now - lastDetectTsRef.current) / 1000)) : 1 / 30;
+        lastDetectTsRef.current = now;
         frameCountRef.current++;
 
         if (clickCooldownRef.current > 0) clickCooldownRef.current--;
@@ -458,8 +606,12 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
           const advOn = advanceGestureRef.current;
 
           // Run BlazeFace more frequently (~3rd frame) when Advance Gesture needs real-time distance gating
-          const faceInterval = advOn ? 3 : 12;
-          if (faceDetectorRef.current && (frameCountRef.current % faceInterval === 1 || !telemetryRef.current.detected && advOn && frameCountRef.current % 2 === 0)) {
+          const faceInterval = advOn ? 3 : 15;
+          if (
+            faceDetectorRef.current &&
+            (advOn || previewOpenRef.current || frameCountRef.current % faceInterval === 1) &&
+            (frameCountRef.current % faceInterval === 1 || (!telemetryRef.current.detected && advOn && frameCountRef.current % 2 === 0))
+          ) {
             try {
               const faceRes = faceDetectorRef.current.detectForVideo(video, now);
               const detections = faceRes?.detections || [];
@@ -486,7 +638,7 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
               }
 
               const detected = bestRatio > 0;
-              setHasFace(detected);
+              setHasFaceSafe(detected);
 
               const targetRatio = proximityThresholdRef.current;
               const withinNow = detected && bestRatio >= targetRatio;
@@ -508,7 +660,7 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
                 videoHeight: vh,
               };
               telemetryRef.current = nextTel;
-              if (now - lastTelemetryEmitRef.current > 85) {
+              if ((advOn || previewOpenRef.current) && now - lastTelemetryEmitRef.current > 95) {
                 lastTelemetryEmitRef.current = now;
                 setTelemetry(nextTel);
               }
@@ -519,46 +671,79 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
 
           if (!allowHandTracking) {
             // Advance Gesture Lock: no close human controlling -> clear pointer & suppress all hand detection / clicks
-            setPointerPos(null);
-            smoothPosRef.current = null;
-            pinchModeRef.current = null;
-            lastPinchYRef.current = null;
-            scrollTargetRef.current = null;
-            pinchStableFramesRef.current = 0;
-            setIsPinching(false);
-            isPinchingRef.current = false;
-            telemetryRef.current = { ...telemetryRef.current, handDetected: false };
-            setStatus(telemetryRef.current.detected ? 'face_too_far' : 'no_face');
+            resetPointerTracking();
+            if (telemetryRef.current.handDetected) {
+              telemetryRef.current = { ...telemetryRef.current, handDetected: false };
+            }
+            setStatusSafe(telemetryRef.current.detected ? 'face_too_far' : 'no_face');
           } else {
             const handResults = handLandmarker.detectForVideo(video, now);
 
             if (handResults.landmarks && handResults.landmarks.length > 0) {
               const lm = handResults.landmarks[0];
-              setStatus('tracking');
-              telemetryRef.current = { ...telemetryRef.current, handDetected: true };
+              setStatusSafe('tracking');
+              if (!telemetryRef.current.handDetected) {
+                telemetryRef.current = { ...telemetryRef.current, handDetected: true };
+              }
 
               const indexTip = lm[8];
+              const indexDip = lm[7];
               const thumbTip = lm[4];
+              const wrist = lm[0];
+              const middleMcp = lm[9];
 
-              const rawX = (1 - indexTip.x) * window.innerWidth;
-              const rawY = indexTip.y * window.innerHeight;
+              // Blend fingertip (75%) with DIP joint (25%) to eliminate fingertip curl/jitter noise
+              const aimX = indexTip.x * 0.75 + indexDip.x * 0.25;
+              const aimY = indexTip.y * 0.75 + indexDip.y * 0.25;
 
-              if (smoothPosRef.current) {
-                smoothPosRef.current = {
-                  x: smoothPosRef.current.x * SMOOTH + rawX * (1 - SMOOTH),
-                  y: smoothPosRef.current.y * SMOOTH + rawY * (1 - SMOOTH),
-                };
-              } else {
-                smoothPosRef.current = { x: rawX, y: rawY };
-              }
-              setPointerPos({ ...smoothPosRef.current });
+              // Map active camera region to full viewport
+              const span = 1 - EDGE_MARGIN * 2;
+              const normX = Math.max(0, Math.min(1, (1 - aimX - EDGE_MARGIN) / span));
+              const normY = Math.max(0, Math.min(1, (aimY - EDGE_MARGIN) / span));
+              const rawX = normX * window.innerWidth;
+              const rawY = normY * window.innerHeight;
 
+              // Scale-invariant pinch distance (normalized against palm size)
               const dx = indexTip.x - thumbTip.x;
               const dy = indexTip.y - thumbTip.y;
-              const dist = Math.sqrt(dx * dx + dy * dy);
+              const tipDist = Math.sqrt(dx * dx + dy * dy);
+              const palmDx = middleMcp.x - wrist.x;
+              const palmDy = middleMcp.y - wrist.y;
+              const palmSize = Math.max(0.08, Math.sqrt(palmDx * palmDx + palmDy * palmDy));
+              const pinchRatio = tipDist / palmSize;
 
               const wasPinching = isPinchingRef.current;
-              const nowPinching = wasPinching ? dist < 0.08 : dist < 0.06;
+              const nowPinching = wasPinching ? (pinchRatio < 0.46 || tipDist < 0.075) : (pinchRatio < 0.34 || tipDist < 0.055);
+              const prePinching = !wasPinching && (pinchRatio < 0.46 || tipDist < 0.072);
+
+              let fx = filterXRef.current.filter(rawX, detectDt);
+              let fy = filterYRef.current.filter(rawY, detectDt);
+
+              // Anti-dip stabilization: dampen micro-pull during pinch onset / interactive click
+              if (targetPosRef.current && (prePinching || (nowPinching && pinchModeRef.current === 'interactive'))) {
+                const holdBlend = pinchModeRef.current === 'interactive' ? 0.1 : 0.28;
+                fx = targetPosRef.current.x + (fx - targetPosRef.current.x) * holdBlend;
+                fy = targetPosRef.current.y + (fy - targetPosRef.current.y) * holdBlend;
+              } else if (targetPosRef.current) {
+                const moveDist = Math.hypot(fx - targetPosRef.current.x, fy - targetPosRef.current.y);
+                if (moveDist < DEADZONE_PX) {
+                  // Sub-threshold deadzone keeps pointer completely still when hovering
+                  fx = targetPosRef.current.x;
+                  fy = targetPosRef.current.y;
+                } else if (moveDist < 16) {
+                  // Precision micro-aim damping: slow, steady fine-targeting over buttons
+                  const precisionScale = 0.48 + (moveDist / 16) * 0.52;
+                  fx = targetPosRef.current.x + (fx - targetPosRef.current.x) * precisionScale;
+                  fy = targetPosRef.current.y + (fy - targetPosRef.current.y) * precisionScale;
+                }
+              }
+
+              targetPosRef.current = { x: fx, y: fy };
+              smoothPosRef.current = { x: fx, y: fy };
+              if (!renderPosRef.current) {
+                renderPosRef.current = { x: fx, y: fy };
+              }
+              setPointerVisibleSafe(true);
 
               if (nowPinching) {
                 pinchStableFramesRef.current++;
@@ -571,11 +756,9 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
                 ? pinchStableFramesRef.current === requiredPinchFrames
                 : nowPinching && !wasPinching;
 
-              if (fireClickNow) {
-                const hitEl = document.elementFromPoint(
-                  smoothPosRef.current.x,
-                  smoothPosRef.current.y
-                );
+              const clickPos = renderPosRef.current || targetPosRef.current;
+              if (fireClickNow && clickPos) {
+                const hitEl = document.elementFromPoint(clickPos.x, clickPos.y);
                 if (isInteractiveElement(hitEl)) {
                   pinchModeRef.current = 'interactive';
                   lastPinchYRef.current = null;
@@ -586,18 +769,18 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
                   }
                 } else {
                   pinchModeRef.current = 'empty';
-                  lastPinchYRef.current = smoothPosRef.current.y;
+                  lastPinchYRef.current = fx !== undefined ? fy : clickPos.y;
                   scrollTargetRef.current = findScrollableContainer(hitEl);
                 }
               } else if (nowPinching && wasPinching && pinchModeRef.current === 'empty') {
                 if (lastPinchYRef.current !== null) {
-                  const deltaY = smoothPosRef.current.y - lastPinchYRef.current;
-                  if (Math.abs(deltaY) > 1.5) {
-                    applyScrollDelta(scrollTargetRef.current, -deltaY * 2.5);
-                    lastPinchYRef.current = smoothPosRef.current.y;
+                  const deltaY = fy - lastPinchYRef.current;
+                  if (Math.abs(deltaY) > 0.6) {
+                    applyScrollDelta(scrollTargetRef.current, -deltaY * 2.2);
+                    lastPinchYRef.current = fy;
                   }
                 } else {
-                  lastPinchYRef.current = smoothPosRef.current.y;
+                  lastPinchYRef.current = fy;
                 }
               } else if (!nowPinching) {
                 pinchModeRef.current = null;
@@ -605,24 +788,32 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
                 scrollTargetRef.current = null;
               }
 
-              isPinchingRef.current = nowPinching;
-              setIsPinching(nowPinching);
+              setPinchingSafe(nowPinching);
             } else {
-              setPointerPos(null);
-              smoothPosRef.current = null;
-              pinchModeRef.current = null;
-              lastPinchYRef.current = null;
-              scrollTargetRef.current = null;
-              pinchStableFramesRef.current = 0;
-              setIsPinching(false);
-              isPinchingRef.current = false;
-              telemetryRef.current = { ...telemetryRef.current, handDetected: false };
-              setStatus(advOn ? 'face_detected' : 'tracking');
+              resetPointerTracking();
+              if (telemetryRef.current.handDetected) {
+                telemetryRef.current = { ...telemetryRef.current, handDetected: false };
+              }
+              setStatusSafe(advOn ? 'face_detected' : 'tracking');
             }
           }
         } catch (e) {
           console.error('[Gesture] Hand detection error:', e);
         }
+      }
+
+      // 60/120Hz display interpolation step — glides smoothly between webcam frames with zero React re-renders
+      const renderDt = lastRenderTsRef.current > 0 ? Math.min(0.05, Math.max(0.001, (now - lastRenderTsRef.current) / 1000)) : 1 / 60;
+      lastRenderTsRef.current = now;
+      if (targetPosRef.current && renderPosRef.current) {
+        const followAlpha = 1 - Math.exp(-renderDt * RENDER_FOLLOW_SPEED);
+        renderPosRef.current.x += (targetPosRef.current.x - renderPosRef.current.x) * followAlpha;
+        renderPosRef.current.y += (targetPosRef.current.y - renderPosRef.current.y) * followAlpha;
+        emitPointerFrame({
+          x: renderPosRef.current.x,
+          y: renderPosRef.current.y,
+          pinching: isPinchingRef.current,
+        });
       }
 
       requestRef.current = requestAnimationFrame(detectLoop);
@@ -637,21 +828,14 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
       }
       handLandmarkerRef.current = null;
       if (requestRef.current) cancelAnimationFrame(requestRef.current);
-      setPointerPos(null);
-      setIsPinching(false);
-      setHasFace(false);
-      isPinchingRef.current = false;
-      pinchModeRef.current = null;
-      lastPinchYRef.current = null;
-      scrollTargetRef.current = null;
-      smoothPosRef.current = null;
+      resetPointerTracking();
+      setHasFaceSafe(false);
       frameCountRef.current = 0;
-      pinchStableFramesRef.current = 0;
       faceGraceRef.current = 0;
       humanInZoneRef.current = false;
       telemetryRef.current = DEFAULT_TELEMETRY;
       setTelemetry(DEFAULT_TELEMETRY);
-      setStatus('off');
+      setStatusSafe('off');
     }
 
     return () => {
@@ -662,27 +846,49 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
       }
       if (requestRef.current) cancelAnimationFrame(requestRef.current);
     };
-  }, [enabled]);
+  }, [enabled, emitPointerFrame, setHasFaceSafe, setPinchingSafe, setPointerVisibleSafe, setStatusSafe]);
+
+  const contextValue = useMemo<GestureContextType>(
+    () => ({
+      enabled,
+      setEnabled,
+      pointerPos: null,
+      pointerVisible,
+      subscribePointer,
+      getPointerFrame,
+      isPinching,
+      hasFace,
+      status,
+      advanceGesture,
+      setAdvanceGesture,
+      proximityThreshold,
+      setProximityThreshold,
+      previewOpen,
+      setPreviewOpen,
+      telemetry,
+      getVideoElement,
+    }),
+    [
+      enabled,
+      setEnabled,
+      pointerVisible,
+      subscribePointer,
+      getPointerFrame,
+      isPinching,
+      hasFace,
+      status,
+      advanceGesture,
+      setAdvanceGesture,
+      proximityThreshold,
+      setProximityThreshold,
+      previewOpen,
+      telemetry,
+      getVideoElement,
+    ]
+  );
 
   return (
-    <GestureContext.Provider
-      value={{
-        enabled,
-        setEnabled,
-        pointerPos,
-        isPinching,
-        hasFace,
-        status,
-        advanceGesture,
-        setAdvanceGesture,
-        proximityThreshold,
-        setProximityThreshold,
-        previewOpen,
-        setPreviewOpen,
-        telemetry,
-        getVideoElement,
-      }}
-    >
+    <GestureContext.Provider value={contextValue}>
       {children}
     </GestureContext.Provider>
   );

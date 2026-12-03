@@ -621,8 +621,8 @@ async def upload_document(
 
 
 @router.get("/{session_id}/files/{filename}")
-def download_session_document(session_id: str, filename: str):
-    """Serve an uploaded patient document from local disk with path-traversal protection."""
+def download_session_document(session_id: str, filename: str, download: bool = False):
+    """Serve an uploaded patient document inline for preview (or as attachment when ?download=true)."""
     safe_sid = re.sub(r"[^a-zA-Z0-9._\-]", "", session_id or "")
     safe_name = os.path.basename(filename or "")
     if not safe_sid or not safe_name:
@@ -635,19 +635,30 @@ def download_session_document(session_id: str, filename: str):
         raise HTTPException(status_code=400, detail="Invalid document path")
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Document not found")
+
+    media_type, _ = mimetypes.guess_type(target.name)
+    if not media_type and target.suffix.lower() == ".pdf":
+        media_type = "application/pdf"
+    resolved_media_type = media_type or "application/octet-stream"
+    disp = "attachment" if download else "inline"
+
     # Read smaller documents atomically before returning 200 so concurrent deletions cannot crash ASGI streaming.
     try:
         if target.stat().st_size <= 25 * 1024 * 1024:
             payload = target.read_bytes()
-            media_type, _ = mimetypes.guess_type(target.name)
             return Response(
                 content=payload,
-                media_type=media_type or "application/octet-stream",
-                headers={"Content-Disposition": f'attachment; filename="{target.name}"'},
+                media_type=resolved_media_type,
+                headers={"Content-Disposition": f'{disp}; filename="{target.name}"'},
             )
     except (FileNotFoundError, OSError):
         raise HTTPException(status_code=404, detail="Document not found")
-    return FileResponse(str(target), filename=target.name)
+    return FileResponse(
+        str(target),
+        media_type=resolved_media_type,
+        filename=target.name,
+        content_disposition_type=disp,
+    )
 
 
 @router.get("/{session_id}/documents")

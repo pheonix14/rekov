@@ -249,6 +249,8 @@ def answer_status_with_qwen(
         pos_line = "Status: **COMPLETED** — Consultation finished."
     elif status == "SKIPPED":
         pos_line = "Status: **SKIPPED (No-Show)** — Please speak with the desk if you have arrived."
+    elif status == "REJECTED":
+        pos_line = "Status: **REJECTED (No Reply)** — Auto-rejected after 50 unanswered calls. Please book a new token."
     else:
         pos_detail = f" | Queue Pos: **#{pos}** ({ahead} ahead)" if pos else ""
         now_note = f" | Now Calling: **{now_tok}**" if now_tok else ""

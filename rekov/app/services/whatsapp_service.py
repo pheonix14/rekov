@@ -28,7 +28,40 @@ _WASENDER_QUOTA_STATE: dict[str, Any] = {
 }
 _DISPATCH_DEDUPE_LOCK = threading.Lock()
 _RECENT_TICKET_DISPATCH: dict[str, float] = {}
+_PENDING_RECEIPT_DISPATCH: dict[str, float] = {}
 _WA_BOT_INFO_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def mark_ticket_receipt_pending(ticket_id: Optional[str], ttl_seconds: float = 15.0) -> None:
+    """Prevent RSS NOW_CALLING alerts from stealing the WhatsApp rate-limit slot before receipt dispatch."""
+    tid = str(ticket_id or "").strip()
+    if not tid:
+        return
+    with _DISPATCH_DEDUPE_LOCK:
+        _PENDING_RECEIPT_DISPATCH[tid] = time.monotonic() + max(1.0, float(ttl_seconds))
+
+
+def clear_ticket_receipt_pending(ticket_id: Optional[str]) -> None:
+    tid = str(ticket_id or "").strip()
+    if not tid:
+        return
+    with _DISPATCH_DEDUPE_LOCK:
+        _PENDING_RECEIPT_DISPATCH.pop(tid, None)
+
+
+def is_ticket_receipt_pending(ticket_id: Optional[str]) -> bool:
+    tid = str(ticket_id or "").strip()
+    if not tid:
+        return False
+    now = time.monotonic()
+    with _DISPATCH_DEDUPE_LOCK:
+        deadline = _PENDING_RECEIPT_DISPATCH.get(tid)
+        if deadline is None:
+            return False
+        if now < deadline:
+            return True
+        _PENDING_RECEIPT_DISPATCH.pop(tid, None)
+        return False
 
 
 def mark_ticket_whatsapp_managed(ticket_id: Optional[str]) -> None:
@@ -1615,4 +1648,23 @@ def send_stepped_back_dm_async(ticket: Any, promoted_token: str) -> None:
     if not phone:
         return
     msg = build_stepped_back_message(ticket, promoted_token)
+    send_whatsapp_dm_async(phone, msg)
+
+
+def build_rejected_no_reply_message(ticket: Any) -> str:
+    patient_name = getattr(ticket, "patient_name", None) or "Patient"
+    token_number = getattr(ticket, "token_number", None) or "N/A"
+    max_calls = int(getattr(ticket, "max_calls", None) or 50)
+    return (
+        f"Rekov MediVERSE Update: Hello {patient_name}, your token {token_number} has been automatically "
+        f"rejected after {max_calls} calls with no reply.\n"
+        f"Reply 'hi' here if you would like to book a new appointment."
+    )
+
+
+def send_rejected_no_reply_dm_async(ticket: Any) -> None:
+    phone = getattr(ticket, "patient_phone", None)
+    if not phone:
+        return
+    msg = build_rejected_no_reply_message(ticket)
     send_whatsapp_dm_async(phone, msg)

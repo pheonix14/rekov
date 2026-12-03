@@ -61,6 +61,7 @@ class TicketModel(CsvModelBase):
     patient_gender = CsvColumn(str, nullable=True)
     session_id = CsvColumn(str, nullable=True)
     attached_docs = CsvColumn(str, nullable=False, default="[]")
+    extra_notes = CsvColumn(str, nullable=True, default="")
     status = CsvColumn(str, nullable=False, default="WAITING")
     priority_level = CsvColumn(str, nullable=False, default="STANDARD")
     triage_score = CsvColumn(int, nullable=False, default=1)
@@ -371,7 +372,7 @@ def init_db() -> None:
         _import_legacy_sqlite_if_needed(db)
         # Purge expired finished tickets (>24h old)
         now = datetime.utcnow()
-        finished = db.query(TicketModel).filter(TicketModel.status.in_(["COMPLETED", "CANCELLED", "SKIPPED"])).all()
+        finished = db.query(TicketModel).filter(TicketModel.status.in_(["COMPLETED", "CANCELLED", "SKIPPED", "REJECTED"])).all()
         expired_ids = [t.ticket_id for t in finished if t.expires_at and t.expires_at < now]
         if expired_ids:
             db.query(TicketModel).filter(TicketModel.ticket_id.in_(expired_ids)).delete(synchronize_session=False)

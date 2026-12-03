@@ -1,2 +1,2 @@
 state_key,last_promotion_event,last_call_event_json,updated_at
-default,Promoted #2 -> #1: Iyer Assigned (GEN-902) after B (GEN-902) marked No-Show,"{""type"": ""recall"", ""ticket_id"": ""tck-685a0a41"", ""token_number"": ""RX-171"", ""patient_name"": ""Rohan Verma"", ""call_attempt"": 5, ""max_calls"": 5, ""timestamp"": ""2026-12-02T18:53:31.517512""}",2026-12-02T20:32:51.473498
+default,,"{""type"": ""call_started"", ""ticket_id"": ""tck-c3666863"", ""token_number"": ""NEUR-101"", ""patient_name"": ""Raju Kalua"", ""call_attempt"": 1, ""max_calls"": 50, ""promotion_note"": null, ""timestamp"": ""2026-12-03T11:39:40.736233""}",2026-12-03T11:39:45.077660

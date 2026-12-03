@@ -450,31 +450,6 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
                 )}
               </div>
 
-              {/* Listen 24/7 Toggle */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, paddingTop: 16, borderTop: `1px solid ${borderColor}` }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingRight: 10 }}>
-                  <span style={{ fontFamily: "'Space Grotesk'", fontSize: 15, color: textColor }}>Listen 24/7</span>
-                  <span style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: mutedColor }}>
-                    {listen247 ? 'Background wake phrase & face prompt active.' : 'Manual mic only (background wake disabled).'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={listen247}
-                  onClick={handleListen247Toggle}
-                  style={{
-                    background: listen247 ? 'rgba(0,230,118,0.16)' : 'none',
-                    border: `1px solid ${listen247 ? '#00e676' : borderColor}`,
-                    color: listen247 ? '#00e676' : mutedColor,
-                    padding: '4px 12px', fontSize: 13, fontFamily: "'Space Grotesk'",
-                    borderRadius: 4, cursor: 'pointer', fontWeight: 700
-                  }}
-                >
-                  {listen247 ? 'ON' : 'OFF'}
-                </button>
-              </div>
-
               {/* Gestures */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, paddingTop: 16, borderTop: `1px solid ${borderColor}` }}>
                 <span style={{ fontFamily: "'Space Grotesk'", fontSize: 15, color: textColor }}>Gestures</span>

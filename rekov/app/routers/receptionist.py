@@ -134,6 +134,8 @@ class PatientUpdateRequest(BaseModel):
     patient_phone: Optional[str] = None
     patient_age: Optional[int] = None
     patient_gender: Optional[str] = None
+    extra_notes: Optional[str] = None
+    doctor_id: Optional[str] = None
     session_id: Optional[str] = None
     attached_docs: Optional[List[dict]] = None
 
@@ -379,7 +381,10 @@ def search_tickets(query: str = Query(..., min_length=1)):
 
 @router.put("/tickets/{ticket_id}/status", response_model=QueueTicket)
 def resolve_ticket(ticket_id: str, req: TicketStatusUpdate):
-    if req.status not in ["SUCCESS", "FAILED", "WAITING", "COMPLETED"]:
+    if req.status not in [
+        "SUCCESS", "FAILED", "WAITING", "COMPLETED",
+        "NOW_CALLING", "IN_CONSULTATION", "SKIPPED", "REJECTED", "CANCELLED",
+    ]:
         raise HTTPException(status_code=400, detail="Invalid status")
 
     prev_status = ""
@@ -426,6 +431,25 @@ def update_patient_details(ticket_id: str, req: PatientUpdateRequest):
             t.patient_age = req.patient_age
         if req.patient_gender is not None and req.patient_gender.strip():
             t.patient_gender = req.patient_gender.strip()
+        if req.extra_notes is not None:
+            t.extra_notes = req.extra_notes.strip() or None
+        if req.doctor_id is not None:
+            new_doc_id = req.doctor_id.strip()
+            if not new_doc_id:
+                t.doctor_id = None
+                t.doctor_name = "Duty Specialist"
+                t.room_number = "Desk A"
+            else:
+                doc_obj = queue_service.doctors.get(new_doc_id)
+                if doc_obj:
+                    t.doctor_id = doc_obj.id
+                    t.doctor_name = doc_obj.name
+                    t.room_number = doc_obj.room_number
+                    if doc_obj.department_id:
+                        t.department_id = doc_obj.department_id
+                        dep_obj = queue_service.departments.get(doc_obj.department_id)
+                        if dep_obj:
+                            t.department_name = dep_obj.name
         if req.session_id is not None and req.session_id.strip():
             t.session_id = req.session_id.strip()
         if req.attached_docs is not None:

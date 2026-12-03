@@ -130,6 +130,8 @@ def get_token_status(token: str):
         est_label = "Completed"
     elif t.status == "SKIPPED":
         est_label = "Marked No-Show / Skipped"
+    elif t.status == "REJECTED":
+        est_label = "Auto-Rejected (No Reply)"
     else:
         est_mins = max(2, (position - 1) * max(3, per_patient_wait // 2)) if position > 1 else max(2, per_patient_wait // 2)
         est_label = f"~{est_mins} min"

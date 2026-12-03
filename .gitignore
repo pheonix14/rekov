@@ -58,6 +58,7 @@ data/backup_offline/
 backup/
 *receipts_user/
 *receiptsour/
+data/whatsapp_manager/cloudflared.exe
 
 # TypeScript
 *.tsbuildinfo

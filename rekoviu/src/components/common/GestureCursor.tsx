@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { estimateDistanceCm, useGesture } from '@/contexts/GestureContext';
 import { AdvanceGesturePreviewModal } from './AdvanceGesturePreviewModal';
@@ -9,7 +9,21 @@ import { readStaffRole, StaffRole } from '@/services/staffAuth';
 export function GestureCursor() {
   const pathname = usePathname();
   const [staffRole, setStaffRole] = useState<StaffRole>(null);
-  const { enabled, setEnabled, pointerPos, isPinching, status, advanceGesture, proximityThreshold, telemetry } = useGesture();
+  const {
+    enabled,
+    setEnabled,
+    pointerVisible,
+    subscribePointer,
+    getPointerFrame,
+    isPinching,
+    status,
+    advanceGesture,
+    proximityThreshold,
+    telemetry,
+  } = useGesture();
+
+  const outerRingRef = useRef<HTMLDivElement | null>(null);
+  const innerDotRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const syncRole = () => setStaffRole(readStaffRole(pathname));
@@ -23,6 +37,27 @@ export function GestureCursor() {
       window.removeEventListener('focus', syncRole);
     };
   }, [pathname]);
+
+  useEffect(() => {
+    const applyFrame = (frame: { x: number; y: number; pinching: boolean } | null) => {
+      const ring = outerRingRef.current;
+      const dot = innerDotRef.current;
+      if (!ring || !dot) return;
+      if (!frame) {
+        ring.style.opacity = '0';
+        dot.style.opacity = '0';
+        return;
+      }
+      ring.style.opacity = '1';
+      dot.style.opacity = '1';
+      ring.style.transform = `translate3d(${frame.x - 20}px, ${frame.y - 20}px, 0) scale(${frame.pinching ? 0.85 : 1})`;
+      const dotScale = frame.pinching ? 0.72 : 1;
+      dot.style.transform = `translate3d(${frame.x - 7}px, ${frame.y - 7}px, 0) scale(${dotScale})`;
+    };
+
+    applyFrame(getPointerFrame());
+    return subscribePointer(applyFrame);
+  }, [getPointerFrame, subscribePointer, pointerVisible, enabled, status, staffRole]);
 
   if (staffRole === 'DOCTOR') {
     return null;
@@ -150,34 +185,51 @@ export function GestureCursor() {
         </div>
       )}
 
-      {/* Cursor Dot */}
-      {isTrackingActive && pointerPos && status === 'tracking' && (
+      {/* Cursor Dot (GPU-composited 60fps direct transform updates, zero React re-renders) */}
+      {isTrackingActive && pointerVisible && status === 'tracking' && (
         <>
           {/* Outer ring */}
-          <div style={{
-            position: 'fixed', top: 0, left: 0,
-            width: 40, height: 40, borderRadius: '50%',
-            border: `2px solid ${isPinching ? '#D91636' : 'rgba(255,45,85,0.4)'}`,
-            transform: `translate(${pointerPos.x - 20}px, ${pointerPos.y - 20}px)`,
-            transition: 'border-color 0.1s',
-            pointerEvents: 'none',
-            zIndex: 999999,
-            animation: isPinching ? 'cursor_ring 0.6s ease-out' : 'none'
-          }} />
+          <div
+            ref={outerRingRef}
+            style={{
+              position: 'fixed',
+              top: 0,
+              left: 0,
+              width: 40,
+              height: 40,
+              borderRadius: '50%',
+              border: `2px solid ${isPinching ? '#D91636' : 'rgba(255,45,85,0.45)'}`,
+              transform: 'translate3d(-100px, -100px, 0)',
+              willChange: 'transform, opacity',
+              transition: 'border-color 0.12s ease',
+              pointerEvents: 'none',
+              zIndex: 999999,
+              opacity: 0,
+              animation: isPinching ? 'cursor_ring 0.6s ease-out' : 'none',
+            }}
+          />
           {/* Inner dot */}
-          <div style={{
-            position: 'fixed', top: 0, left: 0,
-            width: isPinching ? 10 : 14, height: isPinching ? 10 : 14,
-            borderRadius: '50%',
-            backgroundColor: isPinching ? '#fff' : '#D91636',
-            transform: `translate(${pointerPos.x - (isPinching ? 5 : 7)}px, ${pointerPos.y - (isPinching ? 5 : 7)}px)`,
-            transition: 'width 0.1s, height 0.1s, background-color 0.1s',
-            pointerEvents: 'none',
-            zIndex: 1000000,
-            boxShadow: isPinching
-              ? '0 0 16px rgba(255,255,255,0.8)'
-              : '0 0 12px rgba(255,45,85,0.6)',
-          }} />
+          <div
+            ref={innerDotRef}
+            style={{
+              position: 'fixed',
+              top: 0,
+              left: 0,
+              width: 14,
+              height: 14,
+              borderRadius: '50%',
+              backgroundColor: isPinching ? '#fff' : '#D91636',
+              transform: 'translate3d(-100px, -100px, 0)',
+              willChange: 'transform, opacity',
+              transition: 'background-color 0.1s ease',
+              pointerEvents: 'none',
+              zIndex: 1000000,
+              opacity: 0,
+              boxShadow: isPinching
+                ? '0 0 16px rgba(255,255,255,0.85)'
+                : '0 0 12px rgba(255,45,85,0.6)',
+            }}
+          />
         </>
       )}
       {/* Live Advance Gesture Distance & Calibration Preview */}

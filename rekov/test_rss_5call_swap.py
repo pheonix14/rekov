@@ -86,52 +86,83 @@ class TestRss5CallSwap(unittest.TestCase):
     def setUpClass(cls):
         cls.client = TestClient(app)
 
+    @patch("app.services.whatsapp_service.send_rejected_no_reply_dm_async")
     @patch("app.services.whatsapp_service.send_stepped_back_dm_async")
     @patch("app.services.whatsapp_service.send_now_calling_dm_async")
-    def test_auto_timer_5_calls_rotates_1234_to_2134(self, mock_call_dm, mock_step_dm):
-        model = RSSRankingModel(RSSConfig(max_calls=5, call_interval_seconds=90))
+    def test_auto_timer_50_calls_without_reply_rejects_and_promotes(
+        self, mock_call_dm, mock_step_dm, mock_reject_dm
+    ):
+        self.assertEqual(RSSConfig().max_calls, 50)
+        model = RSSRankingModel(RSSConfig(max_calls=50, call_interval_seconds=90))
         t0 = datetime.utcnow()
         _seed_four_tickets(t0)
 
-        # Calls 2, 3, 4, 5 as each 90s interval expires
-        for expected_attempt in range(2, 6):
+        # Calls 2..50 as each 90s interval expires
+        for expected_attempt in range(2, 51):
             res = model.evaluate_cycle(now_utc=t0 + timedelta(seconds=90 * (expected_attempt - 1)))
             self.assertTrue(res["changed"])
             self.assertEqual(res["now_calling_token"], "GEN-101")
             self.assertEqual(res["events"][0]["call_attempt"], expected_attempt)
 
-        # After Call 5 expires without arrival -> swap GEN-101 and GEN-102: 2 1 3 4
-        swap_res = model.evaluate_cycle(now_utc=t0 + timedelta(seconds=90 * 5))
-        self.assertEqual(swap_res["now_calling_token"], "GEN-102")
-        self.assertEqual(swap_res["stepped_back_token"], "GEN-101")
-        self.assertIsNone(swap_res["skipped_token"])
+        # After Call 50 expires without reply -> auto-reject GEN-101 and promote GEN-102
+        reject_res = model.evaluate_cycle(now_utc=t0 + timedelta(seconds=90 * 50))
+        self.assertEqual(reject_res["now_calling_token"], "GEN-102")
+        self.assertEqual(reject_res["skipped_token"], "GEN-101")
+        self.assertIsNone(reject_res["stepped_back_token"])
 
-        # Subsequent ticks must preserve 2 1 3 4 order
-        model.evaluate_cycle(now_utc=t0 + timedelta(seconds=90 * 5 + 15))
         db = SessionLocal()
         try:
+            rejected = db.query(TicketModel).filter(TicketModel.token_number == "GEN-101").one()
             now_calling = db.query(TicketModel).filter(TicketModel.status == "NOW_CALLING").one()
-            waiting = (
-                db.query(TicketModel)
-                .filter(TicketModel.status == "WAITING")
-                .order_by(TicketModel.rss_rank.asc())
-                .all()
-            )
-            order = [now_calling.token_number] + [w.token_number for w in waiting]
-            self.assertEqual(order, ["GEN-102", "GEN-101", "GEN-103", "GEN-104"])
-            self.assertEqual(waiting[0].no_show_count, 1)
-            self.assertEqual(waiting[0].rss_rank, 2)
+            self.assertEqual(rejected.status, "REJECTED")
+            self.assertIsNone(rejected.next_call_at)
+            self.assertEqual(rejected.rss_rank, 0)
+            self.assertIn("Auto-rejected", rejected.promotion_note or "")
+            self.assertEqual(now_calling.token_number, "GEN-102")
         finally:
             db.close()
 
         self.assertGreaterEqual(mock_call_dm.call_count, 1)
-        mock_step_dm.assert_called_once()
-        self.assertEqual(mock_step_dm.call_args[0][0].token_number, "GEN-101")
-        self.assertEqual(mock_step_dm.call_args[0][1], "GEN-102")
+        mock_step_dm.assert_not_called()
+        mock_reject_dm.assert_called_once()
+        self.assertEqual(mock_reject_dm.call_args[0][0].token_number, "GEN-101")
+
+    @patch("rekovbot.whatsapp.router.send_whatsapp_dm")
+    @patch("app.services.whatsapp_service.send_rejected_no_reply_dm_async")
+    @patch("app.services.whatsapp_service.send_now_calling_dm_async")
+    def test_whatsapp_reply_stops_50_call_auto_reject_timer(
+        self, mock_call_dm, mock_reject_dm, mock_wa_dm
+    ):
+        from rss import rss_model
+        from rekovbot.whatsapp.router import process_whatsapp_message
+
+        t0 = datetime.utcnow()
+        _seed_four_tickets(t0)
+
+        # Simulate WhatsApp reply from GEN-101 (9876543210)
+        reply = process_whatsapp_message("919876543210@s.whatsapp.net", "ok")
+        self.assertIn("Confirmed!", reply)
+        self.assertIn("GEN-101", reply)
+        mock_wa_dm.assert_called_once()
+
+        # Advance far past 50 * 90s; patient must stay NOW_CALLING and NOT be recalled or rejected
+        tick = rss_model.evaluate_cycle(now_utc=t0 + timedelta(seconds=90 * 60))
+        self.assertEqual(tick.get("events"), [])
+        mock_reject_dm.assert_not_called()
+
+        db = SessionLocal()
+        try:
+            t1 = db.query(TicketModel).filter(TicketModel.token_number == "GEN-101").one()
+            self.assertEqual(t1.status, "NOW_CALLING")
+            self.assertEqual(t1.call_attempts, 1)
+            self.assertIsNone(t1.next_call_at)
+            self.assertTrue((t1.promotion_note or "").startswith("Patient replied"))
+        finally:
+            db.close()
 
     @patch("app.services.whatsapp_service.send_stepped_back_dm_async")
     @patch("app.services.whatsapp_service.send_now_calling_dm_async")
-    def test_api_real_queue_recall_5_times_swaps_to_2134(self, mock_call_dm, mock_step_dm):
+    def test_api_real_queue_recall_50_times_swaps_to_2134(self, mock_call_dm, mock_step_dm):
         # Demo route must be removed
         demo_res = self.client.post("/api/v1/rss/demo-1234", json={"clear_existing": True})
         self.assertEqual(demo_res.status_code, 404)
@@ -146,13 +177,13 @@ class TestRss5CallSwap(unittest.TestCase):
 
         t1_id = ids[0]
 
-        # Call 2/5 -> 5/5
-        for attempt in range(2, 6):
+        # Call 2/50 -> 50/50
+        for attempt in range(2, 51):
             rec = self.client.post(f"/api/v1/rss/recall/{t1_id}")
             self.assertEqual(rec.status_code, 200)
             self.assertEqual(rec.json()["call_attempt"], attempt)
 
-        # Next recall after 5/5 promotes #2 (Asha Devi / GEN-102) -> #1 and moves #1 (Raju Verma / GEN-101) -> #2
+        # Manual recall past 50/50 triggers skip_and_promote (forced miss): #2 -> #1 and #1 -> #2
         rot = self.client.post(f"/api/v1/rss/recall/{t1_id}")
         self.assertEqual(rot.status_code, 200)
         self.assertEqual(rot.json()["status"], "swapped")
@@ -258,6 +289,77 @@ class TestRss5CallSwap(unittest.TestCase):
         b19 = self.client.get("/api/v1/queue/board?doctor_id=doc_19").json()
         self.assertIsNotNone(b19["now_calling"])
         self.assertEqual(b19["now_calling"]["token_number"], "ENT-101")
+
+    @patch("app.services.whatsapp_manager.send_registration_package_whatsapp", return_value={"ok": True, "status": "MOCKED"})
+    @patch("app.services.whatsapp_service.send_now_calling_dm_async")
+    @patch("app.services.queue_service.upload_receipt", return_value="")
+    def test_extra_notes_chat_flow_db_and_show_all_patients(self, _mock_up, _mock_call, _mock_wa):
+        from app.services.queue_service import queue_service
+
+        sid = "test-extra-notes-sess"
+        def chat(msg: str):
+            r = self.client.post(
+                "/api/v1/ai_voice/chat",
+                json={"session_id": sid, "message": msg, "screen_context": {"lang": "en"}},
+            )
+            self.assertEqual(r.status_code, 200)
+            return r.json()
+
+        r_hi = chat("hi")
+        if r_hi["intake_stage"] == "ASK_LANGUAGE":
+            r_menu = chat("1")
+            self.assertEqual(r_menu["intake_stage"], "MAIN_MENU")
+        else:
+            self.assertEqual(r_hi["intake_stage"], "MAIN_MENU")
+        self.assertEqual(chat("1")["intake_stage"], "ASK_NAME")
+        self.assertEqual(chat("Meera Joshi")["intake_stage"], "ASK_AGE")
+        self.assertEqual(chat("34")["intake_stage"], "ASK_PHONE")
+        self.assertEqual(chat("9876543210")["intake_stage"], "ASK_GENDER")
+        self.assertEqual(chat("Female")["intake_stage"], "CHOOSE_DOCTOR")
+        self.assertEqual(chat("1")["intake_stage"], "ASK_UPLOAD_DOCS")
+
+        r_notes = chat("Skip")
+        self.assertEqual(r_notes["intake_stage"], "ASK_EXTRA_NOTES")
+        self.assertEqual(r_notes["action"], "ASK_EXTRA_NOTES")
+
+        r_rev = chat("Allergic to sulfa drugs")
+        self.assertEqual(r_rev["intake_stage"], "REVIEW_DETAILS")
+        self.assertIn("Allergic to sulfa drugs", r_rev["reply"])
+        self.assertEqual(r_rev["action_data"]["extra_notes"], "Allergic to sulfa drugs")
+
+        r_done = chat("Confirm")
+        self.assertEqual(r_done["intake_stage"], "COMPLETED")
+        self.assertEqual(r_done["action"], "BOOK_TICKET")
+        tid = r_done["action_data"]["ticket_id"]
+
+        tck = queue_service.get_ticket(tid)
+        self.assertIsNotNone(tck)
+        self.assertEqual(tck.extra_notes, "Allergic to sulfa drugs")
+
+        # Show All Patients board (no doctor_id filter) must include ticket across all doctors
+        all_board = self.client.get("/api/v1/queue/board").json()
+        pool = (
+            ([all_board["now_calling"]] if all_board.get("now_calling") else [])
+            + all_board.get("active_calls", [])
+            + all_board.get("waiting_queue", [])
+        )
+        matched = next((x for x in pool if x["ticket_id"] == tid), None)
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched["extra_notes"], "Allergic to sulfa drugs")
+
+        # Receptionist edit updates extra_notes + doctor_id
+        upd = self.client.put(
+            f"/api/v1/receptionist/patients/{tid}",
+            json={"extra_notes": "Diabetic + Sulfa allergy", "doctor_id": "doc_2"},
+        )
+        self.assertEqual(upd.status_code, 200)
+        self.assertEqual(upd.json()["extra_notes"], "Diabetic + Sulfa allergy")
+        self.assertEqual(upd.json()["doctor_id"], "doc_2")
+
+        # Doctor Copilot brief includes Patient Extra Notes
+        brief = self.client.post("/api/v1/ai/doctor-copilot", json={"ticket_id": tid, "mode": "brief"})
+        self.assertEqual(brief.status_code, 200)
+        self.assertIn("Diabetic + Sulfa allergy", brief.json()["reply"])
 
 
 if __name__ == "__main__":
