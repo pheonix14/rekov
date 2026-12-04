@@ -77,11 +77,23 @@ export const CloudApiKeysPanel: React.FC = () => {
     setTimeout(() => setBanner(null), 5000);
   };
 
+const DEFAULT_VAULT_PLACEHOLDERS: Record<string, VaultEntry> = {
+  cloud_url: { id: 'cloud_url', label: 'Supabase Project URL', env_name: 'SUPABASE_URL', group: 'cloud', is_secret: false, value: '', configured: false },
+  cloud_key: { id: 'cloud_key', label: 'Supabase Service / Anon Key', env_name: 'SUPABASE_KEY', group: 'cloud', is_secret: true, value: '', configured: false },
+  hf_token: { id: 'hf_token', label: 'HuggingFace Token (Qwen / Whisper)', env_name: 'HF_TOKEN', group: 'ai', is_secret: true, value: '', configured: false },
+  groq_api_key: { id: 'groq_api_key', label: 'Groq API Key', env_name: 'GROQ_API_KEY', group: 'ai', is_secret: true, value: '', configured: false },
+  gemini_api_key: { id: 'gemini_api_key', label: 'Google Gemini API Key', env_name: 'GEMINI_API_KEY', group: 'ai', is_secret: true, value: '', configured: false },
+  openai_api_key: { id: 'openai_api_key', label: 'OpenAI API Key', env_name: 'OPENAI_API_KEY', group: 'ai', is_secret: true, value: '', configured: false },
+  telegram_bot_token: { id: 'telegram_bot_token', label: 'Telegram Bot Token', env_name: 'TELEGRAM_BOT_TOKEN', group: 'messaging', is_secret: true, value: '', configured: false },
+  whatsapp_token: { id: 'whatsapp_token', label: 'WhatsApp Cloud / WAHA Token', env_name: 'WHATSAPP_TOKEN', group: 'messaging', is_secret: true, value: '', configured: false },
+  whatsapp_phone_id: { id: 'whatsapp_phone_id', label: 'WhatsApp Phone Number ID', env_name: 'WHATSAPP_PHONE_ID', group: 'messaging', is_secret: false, value: '', configured: false },
+};
+
   const loadVault = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.get('/settings/api-vault');
-      const map: Record<string, VaultEntry> = res?.entries || {};
+      const map: Record<string, VaultEntry> = { ...DEFAULT_VAULT_PLACEHOLDERS, ...(res?.entries || {}) };
       const nextDrafts: Record<string, string> = {};
       Object.values(map).forEach((item) => {
         nextDrafts[item.id] = item.value ?? '';
@@ -92,7 +104,8 @@ export const CloudApiKeysPanel: React.FC = () => {
       setConfigPath(res?.config_path || 'config.json');
       setCloudReachable(Boolean(res?.cloud_reachable));
     } catch (err: any) {
-      showBanner('err', err?.message || 'Could not load API keys vault');
+      setEntries((prev) => (Object.keys(prev).length > 0 ? prev : DEFAULT_VAULT_PLACEHOLDERS));
+      showBanner('err', err?.message || 'Could not load API keys vault — showing placeholders');
     } finally {
       setLoading(false);
     }
