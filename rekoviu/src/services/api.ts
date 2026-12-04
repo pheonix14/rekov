@@ -656,22 +656,34 @@ export async function doctorCopilotChat(payload: {
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
 }): Promise<DoctorCopilotResponse> {
   const baseUrl = getApiBase();
-  const res = await fetchWithRetry(
-    `${baseUrl}/ai/doctor-copilot`,
-    {
-      method: 'POST',
-      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(payload),
-    },
-    2,
-    900,
-    true,
-  );
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(errText || `Qwen request failed (${res.status})`);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetchWithRetry(
+      `${baseUrl}/ai/doctor-copilot`,
+      {
+        method: 'POST',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      },
+      1,
+      600,
+      true,
+    );
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(errText || `Qwen request failed (${res.status})`);
+    }
+    return await res.json();
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Qwen timed out after 15s. Please try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
-  return await res.json();
 }
 
 export async function doctorCopilotUpload(

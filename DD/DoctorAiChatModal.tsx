@@ -56,12 +56,25 @@ export default function DoctorAiChatModal({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [isListening, setIsListening] = useState<boolean>(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const loadedTicketKeyRef = useRef<string>('');
+  const recognitionRef = useRef<any>(null);
 
   const activeTicketId = currentPatient?.ticket_id || '';
-  const patientDocsSignature = `${activeTicketId}::${currentPatient?.attached_docs?.length || 0}`;
+  const patientDocsSignature = [
+    activeTicketId,
+    currentPatient?.status || '',
+    currentPatient?.attached_docs?.length || 0,
+    currentPatient?.extra_notes || '',
+    currentPatient?.diagnosis || '',
+    currentPatient?.prescription || '',
+    currentPatient?.doctor_notes || '',
+    currentPatient?.triage_score ?? '',
+    Array.isArray(currentPatient?.combos_selected) ? currentPatient.combos_selected.join(',') : '',
+  ].join('::');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -69,7 +82,18 @@ export default function DoctorAiChatModal({
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+      }
+      setIsListening(false);
+    };
   }, [isOpen, onClose]);
 
   useEffect(() => {
@@ -716,6 +740,70 @@ export default function DoctorAiChatModal({
                 outline: 'none',
               }}
             />
+            <button
+              type="button"
+              onClick={() => {
+                if (isListening && recognitionRef.current) {
+                  try {
+                    recognitionRef.current.stop();
+                  } catch {
+                    // ignore
+                  }
+                  setIsListening(false);
+                  return;
+                }
+                const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+                if (!SpeechRec) {
+                  setErrorMsg('Voice input is not supported in this browser.');
+                  return;
+                }
+                try {
+                  const rec = new SpeechRec();
+                  rec.lang = 'en-IN';
+                  rec.interimResults = true;
+                  rec.continuous = false;
+                  rec.onstart = () => setIsListening(true);
+                  rec.onresult = (event: any) => {
+                    let transcript = '';
+                    let isFinal = false;
+                    for (let i = event.resultIndex; i < event.results.length; i++) {
+                      transcript += event.results[i][0].transcript;
+                      if (event.results[i].isFinal) isFinal = true;
+                    }
+                    setInputText(transcript);
+                    if (isFinal && transcript.trim()) {
+                      setIsListening(false);
+                      sendQuestion(transcript.trim());
+                    }
+                  };
+                  rec.onerror = () => {
+                    setIsListening(false);
+                  };
+                  rec.onend = () => {
+                    setIsListening(false);
+                  };
+                  recognitionRef.current = rec;
+                  rec.start();
+                } catch {
+                  setIsListening(false);
+                }
+              }}
+              disabled={isLoading || disabled}
+              title={isListening ? 'Stop listening' : 'Talk to Qwen in real time'}
+              style={{
+                padding: '14px 14px',
+                borderRadius: 8,
+                background: isListening ? '#ff4d4f' : 'rgba(56, 151, 255, 0.14)',
+                border: isListening ? '1px solid #ff4d4f' : '1px solid rgba(56, 151, 255, 0.35)',
+                color: isListening ? '#fff' : '#7cc4ff',
+                fontFamily: "'Space Grotesk'",
+                fontSize: 13,
+                fontWeight: 800,
+                cursor: isLoading || disabled ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {isListening ? 'LISTENING...' : 'TALK'}
+            </button>
             <button
               type="button"
               disabled={isLoading || !inputText.trim()}

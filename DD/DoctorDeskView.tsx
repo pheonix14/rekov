@@ -1748,7 +1748,7 @@ export function DoctorDeskView() {
         disabled={!isPresent}
         onClose={() => setAiChatOpen(false)}
         doctor={doctor}
-        currentPatient={currentPatient}
+        currentPatient={inspectedPatient}
         resolveDocUrl={resolveDocUrl}
         onInspectDoc={(doc) => {
           if (isPresent) setPreviewDoc(doc);

@@ -865,7 +865,7 @@ def _run_doctor_copilot_sync(req: DoctorCopilotChatRequest) -> DoctorCopilotChat
                 raw_doctor_name=dossier["raw_doctor_name"],
                 raw_patient_phone=dossier["raw_patient_phone"],
                 max_tokens=max_tok,
-                allow_local_if_warm=True,
+                allow_local_if_warm=False,
             )
             if insight and len(insight.strip()) >= 25:
                 ai_insight = insight
