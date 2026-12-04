@@ -38,6 +38,18 @@ export default function Home() {
   const { enabled: gestureEnabled, setEnabled: setGestureEnabled } = useGesture();
   const [expandedGroup, setExpandedGroup] = useState<string>('primary');
   const [isGestureSectionOpen, setIsGestureSectionOpen] = useState(false);
+  const [localNodeUrl, setLocalNodeUrl] = useState<string>('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!window.location.hostname.includes('onrender.com')) return;
+    fetch(`${window.location.origin}/api/v1/local-node`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.active && d?.url) setLocalNodeUrl(d.url);
+      })
+      .catch(() => {});
+  }, []);
   const [startingKiosk, setStartingKiosk] = useState(false);
 
   const clearKioskSessionStorage = () => {
@@ -99,6 +111,62 @@ export default function Home() {
         }
       `}</style>
       <MediVERSENav currentModule="home" />
+      {localNodeUrl && (
+        <div
+          style={{
+            margin: '10px 24px 0',
+            padding: '12px 18px',
+            borderRadius: 12,
+            background: 'rgba(16, 185, 129, 0.14)',
+            border: '1px solid rgba(16, 185, 129, 0.45)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+            fontFamily: "'Space Grotesk', sans-serif",
+          }}
+        >
+          <div style={{ color: '#a7f3d0', fontSize: 13, fontWeight: 700 }}>
+            LOCAL KIOSK ACTIVE — Render is in User Management Mode
+          </div>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => router.push('/receptionist')}
+              style={{
+                padding: '7px 14px',
+                borderRadius: 8,
+                background: '#10b981',
+                border: 'none',
+                color: '#042f2e',
+                fontSize: 12,
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              OPEN USER MANAGEMENT
+            </button>
+            <a
+              href={localNodeUrl}
+              target="_blank"
+              rel="noreferrer"
+              style={{
+                padding: '7px 14px',
+                borderRadius: 8,
+                background: 'rgba(255,255,255,0.08)',
+                border: '1px solid rgba(255,255,255,0.2)',
+                color: '#fff',
+                fontSize: 12,
+                fontWeight: 700,
+                textDecoration: 'none',
+              }}
+            >
+              OPEN LIVE KIOSK
+            </a>
+          </div>
+        </div>
+      )}
       <div className="home-viewport">
       
       {/* 3-Segment Layout */}

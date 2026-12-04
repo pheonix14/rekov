@@ -1668,7 +1668,7 @@ def send_stepped_back_dm_async(ticket: Any, promoted_token: str) -> None:
 def build_rejected_no_reply_message(ticket: Any) -> str:
     patient_name = getattr(ticket, "patient_name", None) or "Patient"
     token_number = getattr(ticket, "token_number", None) or "N/A"
-    max_calls = int(getattr(ticket, "max_calls", None) or 50)
+    max_calls = int(getattr(ticket, "max_calls", None) or 5)
     return (
         f"Rekov MediVERSE Update: Hello {patient_name}, your token {token_number} has been automatically "
         f"rejected after {max_calls} calls with no reply.\n"

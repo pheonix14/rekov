@@ -1,8 +1,39 @@
 import os
 import socket
+import time
 from fastapi import APIRouter
+from pydantic import BaseModel
 
 router = APIRouter(tags=["Health"])
+
+_LOCAL_NODE_STATE = {"url": "", "last_seen": 0.0}
+
+
+class LocalNodeHeartbeat(BaseModel):
+    url: str = ""
+    active: bool = True
+
+
+@router.post("/local-node")
+def register_local_node(payload: LocalNodeHeartbeat):
+    if payload.active and payload.url:
+        _LOCAL_NODE_STATE["url"] = payload.url.strip().rstrip("/")
+        _LOCAL_NODE_STATE["last_seen"] = time.time()
+    else:
+        _LOCAL_NODE_STATE["url"] = ""
+        _LOCAL_NODE_STATE["last_seen"] = 0.0
+    return {"ok": True, **_LOCAL_NODE_STATE}
+
+
+@router.get("/local-node")
+def get_local_node():
+    age = time.time() - float(_LOCAL_NODE_STATE["last_seen"] or 0.0)
+    is_active = bool(_LOCAL_NODE_STATE["url"]) and age < 180.0
+    return {
+        "active": is_active,
+        "url": _LOCAL_NODE_STATE["url"] if is_active else "",
+        "age_seconds": round(age, 1) if _LOCAL_NODE_STATE["last_seen"] else None,
+    }
 
 
 def _detect_lan_ip() -> str:
