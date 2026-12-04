@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 
 export interface ClassifiedField {
   label: string;
@@ -71,6 +72,27 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [qrUploadMode, setQrUploadMode] = useState(false);
+  const [qrUploadUrl, setQrUploadUrl] = useState('');
+  const [qrUploadLoading, setQrUploadLoading] = useState(false);
+
+  const openQrUpload = useCallback(async () => {
+    setQrUploadMode(true);
+    setQrUploadLoading(true);
+    try {
+      const res = await fetch(`${getApiBase()}/sessions/create`, { method: 'POST' });
+      const data = await res.json();
+      const base =
+        typeof window !== 'undefined'
+          ? `${window.location.protocol}//${window.location.host}`
+          : '';
+      setQrUploadUrl(`${base}${data.qr_url_path || `/mobile-form?session=${data.session_id}`}`);
+    } catch {
+      setQrUploadUrl('');
+    } finally {
+      setQrUploadLoading(false);
+    }
+  }, []);
   const [scanError, setScanError] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
@@ -393,6 +415,34 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
             <div style={{ textAlign: 'center', color: '#fff', fontFamily: "'Space Grotesk', sans-serif" }}>
               <div style={{ fontSize: 16, fontWeight: 700, color: '#64d2ff' }}>{uploadedFileName}</div>
               <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginTop: 4 }}>Document loaded</div>
+            </div>
+          ) : qrUploadMode ? (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, padding: 20, textAlign: 'center', color: '#fff', fontFamily: "'Space Grotesk', sans-serif" }}>
+              <div style={{ fontSize: 14, fontWeight: 800, letterSpacing: '0.08em', color: '#7cc4ff' }}>
+                SCAN QR TO UPLOAD FROM PHONE
+              </div>
+              <div style={{ background: '#ffffff', padding: 12, borderRadius: 12 }}>
+                <QRCodeSVG value={qrUploadUrl || 'loading'} size={156} />
+              </div>
+              <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.65)', maxWidth: 280, wordBreak: 'break-all' }}>
+                {qrUploadUrl || 'Generating QR link...'}
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrUploadMode(false)}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: 8,
+                  background: 'rgba(255,255,255,0.1)',
+                  border: '1px solid rgba(255,255,255,0.2)',
+                  color: '#fff',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                BACK TO CAMERA
+              </button>
             </div>
           ) : (
             <video
@@ -747,6 +797,28 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
               </button>
               <button
                 type="button"
+                onClick={openQrUpload}
+                disabled={scanning || qrUploadLoading}
+                style={{
+                  flex: 1,
+                  minWidth: 130,
+                  padding: '13px 16px',
+                  borderRadius: 12,
+                  background: qrUploadMode ? 'rgba(56, 151, 255, 0.22)' : 'rgba(255, 255, 255, 0.06)',
+                  border: qrUploadMode ? '1px solid #3897ff' : '1px solid rgba(255, 255, 255, 0.2)',
+                  color: '#ffffff',
+                  fontFamily: "'Space Grotesk', sans-serif",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  letterSpacing: '0.06em',
+                  textTransform: 'uppercase',
+                  cursor: 'pointer',
+                }}
+              >
+                {qrUploadLoading ? 'LOADING QR...' : 'UPLOAD FILE'}
+              </button>
+              <button
+                type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={scanning}
                 style={{
@@ -765,7 +837,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
                   cursor: 'pointer',
                 }}
               >
-                UPLOAD FILE
+                FROM THIS DEVICE
               </button>
             </>
           ) : (
