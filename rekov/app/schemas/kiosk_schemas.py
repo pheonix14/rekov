@@ -151,7 +151,7 @@ class QueueTicket(BaseModel):
     estimated_call_time: str
     receipt_pdf_url: Optional[str] = None
     call_attempts: int = 0
-    max_calls: int = 50
+    max_calls: int = 5
     call_interval_seconds: int = 90
     next_call_in_seconds: Optional[int] = None
     last_called_at: Optional[str] = None
@@ -174,7 +174,7 @@ class QueueTicket(BaseModel):
 
 class RSSMeta(BaseModel):
     model_name: str = "RSS (Ranking & Scheduling System)"
-    max_calls: int = 50
+    max_calls: int = 5
     call_interval_seconds: int = 90
     active_waiting_count: int = 0
     skipped_no_show_count: int = 0

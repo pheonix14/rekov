@@ -840,7 +840,12 @@ class QueueService:
                 elif new_status == "SKIPPED":
                     t.rss_rank = 0
                     t.no_show_count = int(t.no_show_count or 0) + 1
-                    t.promotion_note = f"Marked No-Show / Skipped"
+                    if t.no_show_count >= 2:
+                        new_status = "REJECTED"
+                        t.status = "REJECTED"
+                        t.promotion_note = f"Auto-cancelled after {t.no_show_count} demotions"
+                    else:
+                        t.promotion_note = f"Demoted ({t.no_show_count}/2) — Marked No-Show / Skipped"
                 elif new_status == "REJECTED":
                     t.rss_rank = 0
                     t.no_show_count = int(t.no_show_count or 0) + 1
