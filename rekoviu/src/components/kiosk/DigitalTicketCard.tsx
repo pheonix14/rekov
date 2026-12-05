@@ -144,13 +144,22 @@ export const DigitalTicketCard: React.FC<DigitalTicketCardProps> = ({
     if (!qrUrl || typeof window === 'undefined') return;
     if (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') return;
     let active = true;
-    fetchPublicOrigin().then((pubOrigin) => {
-      if (!active || !pubOrigin || !pubOrigin.startsWith('https://')) return;
-      if (qrUrl.startsWith('http://localhost') || qrUrl.startsWith('http://127.0.0.1')) {
-        const swapped = qrUrl.replace(/^https?:\/\/[^/]+/, pubOrigin);
-        setResolvedQrUrl(swapped);
+    let attempts = 0;
+    const syncOrigin = async () => {
+      attempts += 1;
+      const pubOrigin = await fetchPublicOrigin();
+      if (!active) return;
+      if (pubOrigin && pubOrigin.startsWith('https://')) {
+        if (qrUrl.startsWith('http://localhost') || qrUrl.startsWith('http://127.0.0.1')) {
+          setResolvedQrUrl(qrUrl.replace(/^https?:\/\/[^/]+/, pubOrigin));
+        }
+        return;
       }
-    });
+      if (attempts < 8) {
+        setTimeout(syncOrigin, 2000);
+      }
+    };
+    syncOrigin();
     return () => { active = false; };
   }, [qrUrl]);
   return (

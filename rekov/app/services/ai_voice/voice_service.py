@@ -1415,8 +1415,8 @@ def generate_voice_response(
     if (
         intake_stage in active_guided_stages
         or core_message.strip() in ("__ADD_MORE_DETAILS__", "__ADD_AS_DOCTOR_NOTE__")
+        or raw_user_lower in ("add more details", "add as note to doctor", "add note to doctor", "add this as note to doctor", "4", "cancel", "cancel booking", "cancel appointment", "qwen review")
         or raw_user_lower.startswith(("ask qwen", "ask to qwen", "cancel ", "confirm_cancel "))
-        or raw_user_lower in ("4", "cancel", "cancel booking", "cancel appointment", "qwen review")
         or any(
             p in raw_user_lower for p in (
                 "guided registration", "step by step register", "register step by step",

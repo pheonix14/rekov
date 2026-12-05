@@ -150,7 +150,7 @@ def start_cloudflare_tunnel_if_local(local_port: Optional[int] = None) -> None:
     port = int(local_port or os.getenv("PORT", "3000") or 3000)
 
     def _run():
-        global _PROC
+        global _PROC, _ACTIVE_URL
         cmd = [
             bin_path,
             "tunnel",
@@ -160,26 +160,31 @@ def start_cloudflare_tunnel_if_local(local_port: Optional[int] = None) -> None:
             "127.0.0.1:20241",
             "--no-autoupdate",
         ]
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
-            _PROC = proc
-            if proc.stdout:
-                for line in proc.stdout:
-                    m = re.search(r"https://[a-zA-Z0-9\-]+\.trycloudflare\.com", line)
-                    if m:
-                        url = m.group(0)
-                        if url != _ACTIVE_URL:
-                            _persist_tunnel_url(url)
-                            print(f"[CLOUDFLARE] LIVE PUBLIC URL -> {url} (All QRs active for phones!)", flush=True)
-        except Exception as exc:
-            print(f"[CLOUDFLARE] Tunnel start skipped: {exc}", flush=True)
+        while True:
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                _PROC = proc
+                if proc.stdout:
+                    for line in proc.stdout:
+                        m = re.search(r"https://[a-zA-Z0-9\-]+\.trycloudflare\.com", line)
+                        if m:
+                            url = m.group(0)
+                            if url != _ACTIVE_URL:
+                                _persist_tunnel_url(url)
+                                print(f"[CLOUDFLARE] LIVE PUBLIC URL -> {url} (All QRs active for phones!)", flush=True)
+                rc = proc.wait()
+                if rc == 0:
+                    break
+            except Exception as exc:
+                print(f"[CLOUDFLARE] Tunnel watchdog retry: {exc}", flush=True)
+            time.sleep(3.0)
 
     threading.Thread(target=_run, name="CloudflareTunnel", daemon=True).start()
 

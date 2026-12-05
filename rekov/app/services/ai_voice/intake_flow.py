@@ -814,7 +814,8 @@ def _invoke_qwen_solution(
 _SYMPTOM_TYPO_MAP = {
     "efever": "fever", "fevar": "fever", "feaver": "fever", "fevr": "fever", "bukhar": "fever",
     "andgas": "and gas", "gaas": "gas", "gass": "gas", "acidity": "acidity", "acdit": "acidity",
-    "hedache": "headache", "headach": "headache", "sar dard": "headache", "sardard": "headache",
+    "hedache": "headache", "headach": "headache", "headcaeh": "headache", "sar dard": "headache", "sardard": "headache",
+    "legpain": "leg pain", "backpain": "back pain", "throatpain": "throat pain", "bodypain": "body pain",
     "stomachak": "stomach ache", "stomachache": "stomach ache", "pet dard": "stomach ache",
     "vomting": "vomiting", "vomitting": "vomiting", "ulti": "vomiting",
     "coldd": "cold", "coughh": "cough", "khansi": "cough", "jukam": "cold",
@@ -837,7 +838,7 @@ def _normalize_symptom_typos(raw_text: str) -> str:
     out = " ".join(fixed)
     for bad, good in _SYMPTOM_TYPO_MAP.items():
         if bad in out:
-            out = out.replace(bad, good)
+            out = re.sub(r"\b" + re.escape(bad) + r"\b", good, out)
     return re.sub(r"\s+", " ", out).strip()
 
 
@@ -1746,7 +1747,13 @@ def handle_guided_intake(
         )
 
     if _wants_restart(text) or _is_explicit_main_menu_btn or (not _is_in_active_flow and lower in ("menu", "home", "start", "/menu")):
-        sess_data["intake"] = {"stage": "MAIN_MENU", "lang": lang, "lang_locked": bool(intake.get("lang_locked"))}
+        preserved_note = str(intake.get("extra_notes") or "").strip()
+        sess_data["intake"] = {
+            "stage": "MAIN_MENU",
+            "lang": lang,
+            "lang_locked": bool(intake.get("lang_locked")),
+            **({"extra_notes": preserved_note} if preserved_note else {}),
+        }
         return reply_and_save_cb(
             sid,
             history,
@@ -1757,7 +1764,7 @@ def handle_guided_intake(
         )
 
     # Global Ask Qwen Symptom Review triggers + Action Buttons ("Add as Note to Doctor" / "Add More Details")
-    if text == "__ADD_MORE_DETAILS__":
+    if text == "__ADD_MORE_DETAILS__" or lower in ("add more details", "more details", "और विवरण जोड़ें"):
         intake["stage"] = "QWEN_ADD_DETAILS"
         return reply_and_save_cb(
             sid,
@@ -1768,42 +1775,62 @@ def handle_guided_intake(
                 else "Please type or speak more details (how many days, severity, medications taken, or allergies):"
             ),
             quick_replies=[
-                {"label": "Keep Current Note & Add to Doctor" if not hi else "वर्तमान नोट डॉक्टर को जोड़ें", "value": "__ADD_AS_DOCTOR_NOTE__", "variant": "primary"},
+                {"label": "Keep Current Note & Add to Doctor" if not hi else "वर्तमान नोट डॉक्टर को जोड़ें", "value": "Add as Note to Doctor", "variant": "primary"},
                 *_nav_quick_replies(intake),
             ],
             backend="scripted:qwen-add-details",
             intake_stage="QWEN_ADD_DETAILS",
         )
 
-    if text == "__ADD_AS_DOCTOR_NOTE__":
+    if text == "__ADD_AS_DOCTOR_NOTE__" or lower in ("add as note to doctor", "add note to doctor", "add this as note to doctor", "डॉक्टर के लिए नोट जोड़ें"):
         draft_note = str(intake.get("qwen_review_note") or intake.get("problem_text") or "").strip()
         if not draft_note:
             draft_note = "Symptom note requested via Qwen assistant"
         tok_updated = _attach_doctor_note_to_db(sess_data, intake, draft_note)
         return_to = str(intake.pop("qwen_return_stage", "") or "")
-        if return_to in ("ASK_EXTRA_NOTES", "REVIEW_DETAILS", "CONFIRM_REGISTRATION"):
+        has_all_core = bool(
+            intake.get("patient_name")
+            and intake.get("patient_age")
+            and intake.get("patient_phone")
+            and intake.get("selected_doctor")
+        )
+        if return_to in ("ASK_EXTRA_NOTES", "REVIEW_DETAILS", "CONFIRM_REGISTRATION") or has_all_core:
             intake.pop("editing_field", None)
             return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
-        intake["stage"] = "MAIN_MENU"
-        saved_target = f" (updated live on Token **{tok_updated}**)" if tok_updated else " (will attach automatically when you complete booking)"
-        return reply_and_save_cb(
-            sid,
-            history,
-            (
-                f"डॉक्टर के लिए नोट सुरक्षित कर दिया गया{saved_target}:\n> {draft_note}"
-                if hi
-                else f"Added Qwen's clinical review as **Note to Doctor**{saved_target}:\n> {draft_note}"
-            ),
-            action="DOCTOR_NOTE_SAVED",
-            action_data={"note": draft_note, "token_number": tok_updated},
-            quick_replies=[
-                {"label": "1. Booking" if not hi else "1. अपॉइंटमेंट बुक करें", "value": "1", "variant": "primary"},
-                {"label": "Ask Qwen Again" if not hi else "Qwen से फिर पूछें", "value": "ask qwen", "variant": "accent"},
-                {"label": "Main Menu" if not hi else "मुख्य मेनू", "value": "main menu", "variant": "secondary"},
-            ],
-            backend="qwen+doctor_note_saved",
-            intake_stage="MAIN_MENU",
+
+        # Resume in-progress booking or advance directly into booking (never wipe/reset back to MAIN_MENU!)
+        saved_note_banner = (
+            f"डॉक्टर के लिए नोट सुरक्षित: **{draft_note}**\n\n"
+            if hi
+            else f"Saved as **Note to Doctor**: {draft_note}\n\n"
         )
+        if not intake.get("patient_name"):
+            intake["stage"] = "ASK_NAME"
+            return reply_and_save_cb(
+                sid,
+                history,
+                saved_note_banner + (
+                    "आइए आपकी बुकिंग पूरी करें — कृपया अपना **पूरा नाम** (पहला और अंतिम नाम) बताएं।"
+                    if hi
+                    else "Let's continue your booking so this note attaches to your visit — please share your **full name** (first and last name)."
+                ),
+                action="DOCTOR_NOTE_SAVED",
+                action_data={"note": draft_note, "token_number": tok_updated},
+                quick_replies=_nav_quick_replies(intake),
+                backend="qwen+doctor_note_saved",
+                intake_stage="ASK_NAME",
+            )
+        if not intake.get("patient_age"):
+            intake["stage"] = "ASK_AGE"
+            return reply_and_save_cb(sid, history, saved_note_banner + ("कृपया अपनी **उम्र** (1–120) बताएं:" if hi else "Please share your **age** (1–120 years):"), action="DOCTOR_NOTE_SAVED", action_data={"note": draft_note}, quick_replies=_nav_quick_replies(intake), backend="qwen+doctor_note_saved", intake_stage="ASK_AGE")
+        if not intake.get("patient_phone"):
+            intake["stage"] = "ASK_PHONE"
+            return reply_and_save_cb(sid, history, saved_note_banner + ("कृपया अपना **10-अंकीय फ़ोन नंबर** दर्ज करें:" if hi else "Please enter your **10-digit mobile number**:"), action="DOCTOR_NOTE_SAVED", action_data={"note": draft_note}, quick_replies=_nav_quick_replies(intake), backend="qwen+doctor_note_saved", intake_stage="ASK_PHONE")
+        if not intake.get("selected_doctor"):
+            roster = build_doctor_roster(depts, docs, show_all=True)
+            intake["stage"] = "CHOOSE_DOCTOR"
+            return reply_and_save_cb(sid, history, saved_note_banner + ("कृपया नीचे से अपना डॉक्टर चुनें:" if hi else "Please pick your doctor from the list below:"), action="SHOW_DOCTORS_LIST", action_data=roster, quick_replies=_nav_quick_replies(intake), backend="qwen+doctor_note_saved", intake_stage="CHOOSE_DOCTOR")
+        return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
 
     if stage == "QWEN_ADD_DETAILS":
         prev_raw = str(intake.get("qwen_raw_symptoms") or intake.get("problem_text") or "").strip()
@@ -1818,8 +1845,9 @@ def handle_guided_intake(
             hf_api_token=hf_api_token,
         )
         intake["qwen_review_note"] = note_draft
-        intake["dept_id"] = d_id
-        intake["department"] = d_name
+        if not intake.get("selected_doctor"):
+            intake["dept_id"] = d_id
+            intake["department"] = d_name
         intake["stage"] = "QWEN_SYMPTOM_REVIEW"
         return reply_and_save_cb(
             sid,
@@ -1828,8 +1856,8 @@ def handle_guided_intake(
             action="QWEN_REVIEW_READY",
             action_data={"note_draft": note_draft, "department": d_name, "dept_id": d_id},
             quick_replies=[
-                {"label": "Add as Note to Doctor" if not hi else "डॉक्टर के लिए नोट जोड़ें", "value": "__ADD_AS_DOCTOR_NOTE__", "variant": "primary"},
-                {"label": "Add More Details" if not hi else "और विवरण जोड़ें", "value": "__ADD_MORE_DETAILS__", "variant": "accent"},
+                {"label": "Add as Note to Doctor" if not hi else "डॉक्टर के लिए नोट जोड़ें", "value": "Add as Note to Doctor", "variant": "primary"},
+                {"label": "Add More Details" if not hi else "और विवरण जोड़ें", "value": "Add More Details", "variant": "accent"},
                 *_nav_quick_replies(intake),
             ],
             backend=b_tag,
@@ -1841,8 +1869,13 @@ def handle_guided_intake(
             ret = intake.pop("qwen_return_stage", "")
             if ret == "ASK_EXTRA_NOTES":
                 return _prompt_extra_notes_step(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            if ret in ("REVIEW_DETAILS", "CONFIRM_REGISTRATION"):
+                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
             intake["stage"] = "MAIN_MENU"
             return reply_and_save_cb(sid, history, _menu_reply_text(lang), quick_replies=_menu_quick_replies(lang), backend="scripted:main-menu", intake_stage="MAIN_MENU")
+
+        if stage not in ("ASK_QWEN_SYMPTOMS", "QWEN_SYMPTOM_REVIEW", "QWEN_ADD_DETAILS", "MAIN_MENU", "START", "COMPLETED", "ASK_LANGUAGE"):
+            intake["qwen_return_stage"] = stage
 
         symptom_payload = ""
         if stage in ("ASK_QWEN_SYMPTOMS", "QWEN_SYMPTOM_REVIEW") and lower not in ("ask qwen", "ask to qwen"):
@@ -1876,8 +1909,9 @@ def handle_guided_intake(
             hf_api_token=hf_api_token,
         )
         intake["qwen_review_note"] = note_draft
-        intake["dept_id"] = d_id
-        intake["department"] = d_name
+        if not intake.get("selected_doctor"):
+            intake["dept_id"] = d_id
+            intake["department"] = d_name
         intake["stage"] = "QWEN_SYMPTOM_REVIEW"
         return reply_and_save_cb(
             sid,
@@ -1886,8 +1920,8 @@ def handle_guided_intake(
             action="QWEN_REVIEW_READY",
             action_data={"note_draft": note_draft, "department": d_name, "dept_id": d_id},
             quick_replies=[
-                {"label": "Add as Note to Doctor" if not hi else "डॉक्टर के लिए नोट जोड़ें", "value": "__ADD_AS_DOCTOR_NOTE__", "variant": "primary"},
-                {"label": "Add More Details" if not hi else "और विवरण जोड़ें", "value": "__ADD_MORE_DETAILS__", "variant": "accent"},
+                {"label": "Add as Note to Doctor" if not hi else "डॉक्टर के लिए नोट जोड़ें", "value": "Add as Note to Doctor", "variant": "primary"},
+                {"label": "Add More Details" if not hi else "और विवरण जोड़ें", "value": "Add More Details", "variant": "accent"},
                 *_nav_quick_replies(intake),
             ],
             backend=b_tag,
@@ -2043,7 +2077,13 @@ def handle_guided_intake(
             or any(w in lower for w in ("book", "booking", "appointment", "register", "registration", "new patient", "guided registration"))
             or any(w in text for w in ("बुक", "अपॉइंटमेंट", "बुकिंग", "रजिस्ट्रेशन"))
         ):
-            sess_data["intake"] = {"stage": "ASK_NAME", "lang": lang, "lang_locked": bool(intake.get("lang_locked"))}
+            preserved_note = str(intake.get("extra_notes") or "").strip()
+            sess_data["intake"] = {
+                "stage": "ASK_NAME",
+                "lang": lang,
+                "lang_locked": bool(intake.get("lang_locked")),
+                **({"extra_notes": preserved_note} if preserved_note else {}),
+            }
             return reply_and_save_cb(
                 sid,
                 history,

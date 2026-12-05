@@ -86,6 +86,28 @@ export function SmartQRCard() {
     createSession();
   }, [createSession]);
 
+  // Auto-upgrade QR from localhost to live Cloudflare URL once tunnel warms up
+  useEffect(() => {
+    if (!session || typeof window === 'undefined') return;
+    if (!qrUrl.startsWith('http://localhost') && !qrUrl.startsWith('http://127.0.0.1')) return;
+    let active = true;
+    let attempts = 0;
+    const pollTunnel = async () => {
+      attempts += 1;
+      const pubOrigin = await fetchPublicOrigin();
+      if (!active) return;
+      if (pubOrigin && pubOrigin.startsWith('https://')) {
+        setQrUrl(`${pubOrigin}${session.qr_url_path || `/mobile-form?session=${session.session_id}`}`);
+        return;
+      }
+      if (attempts < 8) {
+        setTimeout(pollTunnel, 2000);
+      }
+    };
+    const t = setTimeout(pollTunnel, 1800);
+    return () => { active = false; clearTimeout(t); };
+  }, [session, qrUrl]);
+
   // Countdown timer — auto-refresh session at 0
   useEffect(() => {
     if (!session || submitted) return;
