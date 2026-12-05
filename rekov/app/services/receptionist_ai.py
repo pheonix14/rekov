@@ -657,9 +657,13 @@ def run_qwen_chat(
             clean_history.append({"role": role, "content": content})
 
     hf_token = resolve_hf_token()
+    print(f"[QWEN-OFFLINE] Starting Qwen chat | offline_only={offline_only} | hf_token={'set' if hf_token else 'none'} | prompt_chars={len(masked_user)}", flush=True)
     try:
+        import time as _t
+        _t0 = _t.perf_counter()
         from app.services.ai_voice.llm_brain import generate_llm_reply
 
+        print(f"[QWEN-OFFLINE] Calling generate_llm_reply (max_new_tokens={max_new_tokens}, history={len(clean_history)})...", flush=True)
         ans, backend_lbl = generate_llm_reply(
             system_prompt=system_prompt,
             history=clean_history,
@@ -671,15 +675,19 @@ def run_qwen_chat(
             force_qwen=True,
             extra_pii_names=extra_pii_names,
         )
+        _elapsed = _t.perf_counter() - _t0
+        print(f"[QWEN-OFFLINE] Finished in {_elapsed:.2f}s | backend={backend_lbl} | reply_chars={len(ans or '')}", flush=True)
         if ans:
             restored = _strip_emojis(ans)
             if mask_patient_name:
                 restored = restored.replace("[PATIENT]", mask_patient_name)
             if len(restored.strip()) < 15:
+                print(f"[QWEN-OFFLINE] Reply too short ({len(restored.strip())} chars), marking incomplete", flush=True)
                 return None, f"qwen+{backend_lbl}:incomplete"
             return restored, f"qwen+{backend_lbl}"
         return None, f"qwen+{backend_lbl}"
-    except Exception:
+    except Exception as exc:
+        print(f"[QWEN-OFFLINE] Exception: {exc}", flush=True)
         return None, "qwen+error"
 
 
