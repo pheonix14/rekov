@@ -77,14 +77,28 @@ export const CloudApiKeysPanel: React.FC = () => {
     setTimeout(() => setBanner(null), 5000);
   };
 
+const PLACEHOLDER_HINTS: Record<string, string> = {
+  cloud_url: 'https://your-project.supabase.co',
+  cloud_key: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...',
+  hf_token: 'hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+  groq_api_key: 'gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+  gemini_api_key: 'AIzaSyxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+  openai_api_key: 'sk-proj-xxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+  telegram_bot_token: '123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxx',
+  wasender_api_key: 'wasender_xxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+  whatsapp_token: 'EAAGxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+  whatsapp_phone_id: '109876543210987',
+};
+
 const DEFAULT_VAULT_PLACEHOLDERS: Record<string, VaultEntry> = {
   cloud_url: { id: 'cloud_url', label: 'Supabase Project URL', env_name: 'SUPABASE_URL', group: 'cloud', is_secret: false, value: '', configured: false },
   cloud_key: { id: 'cloud_key', label: 'Supabase Service / Anon Key', env_name: 'SUPABASE_KEY', group: 'cloud', is_secret: true, value: '', configured: false },
-  hf_token: { id: 'hf_token', label: 'HuggingFace Token (Qwen / Whisper)', env_name: 'HF_TOKEN', group: 'ai', is_secret: true, value: '', configured: false },
-  groq_api_key: { id: 'groq_api_key', label: 'Groq API Key', env_name: 'GROQ_API_KEY', group: 'ai', is_secret: true, value: '', configured: false },
+  hf_token: { id: 'hf_token', label: 'Qwen / HuggingFace Token', env_name: 'HF_TOKEN', group: 'ai', is_secret: true, value: '', configured: false },
+  groq_api_key: { id: 'groq_api_key', label: 'Groq API Key (Qwen Fast Cloud)', env_name: 'GROQ_API_KEY', group: 'ai', is_secret: true, value: '', configured: false },
   gemini_api_key: { id: 'gemini_api_key', label: 'Google Gemini API Key', env_name: 'GEMINI_API_KEY', group: 'ai', is_secret: true, value: '', configured: false },
   openai_api_key: { id: 'openai_api_key', label: 'OpenAI API Key', env_name: 'OPENAI_API_KEY', group: 'ai', is_secret: true, value: '', configured: false },
   telegram_bot_token: { id: 'telegram_bot_token', label: 'Telegram Bot Token', env_name: 'TELEGRAM_BOT_TOKEN', group: 'messaging', is_secret: true, value: '', configured: false },
+  wasender_api_key: { id: 'wasender_api_key', label: 'WaSender API Key', env_name: 'WASENDER_API_KEY', group: 'messaging', is_secret: true, value: '', configured: false },
   whatsapp_token: { id: 'whatsapp_token', label: 'WhatsApp Cloud / WAHA Token', env_name: 'WHATSAPP_TOKEN', group: 'messaging', is_secret: true, value: '', configured: false },
   whatsapp_phone_id: { id: 'whatsapp_phone_id', label: 'WhatsApp Phone Number ID', env_name: 'WHATSAPP_PHONE_ID', group: 'messaging', is_secret: false, value: '', configured: false },
 };
@@ -395,7 +409,7 @@ const DEFAULT_VAULT_PLACEHOLDERS: Record<string, VaultEntry> = {
                         }}
                         onKeyDown={(e) => e.stopPropagation()}
                         onKeyUp={(e) => e.stopPropagation()}
-                        placeholder={isHiddenSecret && item.configured ? 'Configured & Hidden — type new key to replace' : `Enter ${item.label}...`}
+                        placeholder={isHiddenSecret && item.configured ? 'Configured & Hidden — type new key to replace' : (PLACEHOLDER_HINTS[item.id] || `Enter ${item.label}...`)}
                         style={{
                           flex: 1,
                           minWidth: 0,
