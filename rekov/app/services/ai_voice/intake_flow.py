@@ -1081,7 +1081,7 @@ def _menu_quick_replies(lang: str = "en") -> List[dict]:
             {"label": "3. डॉक्टर और फीस देखें", "value": "3", "variant": "secondary"},
             {"label": "4. बुकिंग रद्द करें (Cancel)", "value": "4", "variant": "danger"},
             {"label": "Qwen से लक्षण समीक्षा करें", "value": "ask qwen", "variant": "accent"},
-            {"label": "🌐 भाषा बदलें", "value": "language", "variant": "secondary"},
+            {"label": "भाषा बदलें", "value": "language", "variant": "secondary"},
         ]
     return [
         {"label": "1. Booking", "value": "1", "variant": "primary"},
@@ -1089,7 +1089,7 @@ def _menu_quick_replies(lang: str = "en") -> List[dict]:
         {"label": "3. Check Doctors", "value": "3", "variant": "secondary"},
         {"label": "4. Cancel Booking", "value": "4", "variant": "danger"},
         {"label": "Ask Qwen (Symptom Review)", "value": "ask qwen", "variant": "accent"},
-        {"label": "🌐 Language", "value": "language", "variant": "secondary"},
+        {"label": "Language", "value": "language", "variant": "secondary"},
     ]
 
 
