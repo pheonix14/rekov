@@ -429,7 +429,14 @@ def _ensure_receipt_artifacts(ticket: Dict[str, Any]) -> Dict[str, str]:
             import qrcode
 
             qr_path.parent.mkdir(parents=True, exist_ok=True)
-            qr_target = ticket.get("receipt_pdf_url") or ticket.get("receipt_url") or f"http://localhost:3000/receipt?id={tid}"
+            try:
+                from app.services.tunnel_service import get_public_origin
+                pub_base = get_public_origin(fallback="http://localhost:3000")
+            except Exception:
+                pub_base = "http://localhost:3000"
+            qr_target = ticket.get("receipt_pdf_url") or ticket.get("receipt_url") or f"{pub_base}/receipt/?id={tid}"
+            if str(qr_target).startswith(("http://localhost", "http://127.0.0.1")) and pub_base.startswith("https://"):
+                qr_target = f"{pub_base}/receipt/?id={tid}"
             qrcode.make(str(qr_target)).save(qr_path)
         except Exception:
             pass

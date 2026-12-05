@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import { fetchPublicOrigin } from '@/services/api';
 
 export interface ClassifiedField {
   label: string;
@@ -82,10 +83,11 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
     try {
       const res = await fetch(`${getApiBase()}/sessions/create`, { method: 'POST' });
       const data = await res.json();
-      const base =
+      const base = (await fetchPublicOrigin()) || (
         typeof window !== 'undefined'
           ? `${window.location.protocol}//${window.location.host}`
-          : '';
+          : ''
+      );
       setQrUploadUrl(`${base}${data.qr_url_path || `/mobile-form?session=${data.session_id}`}`);
     } catch {
       setQrUploadUrl('');

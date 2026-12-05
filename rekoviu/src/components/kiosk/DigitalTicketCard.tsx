@@ -1,12 +1,12 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { QueueTicket } from '@/types';
 import { StatusBadge } from '../common/StatusBadge';
 import { QRCodeSVG } from 'qrcode.react';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
-import { getApiBase } from '@/services/api';
+import { fetchPublicOrigin, getApiBase, getPublicOrigin } from '@/services/api';
 
 export async function downloadReceiptAsPdf(
   element: HTMLElement | null,
@@ -70,9 +70,11 @@ export function buildReceiptUrl(ticket: QueueTicket): string {
       st: ticket.status,
     };
     const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(compact))));
-    return `${window.location.protocol}//${window.location.host}/receipt/?id=${encodeURIComponent(ticket.ticket_id)}&d=${encodeURIComponent(encoded)}`;
+    const origin = getPublicOrigin() || `${window.location.protocol}//${window.location.host}`;
+    return `${origin}/receipt/?id=${encodeURIComponent(ticket.ticket_id)}&d=${encodeURIComponent(encoded)}`;
   } catch {
-    return `${window.location.protocol}//${window.location.host}/receipt/?id=${encodeURIComponent(ticket.ticket_id)}`;
+    const origin = getPublicOrigin() || `${window.location.protocol}//${window.location.host}`;
+    return `${origin}/receipt/?id=${encodeURIComponent(ticket.ticket_id)}`;
   }
 }
 
@@ -135,6 +137,22 @@ export const DigitalTicketCard: React.FC<DigitalTicketCardProps> = ({
   receiptRef,
   qrCaption = 'Scan QR to view digital receipt',
 }) => {
+  const [resolvedQrUrl, setResolvedQrUrl] = useState<string>(qrUrl);
+
+  useEffect(() => {
+    setResolvedQrUrl(qrUrl);
+    if (!qrUrl || typeof window === 'undefined') return;
+    if (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') return;
+    let active = true;
+    fetchPublicOrigin().then((pubOrigin) => {
+      if (!active || !pubOrigin || !pubOrigin.startsWith('https://')) return;
+      if (qrUrl.startsWith('http://localhost') || qrUrl.startsWith('http://127.0.0.1')) {
+        const swapped = qrUrl.replace(/^https?:\/\/[^/]+/, pubOrigin);
+        setResolvedQrUrl(swapped);
+      }
+    });
+    return () => { active = false; };
+  }, [qrUrl]);
   return (
     <div ref={receiptRef}>
       {/* Success Header */}
@@ -357,7 +375,7 @@ export const DigitalTicketCard: React.FC<DigitalTicketCardProps> = ({
           }}
         >
           <QRCodeSVG
-            value={qrUrl || 'generating...'}
+            value={resolvedQrUrl || qrUrl || 'generating...'}
             size={110}
             style={{ marginBottom: 10 }}
           />

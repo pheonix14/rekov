@@ -103,9 +103,21 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
 
+    # Start Cloudflare Quick-Tunnel automatically when running locally so QRs work on random phones
+    try:
+        from app.services.tunnel_service import start_cloudflare_tunnel_if_local
+        start_cloudflare_tunnel_if_local()
+    except Exception as e:
+        print(f"[WARN] Cloudflare tunnel startup skipped: {e}")
+
     print("--------------------------------------\n")
     yield
     # Shutdown
+    try:
+        from app.services.tunnel_service import stop_cloudflare_tunnel
+        stop_cloudflare_tunnel()
+    except Exception:
+        pass
     try:
         from tgbot import stop_telegram_bot
         stop_telegram_bot()

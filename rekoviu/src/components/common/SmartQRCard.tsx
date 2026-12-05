@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { getApiBase } from '@/services/api';
+import { fetchPublicOrigin, getApiBase } from '@/services/api';
 
 const SESSION_DURATION = 300; // 5 minutes
 
@@ -69,10 +69,11 @@ export function SmartQRCard() {
       setSession(data);
       setTotalDuration(ttl);
       setTimeLeft(ttl);
-      const base =
+      const base = (await fetchPublicOrigin()) || (
         typeof window !== 'undefined'
           ? `${window.location.protocol}//${window.location.host}`
-          : '';
+          : ''
+      );
       setQrUrl(`${base}${data.qr_url_path || `/mobile-form?session=${data.session_id}`}`);
     } catch (e) {
       console.error('Failed to create session', e);

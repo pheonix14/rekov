@@ -11,6 +11,37 @@ export function getApiBase(): string {
   return process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
 }
 
+export function getPublicOrigin(): string {
+  if (typeof window === 'undefined') return '';
+  const cached = (window as any).__REKOV_PUBLIC_ORIGIN__ as string | undefined;
+  if (cached && cached.startsWith('https://') && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+    return cached;
+  }
+  return `${window.location.protocol}//${window.location.host}`;
+}
+
+export async function fetchPublicOrigin(): Promise<string> {
+  if (typeof window === 'undefined') return '';
+  const localOrigin = `${window.location.protocol}//${window.location.host}`;
+  if (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+    return localOrigin;
+  }
+  const existing = (window as any).__REKOV_PUBLIC_ORIGIN__ as string | undefined;
+  if (existing && existing.startsWith('https://')) return existing;
+  try {
+    const res = await fetch(`${getApiBase()}/local-node`, { cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.active && typeof data?.url === 'string' && data.url.startsWith('https://')) {
+        const clean = data.url.replace(/\/+$/, '');
+        (window as any).__REKOV_PUBLIC_ORIGIN__ = clean;
+        return clean;
+      }
+    }
+  } catch {}
+  return localOrigin;
+}
+
 const getBaseUrl = () => getApiBase();
 const API_BASE = getApiBase();
 

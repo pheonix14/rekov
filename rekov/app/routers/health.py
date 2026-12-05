@@ -29,9 +29,19 @@ def register_local_node(payload: LocalNodeHeartbeat):
 def get_local_node():
     age = time.time() - float(_LOCAL_NODE_STATE["last_seen"] or 0.0)
     is_active = bool(_LOCAL_NODE_STATE["url"]) and age < 180.0
+    url = _LOCAL_NODE_STATE["url"] if is_active else ""
+    if not url:
+        try:
+            from app.services.tunnel_service import get_public_origin
+            cand = get_public_origin(fallback="")
+            if cand.startswith("https://"):
+                url = cand
+                is_active = True
+        except Exception:
+            pass
     return {
         "active": is_active,
-        "url": _LOCAL_NODE_STATE["url"] if is_active else "",
+        "url": url,
         "age_seconds": round(age, 1) if _LOCAL_NODE_STATE["last_seen"] else None,
     }
 

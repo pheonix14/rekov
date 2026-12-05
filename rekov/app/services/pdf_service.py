@@ -154,9 +154,16 @@ def _build_receipt_rows(ticket: QueueTicket) -> list[tuple[str, str]]:
 
 def _qr_target_url(ticket: QueueTicket) -> str:
     tid = str(getattr(ticket, "ticket_id", "") or "").strip()
-    qr_target = getattr(ticket, "receipt_pdf_url", None) or f"http://localhost:3000/receipt?id={tid}"
+    try:
+        from app.services.tunnel_service import get_public_origin
+        origin = get_public_origin(fallback="http://localhost:3000")
+    except Exception:
+        origin = "http://localhost:3000"
+    qr_target = getattr(ticket, "receipt_pdf_url", None) or f"{origin}/receipt/?id={tid}"
     if "receipt" not in str(qr_target) or (tid and tid not in str(qr_target)):
-        qr_target = f"http://localhost:3000/receipt?id={tid}"
+        qr_target = f"{origin}/receipt/?id={tid}"
+    elif str(qr_target).startswith(("http://localhost", "http://127.0.0.1")) and origin.startswith("https://"):
+        qr_target = f"{origin}/receipt/?id={tid}"
     return str(qr_target)
 
 
