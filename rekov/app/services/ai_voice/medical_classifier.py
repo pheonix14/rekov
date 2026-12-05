@@ -76,14 +76,20 @@ DEPT_RULES: Dict[str, List[Tuple[str, float]]] = {
     ],
     "dep_gastro": [
         ("stomach pain", 3.6), ("stomach upset", 3.6), ("upset stomach", 3.6), ("abdominal pain", 3.5),
-        ("acidity", 3.2), ("gastritis", 3.4), ("ulcer", 3.4), ("diarrhea", 3.4), ("loose motion", 3.5),
-        ("vomiting", 3.0), ("constipation", 3.2), ("indigestion", 3.4), ("food poisoning", 3.8),
-        ("liver", 3.2), ("jaundice", 3.6), ("hepatitis", 3.6), ("bloating", 2.8), ("nausea", 2.6),
+        ("stomach cramps", 3.6), ("cramps", 2.4), ("acidity", 3.2), ("heartburn", 3.6), ("acid reflux", 3.8),
+        ("reflux", 3.4), ("gerd", 3.8), ("gastritis", 3.4), ("ulcer", 3.4), ("diarrhea", 3.4), ("diarrhoea", 3.4),
+        ("loose motion", 3.5), ("vomiting", 3.0), ("puke", 3.2), ("puking", 3.2), ("constipation", 3.2),
+        ("indigestion", 3.4), ("food poisoning", 3.8), ("liver", 3.2), ("jaundice", 3.6), ("hepatitis", 3.6),
+        ("bloating", 2.8), ("bloated", 3.0), ("nausea", 2.6), ("nauseous", 3.0),
+        ("fart", 3.2), ("farts", 3.4), ("farting", 3.4), ("flatulence", 3.6), ("passing gas", 3.6), ("excess gas", 3.5),
+        ("burp", 3.2), ("burps", 3.4), ("burping", 3.4), ("belch", 3.4), ("belching", 3.4), ("eructation", 3.4),
+        ("sour burp", 3.6), ("bowel", 2.8), ("stool", 2.8),
         ("gas", 2.4), ("stomach", 3.0), ("tummy", 3.0), ("digestion", 3.0),
-        ("pet kharab", 4.0), ("pet dard", 3.8), ("pet", 2.8), ("kabz", 3.2), ("dast", 3.4),
-        ("ulti", 3.0), ("pilia", 3.4), ("badhazmi", 3.6), ("hazma", 3.2), ("pait", 3.0),
-        ("पेट खराब", 4.0), ("पेट दर्द", 3.8), ("पेट", 2.8), ("एसिडिटी", 3.2), ("कब्ज", 3.2),
-        ("दस्त", 3.4), ("उल्टी", 3.0), ("अपच", 3.4), ("बदहजमी", 3.6), ("गैस", 2.8),
+        ("pet kharab", 4.0), ("pet dard", 3.8), ("pet fulna", 3.6), ("pet phoolna", 3.6), ("pet", 2.8),
+        ("kabz", 3.2), ("dast", 3.4), ("ulti", 3.0), ("pilia", 3.4), ("badhazmi", 3.6), ("hazma", 3.2), ("pait", 3.0),
+        ("dakar", 3.4), ("khatti dakar", 3.8), ("paad", 3.2),
+        ("पेट खराब", 4.0), ("पेट दर्द", 3.8), ("पेट फूलना", 3.6), ("पेट", 2.8), ("एसिडिटी", 3.2), ("कब्ज", 3.2),
+        ("दस्त", 3.4), ("उल्टी", 3.0), ("अपच", 3.4), ("बदहजमी", 3.6), ("गैस", 2.8), ("डकार", 3.4), ("खट्टी डकार", 3.8),
     ],
     "dep_ophta": [
         ("eye pain", 3.8), ("blurry vision", 3.8), ("blurred vision", 3.8), ("cataract", 3.8),
@@ -208,6 +214,9 @@ _HINGLISH_FIXES: List[Tuple[str, str]] = [
     (r"\bpet\s+kharab\b|\bpet\s+bigad\b|\bhazma\s+kharab\b|\bbadhazmi\b", "pet kharab"),
     (r"\bgala\s+kharab\b|\bgale\s+me\s+dard\b", "gala kharab"),
     (r"\bloose\s+motion\b|\bpatli\s+tatti\b", "loose motion dast"),
+    (r"\bdkar\b|\bdakaar\b|\bdkhar\b", "dakar"),
+    (r"\bfartin\b|\bfaart\b|\bfartss\b", "farts"),
+    (r"\bburpin\b|\bburpss\b|\bberp\b", "burps"),
 ]
 
 _DEPT_CLINICAL_GLOSS: Dict[str, str] = {
@@ -245,6 +254,59 @@ for _dep, _pairs in DEPT_RULES.items():
     for _phrase, _w in _pairs:
         if " " not in _phrase and re.match(r"^[a-z]{3,}$", _phrase) and _phrase not in {"eye", "leg", "arm", "hip", "kid", "fit", "flu"}:
             _ALL_VOCAB[_phrase] = (_dep, _w * 0.72)
+
+
+import json as _json
+import os as _os
+
+_LEARNED_SYMPTOMS_FILE = _os.path.join(
+    _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))),
+    "data",
+    "qwen_learned_symptoms.json",
+)
+_LEARNED_SYMPTOMS_CACHE: Dict[str, dict] = {}
+_LEARNED_SYMPTOMS_MTIME: float = -1.0
+
+
+def _load_learned_symptoms() -> Dict[str, dict]:
+    global _LEARNED_SYMPTOMS_CACHE, _LEARNED_SYMPTOMS_MTIME
+    try:
+        if not _os.path.exists(_LEARNED_SYMPTOMS_FILE):
+            return _LEARNED_SYMPTOMS_CACHE
+        mt = _os.path.getmtime(_LEARNED_SYMPTOMS_FILE)
+        if mt != _LEARNED_SYMPTOMS_MTIME:
+            with open(_LEARNED_SYMPTOMS_FILE, "r", encoding="utf-8") as fh:
+                data = _json.load(fh)
+            if isinstance(data, dict):
+                _LEARNED_SYMPTOMS_CACHE = data
+            _LEARNED_SYMPTOMS_MTIME = mt
+    except Exception:
+        pass
+    return _LEARNED_SYMPTOMS_CACHE
+
+
+def learn_symptom_mapping(phrase: str, dept_id: str, clinical_meaning: str = "") -> None:
+    """Persist verified casual/typo symptom phrase -> department mapping for continual recall."""
+    clean_phrase = re.sub(r"\s+", " ", (phrase or "").lower()).strip()
+    if not clean_phrase or len(clean_phrase) < 3 or dept_id not in DEPT_META:
+        return
+    try:
+        cache = dict(_load_learned_symptoms())
+        entry = cache.get(clean_phrase)
+        hits = int((entry or {}).get("hits", 0)) + 1
+        cache[clean_phrase] = {
+            "dept_id": dept_id,
+            "clinical_meaning": (clinical_meaning or "").strip()[:180],
+            "hits": hits,
+        }
+        _os.makedirs(_os.path.dirname(_LEARNED_SYMPTOMS_FILE), exist_ok=True)
+        with open(_LEARNED_SYMPTOMS_FILE, "w", encoding="utf-8") as fh:
+            _json.dump(cache, fh, ensure_ascii=False, indent=2)
+        global _LEARNED_SYMPTOMS_CACHE, _LEARNED_SYMPTOMS_MTIME
+        _LEARNED_SYMPTOMS_CACHE = cache
+        _LEARNED_SYMPTOMS_MTIME = _os.path.getmtime(_LEARNED_SYMPTOMS_FILE)
+    except Exception:
+        pass
 
 
 def _detect_lang(text: str) -> str:
@@ -312,6 +374,16 @@ def classify(text: str, hf_token: Optional[str] = None) -> dict:
 
     scores: Dict[str, float] = {dep: 0.0 for dep in DEPT_RULES}
     matched: Dict[str, List[str]] = {dep: [] for dep in DEPT_RULES}
+
+    # Apply continually learned patient symptom memory before fuzzy fallback
+    learned = _load_learned_symptoms()
+    if learned:
+        for l_phrase, meta in learned.items():
+            if l_phrase in lower and isinstance(meta, dict):
+                l_dep = str(meta.get("dept_id") or "")
+                if l_dep in scores:
+                    scores[l_dep] += 3.2
+                    matched[l_dep].append(f"learned:{l_phrase}")
 
     # Exact weighted phrase & token scoring
     for dep, pairs in DEPT_RULES.items():

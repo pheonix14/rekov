@@ -36,6 +36,7 @@ from app.services.ai_voice.medical_classifier import (
     DEPT_META,
     GREET_WORDS,
     classify as medical_classify,
+    learn_symptom_mapping,
 )
 from app.services.whatsapp_manager import (
     get_session_uploaded_documents,
@@ -879,6 +880,33 @@ def _attach_doctor_note_to_db(sess_data: dict, intake: dict, note_text: str) -> 
     return None
 
 
+_COLLOQUIAL_CLINICAL_HINTS: List[Tuple[str, str]] = [
+    (r"\b(?:farts?|farting|paad)\b", "flatulence (excess gas)"),
+    (r"\b(?:burps?|burping|dakar|khatti dakar)\b", "belching (burps / reflux)"),
+    (r"\b(?:loose motion|patli tatti|dast)\b", "diarrhea (loose motion)"),
+    (r"\b(?:pet\s*(?:dard|pain))\b", "abdominal pain (stomach pain)"),
+    (r"\b(?:pet\s*(?:kharab|fulna|phoolna))\b", "upset stomach / bloating"),
+    (r"\b(?:bukhar|bukhaar)\b", "fever"),
+    (r"\b(?:khansi|khaansi)\b", "cough"),
+    (r"\b(?:chakkar)\b", "dizziness / vertigo"),
+]
+
+
+def _expand_colloquial_clinical_terms(normalized: str) -> str:
+    """Enrich casual/colloquial symptom phrasing with clear clinical equivalents while preserving patient wording."""
+    base = (normalized or "").strip()
+    if not base:
+        return ""
+    notes: List[str] = []
+    lower_b = base.lower()
+    for pat, clinical in _COLLOQUIAL_CLINICAL_HINTS:
+        if re.search(pat, lower_b) and clinical not in notes:
+            notes.append(clinical)
+    if notes and not any(c.split("(")[0].strip() in lower_b for c in notes):
+        return f"{base} ({', '.join(notes)})"
+    return base
+
+
 def _build_qwen_symptom_review(
     *,
     raw_symptoms: str,
@@ -889,13 +917,57 @@ def _build_qwen_symptom_review(
     hf_api_token: str = "",
 ) -> Tuple[str, str, str, str, str]:
     """
-    Interpret noisy/typo patient symptom input (e.g. 'efever andgas'), write a structured review,
-    and draft a clean Doctor Note. Returns `(reply_text, note_draft, dept_id, dept_name, backend_tag)`.
+    Interpret noisy/typo/colloquial patient symptom input (e.g. 'efever andgas', 'farts and burps'),
+    write a structured clinical review, persist learned symptom mappings, and draft a clean Doctor Note.
+    Returns `(reply_text, note_draft, dept_id, dept_name, backend_tag)`.
     """
     normalized = _normalize_symptom_typos(raw_symptoms)
-    cls = medical_classify(normalized or raw_symptoms)
+    clinical_understood = _expand_colloquial_clinical_terms(normalized)
+    cls = medical_classify(clinical_understood or normalized or raw_symptoms)
     dept_id = cls.get("dept_id") or "dep_gen"
     dept_name = cls.get("department") or "General Medicine"
+
+    # Persist clear symptom-to-department understandings so Qwen continuously learns user vocabulary
+    if (cls.get("intent") == "MEDICAL" or dept_id != "dep_gen") and len(normalized) >= 3:
+        learn_symptom_mapping(normalized, dept_id, clinical_meaning=clinical_understood)
+
+    llm_review = ""
+    backend_tag = "qwen+clinical_review"
+    try:
+        sys_p = (
+            f"You are Qwen at MediVERSE Hospital (Privacy-Safe Mode: never ask for names, phones, or IDs). "
+            f"A patient wrote symptoms: '{raw_symptoms}' (understood clinically as: '{clinical_understood}', recommended department: '{dept_name}'). "
+            f"Write 2 complete plain sentences: (1) explain what these symptoms indicate & why {dept_name} fits, "
+            f"and (2) give practical immediate self-care & precautions before seeing the doctor. Zero emojis."
+        )
+        ans, backend_tag = generate_llm_reply(
+            sys_p,
+            history[-2:],
+            f"Write a helpful 2-sentence clinical review for: {clinical_understood}",
+            hf_token=hf_api_token or os.getenv("HF_API_TOKEN", ""),
+            max_new_tokens=150,
+            max_history=1,
+            force_qwen=True,
+        )
+        cleaned_ans = clean_reply_text(ans or "", finish_sentence=True) if ans else ""
+        if cleaned_ans and cleaned_ans[-1] not in ".!?।":
+            last_dot = max(cleaned_ans.rfind("."), cleaned_ans.rfind("!"), cleaned_ans.rfind("?"), cleaned_ans.rfind("।"))
+            if last_dot >= 24:
+                cleaned_ans = cleaned_ans[: last_dot + 1].strip()
+        if cleaned_ans and len(cleaned_ans) >= 20:
+            llm_review = cleaned_ans
+            # If rule classifier fell back to General Medicine, let Qwen's clinical reply teach the right specialty
+            if dept_id == "dep_gen":
+                ans_low = cleaned_ans.lower()
+                for d_id_cand, (d_nm_cand, _code) in DEPT_META.items():
+                    if d_id_cand != "dep_gen" and d_nm_cand.lower() in ans_low:
+                        dept_id = d_id_cand
+                        dept_name = d_nm_cand
+                        learn_symptom_mapping(normalized, dept_id, clinical_meaning=clinical_understood)
+                        break
+    except Exception:
+        pass
+
     advice = _QWEN_FIRST_AID_FALLBACK.get(dept_id, _QWEN_FIRST_AID_FALLBACK["dep_gen"])
     top_doc = next(
         (d for d in docs if d.get("department_id") == dept_id and str(d.get("is_available", True)).lower() in ("true", "1", "yes")),
@@ -907,33 +979,11 @@ def _build_qwen_symptom_review(
         else f"**{dept_name} Specialist**"
     )
 
-    llm_review = ""
-    backend_tag = "qwen+clinical_review"
-    try:
-        sys_p = (
-            f"You are Qwen at MediVERSE Hospital. A patient wrote messy symptoms: '{raw_symptoms}' (understood as: '{normalized}'). "
-            f"Write 2 helpful plain sentences: (1) confirm clearly what symptoms you understood & which specialist/department fits ({dept_name}), "
-            f"and (2) state safe immediate precautions before seeing the doctor. Zero emojis."
-        )
-        ans, backend_tag = generate_llm_reply(
-            sys_p,
-            history[-2:],
-            f"Write a short clinical review for: {normalized}",
-            hf_token=hf_api_token or os.getenv("HF_API_TOKEN", ""),
-            max_new_tokens=90,
-            max_history=1,
-            force_qwen=False,
-        )
-        if ans and len(ans.strip()) >= 20:
-            llm_review = ans.strip()
-    except Exception:
-        pass
-
-    note_draft = f"Patient reports: {normalized} -> {dept_name} review."
+    note_draft = f"Patient reports: {clinical_understood} -> {dept_name} review."
     if _is_hi(lang):
         reply_txt = (
             f"**Qwen लक्षण समीक्षा (Clinical Review):**\n"
-            f"• समझे गए लक्षण: **{normalized}**\n"
+            f"• समझे गए लक्षण: **{clinical_understood}**\n"
             f"• सुझाये गए विभाग व डॉक्टर: **{dept_name}** — {doc_line}\n"
             f"• सलाह / सावधानी: {llm_review or advice}\n\n"
             f"**डॉक्टर के लिए तैयार नोट:** _{note_draft}_\n\n"
@@ -942,7 +992,7 @@ def _build_qwen_symptom_review(
     else:
         reply_txt = (
             f"**Qwen Clinical Review:**\n"
-            f"• Understood Symptoms: **{normalized}**\n"
+            f"• Understood Symptoms: **{clinical_understood}**\n"
             f"• Recommended Dept & Doctor: **{dept_name}** — {doc_line}\n"
             f"• Immediate Review & Care: {llm_review or advice}\n\n"
             f"**Draft Note for Doctor:** _{note_draft}_\n\n"
@@ -2804,6 +2854,8 @@ def handle_guided_intake(
         ):
             if intake.pop("editing_field", None) == "docs":
                 return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            if str(intake.get("extra_notes") or "").strip() and intake.get("qwen_review_note"):
+                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
             return _prompt_extra_notes_step(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         if (
             _is_yes(text, cls)
@@ -2841,6 +2893,8 @@ def handle_guided_intake(
             or any(w in text for w in ("हो गया", "छोड़ें", "आगे", "सारांश"))
         ):
             if intake.pop("editing_field", None) == "docs":
+                return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            if str(intake.get("extra_notes") or "").strip() and intake.get("qwen_review_note"):
                 return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
             return _prompt_extra_notes_step(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
         uploaded = get_session_uploaded_documents(sid)
@@ -2905,8 +2959,8 @@ def handle_guided_intake(
                 action="QWEN_REVIEW_READY",
                 action_data={"note_draft": note_draft, "department": d_name, "dept_id": d_id},
                 quick_replies=[
-                    {"label": "Add as Note to Doctor" if not hi else "डॉक्टर के लिए नोट जोड़ें", "value": "__ADD_AS_DOCTOR_NOTE__", "variant": "primary"},
-                    {"label": "Add More Details" if not hi else "और विवरण जोड़ें", "value": "__ADD_MORE_DETAILS__", "variant": "accent"},
+                    {"label": "Add as Note to Doctor" if not hi else "डॉक्टर के लिए नोट जोड़ें", "value": "Add as Note to Doctor" if not hi else "डॉक्टर के लिए नोट जोड़ें", "variant": "primary"},
+                    {"label": "Add More Details" if not hi else "और विवरण जोड़ें", "value": "Add More Details" if not hi else "और विवरण जोड़ें", "variant": "accent"},
                     {"label": "Skip Extra Notes" if not hi else "नोट्स छोड़ें", "value": "Skip", "variant": "secondary"},
                 ],
                 backend=b_tag,

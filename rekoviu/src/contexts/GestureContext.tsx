@@ -159,20 +159,34 @@ function isClosedFist(lm: Array<{ x: number; y: number }>): boolean {
   const wrist = lm[0];
   if (!wrist) return false;
   const distToWrist = (pt: { x: number; y: number }) => Math.hypot(pt.x - wrist.x, pt.y - wrist.y);
+  const palmSize = Math.max(0.08, distToWrist(lm[9]));
+  // Ignore thumb-index pinch / pre-pinch hand poses while typing on virtual keyboards
+  const tipDist = Math.hypot(lm[8].x - lm[4].x, lm[8].y - lm[4].y);
   const dTip8 = distToWrist(lm[8]);
+  const dPip8 = distToWrist(lm[6]);
   const dMcp8 = Math.max(0.03, distToWrist(lm[5]));
+  if (tipDist < palmSize * 0.48 && dTip8 > dMcp8 * 0.96) {
+    return false;
+  }
   const dTip12 = distToWrist(lm[12]);
+  const dPip12 = distToWrist(lm[10]);
   const dMcp12 = Math.max(0.03, distToWrist(lm[9]));
   const dTip16 = distToWrist(lm[16]);
+  const dPip16 = distToWrist(lm[14]);
   const dMcp16 = Math.max(0.03, distToWrist(lm[13]));
   const dTip20 = distToWrist(lm[20]);
+  const dPip20 = distToWrist(lm[18]);
   const dMcp20 = Math.max(0.03, distToWrist(lm[17]));
 
   return (
-    dTip8 < dMcp8 * 1.16 &&
-    dTip12 < dMcp12 * 1.14 &&
-    dTip16 < dMcp16 * 1.14 &&
-    dTip20 < dMcp20 * 1.14
+    dTip8 < dPip8 * 1.04 &&
+    dTip8 < dMcp8 * 1.12 &&
+    dTip12 < dPip12 * 1.05 &&
+    dTip12 < dMcp12 * 1.12 &&
+    dTip16 < dPip16 * 1.05 &&
+    dTip16 < dMcp16 * 1.12 &&
+    dTip20 < dPip20 * 1.05 &&
+    dTip20 < dMcp20 * 1.12
   );
 }
 
@@ -186,15 +200,16 @@ function clampProximity(val: number): number {
   return Math.round(Math.max(0.10, Math.min(0.45, val)) * 100) / 100;
 }
 
-function isInteractiveElement(el: Element | null): boolean {
+function resolveInteractiveElement(el: Element | null): HTMLElement | null {
   let cur: Element | null = el;
   for (let depth = 0; cur && depth < 7; depth++) {
-    if (cur === document.body || cur === document.documentElement) return false;
+    if (cur === document.body || cur === document.documentElement) return null;
     if (cur.hasAttribute('data-gesture-scroll') && cur.getAttribute('data-interactive') !== 'true') {
-      return false;
+      return null;
     }
     const tag = cur.tagName;
-    if (
+    const role = (cur.getAttribute('role') || '').toLowerCase();
+    const isInteractiveTag =
       tag === 'BUTTON' ||
       tag === 'A' ||
       tag === 'INPUT' ||
@@ -204,39 +219,58 @@ function isInteractiveElement(el: Element | null): boolean {
       tag === 'LABEL' ||
       tag === 'SUMMARY' ||
       tag === 'VIDEO' ||
-      tag === 'AUDIO'
-    ) {
-      return true;
-    }
-    if (cur.getAttribute('contenteditable') === 'true' || cur.hasAttribute('onclick')) {
-      return true;
-    }
-    const role = (cur.getAttribute('role') || '').toLowerCase();
-    if (['button', 'link', 'menuitem', 'tab', 'switch', 'slider', 'checkbox', 'radio', 'option', 'textbox'].includes(role)) {
-      return true;
-    }
-    if (
+      tag === 'AUDIO';
+    const isInteractiveAttr =
+      cur.getAttribute('contenteditable') === 'true' ||
+      cur.hasAttribute('onclick') ||
+      ['button', 'link', 'menuitem', 'tab', 'switch', 'slider', 'checkbox', 'radio', 'option', 'textbox'].includes(role) ||
       cur.classList.contains('dept-card') ||
       cur.classList.contains('kb-key') ||
+      cur.classList.contains('fb-calc-key') ||
       cur.classList.contains('abha-card-btn') ||
-      cur.classList.contains('MediVERSE-card')
-    ) {
-      return true;
-    }
-    if (cur.getAttribute('data-interactive') === 'true') {
-      return true;
-    }
-    try {
-      const style = window.getComputedStyle(cur);
-      if (style.cursor === 'pointer') {
-        return true;
+      cur.classList.contains('MediVERSE-card') ||
+      cur.getAttribute('data-interactive') === 'true';
+
+    let hasPointerCursor = false;
+    if (!isInteractiveTag && !isInteractiveAttr) {
+      try {
+        hasPointerCursor = window.getComputedStyle(cur).cursor === 'pointer';
+      } catch {
+        // ignore computed style edge cases
       }
-    } catch {
-      // ignore computed style edge cases
+    }
+
+    if ((isInteractiveTag || isInteractiveAttr || hasPointerCursor) && cur instanceof HTMLElement) {
+      return cur;
     }
     cur = cur.parentElement;
   }
-  return false;
+  return null;
+}
+
+function isInteractiveElement(el: Element | null): boolean {
+  return resolveInteractiveElement(el) !== null;
+}
+
+function resolveGestureClickTarget(x: number, y: number): {
+  hitEl: Element | null;
+  interactiveEl: HTMLElement | null;
+  inFloatingBoard: boolean;
+} {
+  const hitEl = document.elementFromPoint(x, y);
+  const inFloatingBoard = Boolean(hitEl?.closest?.('[data-floating-board="true"]'));
+  let interactiveEl = resolveInteractiveElement(hitEl);
+  if (!interactiveEl && inFloatingBoard) {
+    // Forgive 4px border/grid-gap slips when pinching FloatingBoard keys without jumping to adjacent keys
+    for (const [ox, oy] of [[-4, 0], [4, 0], [0, -4], [0, 4]] as const) {
+      const probe = resolveInteractiveElement(document.elementFromPoint(x + ox, y + oy));
+      if (probe && probe.closest('[data-floating-board="true"]')) {
+        interactiveEl = probe;
+        break;
+      }
+    }
+  }
+  return { hitEl, interactiveEl, inFloatingBoard };
 }
 
 function findScrollableContainer(startEl: Element | null): HTMLElement | null {
@@ -347,6 +381,10 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
   const pointerListenersRef = useRef<Set<PointerListener>>(new Set());
   const frameCountRef = useRef(0);
   const clickCooldownRef = useRef(0);
+  const clickCooldownUntilRef = useRef(0);
+  const pinchClickedThisHoldRef = useRef(false);
+  const pinchReleaseFramesRef = useRef(0);
+  const hoveredGestureElRef = useRef<HTMLElement | null>(null);
   const pinchStableFramesRef = useRef(0);
   const faceGraceRef = useRef(0);
   const handGraceRef = useRef(0);
@@ -763,6 +801,12 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
       scrollAnchorAimYRef.current = null;
       scrollTargetRef.current = null;
       pinchStableFramesRef.current = 0;
+      pinchClickedThisHoldRef.current = false;
+      pinchReleaseFramesRef.current = 0;
+      if (hoveredGestureElRef.current) {
+        hoveredGestureElRef.current.removeAttribute('data-gesture-hover');
+        hoveredGestureElRef.current = null;
+      }
       handGraceRef.current = 0;
       handMissedFramesRef.current = 0;
       fistFramesRef.current = 0;
@@ -990,9 +1034,15 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
                     let dxPx = rawDxNorm * window.innerWidth * TOUCHPAD_BASE_SCALE_X * accel * speed;
                     let dyPx = rawDyNorm * window.innerHeight * TOUCHPAD_BASE_SCALE_Y * accel * speed;
 
-                    // Anti-dip stabilization: dampen micro-pull during pinch onset / interactive click
-                    if (prePinching || (nowPinching && pinchModeRef.current === 'interactive')) {
-                      const holdBlend = pinchModeRef.current === 'interactive' ? 0.08 : 0.24;
+                    // Anti-dip stabilization: dampen micro-pull during pinch onset / FloatingBoard hover / interactive click
+                    const curHoverPos = renderPosRef.current || targetPosRef.current;
+                    const overBoardKey = curHoverPos
+                      ? Boolean(document.elementFromPoint(curHoverPos.x, curHoverPos.y)?.closest?.('[data-floating-board="true"]'))
+                      : false;
+                    if (prePinching || (nowPinching && (pinchModeRef.current === 'interactive' || overBoardKey))) {
+                      const holdBlend = overBoardKey
+                        ? (nowPinching ? 0.03 : 0.06)
+                        : (pinchModeRef.current === 'interactive' ? 0.06 : 0.20);
                       dxPx *= holdBlend;
                       dyPx *= holdBlend;
                     }
@@ -1010,45 +1060,79 @@ export function GestureProvider({ children }: { children: React.ReactNode }) {
                 }
                 setPointerVisibleSafe(true);
 
+                // Update live gesture hover highlight without React re-renders
+                const hoverPos = renderPosRef.current || targetPosRef.current;
+                if (hoverPos) {
+                  const { interactiveEl: hoverTarget } = resolveGestureClickTarget(hoverPos.x, hoverPos.y);
+                  if (hoveredGestureElRef.current !== hoverTarget) {
+                    if (hoveredGestureElRef.current) {
+                      hoveredGestureElRef.current.removeAttribute('data-gesture-hover');
+                    }
+                    hoveredGestureElRef.current = hoverTarget;
+                    if (hoverTarget) {
+                      hoverTarget.setAttribute('data-gesture-hover', 'true');
+                    }
+                  }
+                }
+
                 if (nowPinching) {
                   pinchStableFramesRef.current++;
+                  pinchReleaseFramesRef.current = 0;
                 } else {
                   pinchStableFramesRef.current = 0;
+                  pinchReleaseFramesRef.current++;
+                  if (pinchReleaseFramesRef.current >= 2 || pinchRatio > exitPinchRatio * 1.10) {
+                    pinchClickedThisHoldRef.current = false;
+                  }
                 }
 
                 const requiredPinchFrames = advOn ? 2 : 1;
-                const fireClickNow = advOn
-                  ? pinchStableFramesRef.current === requiredPinchFrames
-                  : nowPinching && !wasPinching;
-
                 const clickPos = renderPosRef.current || targetPosRef.current;
-                if (fireClickNow && clickPos) {
-                  const hitEl = document.elementFromPoint(clickPos.x, clickPos.y);
-                  if (isInteractiveElement(hitEl)) {
-                    pinchModeRef.current = 'interactive';
-                    lastPinchYRef.current = null;
-                    scrollAnchorAimYRef.current = null;
-                    scrollTargetRef.current = null;
-                    if (clickCooldownRef.current <= 0 && hitEl instanceof HTMLElement) {
-                      hitEl.click();
-                      clickCooldownRef.current = advOn ? 18 : 15;
-                    }
-                  } else {
-                    pinchModeRef.current = 'empty';
-                    lastPinchYRef.current = fy;
-                    scrollAnchorAimYRef.current = fyNorm;
-                    scrollTargetRef.current = findScrollableContainer(hitEl);
-                  }
-                } else if (nowPinching && wasPinching && pinchModeRef.current === 'empty') {
-                  if (scrollAnchorAimYRef.current !== null) {
-                    const dyAim = fyNorm - scrollAnchorAimYRef.current;
-                    const scrollPx = dyAim * window.innerHeight * 2.2 * speed;
-                    if (Math.abs(scrollPx) > 1.2) {
-                      applyScrollDelta(scrollTargetRef.current, -scrollPx);
+                if (nowPinching && clickPos) {
+                  if (pinchModeRef.current === 'empty') {
+                    if (scrollAnchorAimYRef.current !== null) {
+                      const dyAim = fyNorm - scrollAnchorAimYRef.current;
+                      const scrollPx = dyAim * window.innerHeight * 2.2 * speed;
+                      if (Math.abs(scrollPx) > 1.2) {
+                        applyScrollDelta(scrollTargetRef.current, -scrollPx);
+                        scrollAnchorAimYRef.current = fyNorm;
+                      }
+                    } else {
                       scrollAnchorAimYRef.current = fyNorm;
                     }
                   } else {
-                    scrollAnchorAimYRef.current = fyNorm;
+                    const { hitEl, interactiveEl, inFloatingBoard } = resolveGestureClickTarget(clickPos.x, clickPos.y);
+                    if (interactiveEl || inFloatingBoard) {
+                      pinchModeRef.current = 'interactive';
+                      lastPinchYRef.current = null;
+                      scrollAnchorAimYRef.current = null;
+                      scrollTargetRef.current = null;
+
+                      const isDisabledBtn =
+                        (interactiveEl instanceof HTMLButtonElement && interactiveEl.disabled) ||
+                        interactiveEl?.getAttribute('aria-disabled') === 'true';
+
+                      if (
+                        interactiveEl &&
+                        !isDisabledBtn &&
+                        !pinchClickedThisHoldRef.current &&
+                        pinchStableFramesRef.current >= requiredPinchFrames &&
+                        now >= clickCooldownUntilRef.current
+                      ) {
+                        pinchClickedThisHoldRef.current = true;
+                        clickCooldownUntilRef.current = now + (inFloatingBoard ? 165 : 260);
+                        interactiveEl.setAttribute('data-gesture-active', 'true');
+                        window.setTimeout(() => {
+                          interactiveEl.removeAttribute('data-gesture-active');
+                        }, 140);
+                        interactiveEl.click();
+                      }
+                    } else if (pinchModeRef.current === null) {
+                      pinchModeRef.current = 'empty';
+                      lastPinchYRef.current = fy;
+                      scrollAnchorAimYRef.current = fyNorm;
+                      scrollTargetRef.current = findScrollableContainer(hitEl);
+                    }
                   }
                 } else if (!nowPinching) {
                   pinchModeRef.current = null;

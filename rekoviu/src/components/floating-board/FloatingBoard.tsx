@@ -249,6 +249,22 @@ export const FloatingBoard: React.FC<FloatingBoardProps> = ({
       {/* ── Top Calculator Bezel Header ── */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <style>{`
+            [data-floating-board="true"] button[data-gesture-hover="true"],
+            [data-floating-board="true"] .fb-calc-key[data-gesture-hover="true"] {
+              outline: 2px solid #30d158 !important;
+              border-color: #30d158 !important;
+              box-shadow: 0 0 14px rgba(48, 209, 88, 0.42) !important;
+              transform: translateY(-1px) scale(1.03);
+            }
+            [data-floating-board="true"] button[data-gesture-active="true"],
+            [data-floating-board="true"] .fb-calc-key[data-gesture-active="true"] {
+              background: rgba(48, 209, 88, 0.42) !important;
+              border-color: #30d158 !important;
+              color: #ffffff !important;
+              transform: translateY(2px) scale(0.95) !important;
+            }
+          `}</style>
           <span
             style={{
               width: 10,
