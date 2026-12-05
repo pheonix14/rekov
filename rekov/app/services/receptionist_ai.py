@@ -683,6 +683,60 @@ def run_qwen_chat(
         return None, "qwen+error"
 
 
+def _fast_factual_db_answer(
+    q: str,
+    tickets: List[dict],
+    doctors: List[dict],
+    metrics: dict,
+) -> Optional[Tuple[str, List[dict], List[dict]]]:
+    """Typo-tolerant deterministic answers for common factual DB questions so small LLMs never hallucinate."""
+    # 1. Absent / available doctors (check before documents so "doc" isn't confused with "document")
+    if any(k in q for k in ("doctor", "doctr", "dctr", "dr ", "doc ")) and any(k in q for k in ("absent", "leave", "off", "avail", "present", "here", "today", "list", "who")):
+        absent = [d for d in doctors if not d.get("is_available", True) or str(d.get("status", "")).upper() == "ABSENT"]
+        avail = [d for d in doctors if d.get("is_available", True) and str(d.get("status", "")).upper() != "ABSENT"]
+        if any(k in q for k in ("absent", "leave", "off")):
+            if not absent:
+                return (f"No doctors are absent. All {len(avail)} doctors are available.", [], avail[:10])
+            lines = [f"- {d.get('name')} ({d.get('department_id')}, Room {d.get('room_number')})" for d in absent[:12]]
+            return (f"Absent doctors ({len(absent)}):\n" + "\n".join(lines), [], absent[:10])
+        lines = [f"- {d.get('name')} ({d.get('department_id')}, Room {d.get('room_number')}, Rs.{d.get('consultation_fee')})" for d in avail[:12]]
+        return (f"Available doctors ({len(avail)}):\n" + "\n".join(lines), [], avail[:10])
+
+    # 2. Patients with attached documents / files / reports
+    if any(k in q for k in ("document", "docs", "file", "upload", "attach", "report", "pdf", "xray", "scan", "photo")):
+        with_docs = [t for t in tickets if (t.get("attached_docs") or [])]
+        if not with_docs:
+            return ("No patients have attached documents/files right now.", [], [])
+        lines = [
+            f"- {t.get('token_number')}: {t.get('patient_name')} ({len(t.get('attached_docs') or [])} file(s), {t.get('status')})"
+            for t in with_docs[:12]
+        ]
+        return (f"Patients with attached documents ({len(with_docs)}):\n" + "\n".join(lines), with_docs[:10], [])
+
+    # 3. Revenue / money / fees
+    if any(k in q for k in ("rev", "mony", "money", "earn", "income", "total rs", "bill", "collection")):
+        rev = metrics.get("total_revenue", 0)
+        return (f"Total revenue/fees billed: Rs.{rev} across {len(tickets)} ticket(s).", [], [])
+
+    # 4. Waiting / queue
+    if any(k in q for k in ("wait", "queue", "line", "pending", "next")):
+        waiting = [t for t in tickets if str(t.get("status", "")).upper() == "WAITING"]
+        if not waiting:
+            return ("No patients are currently waiting in the queue.", [], [])
+        lines = [f"- {t.get('token_number')}: {t.get('patient_name')} ({t.get('department_id')})" for t in waiting[:12]]
+        return (f"Waiting patients ({len(waiting)}):\n" + "\n".join(lines), waiting[:10], [])
+
+    # 5. Completed / done checkups
+    if any(k in q for k in ("complet", "done", "finish", "checkup")):
+        done = [t for t in tickets if str(t.get("status", "")).upper() == "COMPLETED"]
+        if not done:
+            return ("0 patients have completed checkups so far.", [], [])
+        lines = [f"- {t.get('token_number')}: {t.get('patient_name')} (Rs.{t.get('fee_amount', 0)})" for t in done[:12]]
+        return (f"Completed checkups ({len(done)}):\n" + "\n".join(lines), done[:10], [])
+
+    return None
+
+
 def handle_receptionist_ai_query(
     query: str,
     history: Optional[List[dict]] = None,
@@ -803,6 +857,20 @@ def handle_receptionist_ai_query(
     ) else []
     if not matched_tickets and not matched_doctors and len(q.split()) <= 3:
         matched_doctors = _match_doctors(doctors, departments, raw)
+
+    fast_factual = _fast_factual_db_answer(q=q, tickets=tickets, doctors=doctors, metrics=metrics)
+    if fast_factual is not None:
+        f_reply, f_tickets, f_doctors = fast_factual
+        return {
+            "reply": f_reply,
+            "intent": "VERIFIED_DB_QA",
+            "source": "qwen+live_db_verified",
+            "fallback_used": False,
+            "tickets": f_tickets,
+            "doctors": f_doctors,
+            "metrics": metrics,
+            "mutated": False,
+        }
 
     is_nl_or_db_question = prefer_qwen and (
         "?" in raw
