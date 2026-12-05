@@ -172,6 +172,18 @@ def _handle_command(
     lang = str(profile.get("lang") or "en")
 
     if cmd in ("/start", "/register", "/menu", "/reset", "/cancel"):
+        cur_intake = get_session_data(sid).get("intake") or {}
+        cur_stage = str(cur_intake.get("stage") or "START")
+        # Guard: never destroy an active running session when user accidentally sends /start
+        if cmd in ("/start", "/register") and cur_stage not in ("START", "MAIN_MENU", "COMPLETED", "ASK_LANGUAGE"):
+            return {
+                "reply": "Your session is already running — continuing right where you left off! Send your current reply or type `main menu` to exit.",
+                "intake_stage": cur_stage,
+                "reg_id": str(profile.get("reg_id") or ""),
+                "session_id": sid,
+                "backend": "scripted:session-preserved",
+                "quick_replies": [{"label": "Main Menu", "value": "main menu", "variant": "secondary"}],
+            }
         res = start_guided_greeting(session_id=sid, lang=lang, reset=True)
         reg_id = str(profile.get("reg_id") or "")
         prefix = "Session reset cleanly.\n\n" if cmd in ("/cancel", "/reset") else ""
@@ -322,8 +334,7 @@ def _run_text_through_assistant(
             origin=origin,
         )
     elif is_greet_or_start and (
-        text.strip().lower() in ("start", "restart", "menu", "main menu", "new registration", "start over")
-        or before_stage in ("START", "MAIN_MENU", "COMPLETED", "ASK_LANGUAGE")
+        before_stage in ("START", "MAIN_MENU", "COMPLETED", "ASK_LANGUAGE")
         or (before_stage == "ASK_NAME" and not before_intake.get("patient_name"))
     ):
         res = start_guided_greeting(session_id=sid, lang=lang, reset=True)
@@ -716,13 +727,18 @@ def handle_telegram_update(
 
     start_param: Optional[str] = None
     wants_fresh = False
+    existing_prof = get_user_profile(chat_id)
+    existing_stage = str(existing_prof.get("intake_stage") or "START")
+    has_active_session = existing_stage not in ("", "START", "MAIN_MENU", "COMPLETED", "ASK_LANGUAGE")
     if text.startswith("/"):
         parts = text.split(maxsplit=1)
         cmd_head = parts[0].split("@", 1)[0].lower()
-        if cmd_head in ("/start", "/register", "/reset", "/cancel"):
+        start_param = parts[1].strip() if len(parts) > 1 else None
+        if cmd_head in ("/reset", "/cancel") or start_param:
             wants_fresh = True
-            start_param = parts[1].strip() if len(parts) > 1 else None
-    elif text.lower() in ("start", "new registration", "restart", "start over"):
+        elif cmd_head in ("/start", "/register") and not has_active_session:
+            wants_fresh = True
+    elif text.lower() in ("new registration", "start over") or (text.lower() in ("start", "restart") and not has_active_session):
         wants_fresh = True
 
     sid, _, profile = get_or_create_active_telegram_session(

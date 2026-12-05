@@ -181,7 +181,7 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
     res: dict = {}
     try:
         from app.services.whatsapp_manager import handle_whatsapp_bot_message, reset_whatsapp_bot_session
-        if lower_text in ("/start", "start", "restart", "new registration", "/register", "reset", "/menu"):
+        if lower_text in ("/reset", "reset chat", "main menu", "/menu"):
             res = reset_whatsapp_bot_session(chat_id)
         else:
             res = handle_whatsapp_bot_message(chat_id, raw_text)

@@ -290,8 +290,7 @@ def handle_whatsapp_bot_message(
     resolved_lang = "hi" if lang.startswith("hi") else "en"
 
     if is_greet_or_start and (
-        msg.lower().strip() in ("/start", "start", "restart", "new registration", "/register", "register", "/menu", "menu", "reset")
-        or before_stage in ("START", "MAIN_MENU", "COMPLETED")
+        before_stage in ("START", "MAIN_MENU", "COMPLETED", "ASK_LANGUAGE")
         or (before_stage == "ASK_NAME" and not before_intake.get("patient_name"))
     ):
         result = start_guided_greeting(session_id=sid, lang=resolved_lang, reset=True)

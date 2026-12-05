@@ -1726,9 +1726,26 @@ def handle_guided_intake(
             intake_stage="ASK_LANGUAGE",
         )
 
-    if _wants_restart(text) or lower in ("menu", "main menu", "home", "start", "/menu") or any(
-        w in text for w in ("मुख्य मेनू", "मेनू")
-    ):
+    _is_explicit_main_menu_btn = lower in ("main menu", "/menu") or any(w in text for w in ("मुख्य मेनू", "मेनू"))
+    _is_in_active_flow = stage not in ("MAIN_MENU", "START", "COMPLETED", "ASK_LANGUAGE")
+    _is_soft_start_cmd = lower in ("start", "/start", "restart", "home", "menu", "begin")
+
+    if _is_in_active_flow and _is_soft_start_cmd and not _is_explicit_main_menu_btn:
+        # Preserve active session instead of wiping the user's progress on accidental "start"/"restart"
+        return reply_and_save_cb(
+            sid,
+            history,
+            (
+                "आपका सत्र पहले से सक्रिय है — जहाँ आपने छोड़ा था वहीं से जारी रखें। (बाहर निकलने के लिए मुख्य मेनू दबाएं।)"
+                if hi
+                else "Your session is already active — continuing right where you left off. (Tap Main Menu only if you want to exit.)"
+            ),
+            quick_replies=_nav_quick_replies(intake),
+            backend="scripted:session-preserved",
+            intake_stage=stage,
+        )
+
+    if _wants_restart(text) or _is_explicit_main_menu_btn or (not _is_in_active_flow and lower in ("menu", "home", "start", "/menu")):
         sess_data["intake"] = {"stage": "MAIN_MENU", "lang": lang, "lang_locked": bool(intake.get("lang_locked"))}
         return reply_and_save_cb(
             sid,
