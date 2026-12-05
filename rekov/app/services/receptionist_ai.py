@@ -742,6 +742,21 @@ def _fast_factual_db_answer(
         lines = [f"- {t.get('token_number')}: {t.get('patient_name')} (Rs.{t.get('fee_amount', 0)})" for t in done[:12]]
         return (f"Completed checkups ({len(done)}):\n" + "\n".join(lines), done[:10], [])
 
+    # 6. No-show / didn't arrive / skipped / rejected / cancelled
+    if any(k in q for k in ("arrive", "arive", "no show", "no-show", "noshow", "skip", "miss", "reject", "cancel", "didnt come", "dint come", "did not come")):
+        no_shows = [
+            t for t in tickets
+            if str(t.get("status", "")).upper() in ("SKIPPED", "REJECTED", "CANCELLED")
+            or int(t.get("no_show_count") or 0) > 0
+        ]
+        if not no_shows:
+            return ("0 patients failed to arrive / no-show so far.", [], [])
+        lines = [
+            f"- {t.get('token_number')}: {t.get('patient_name')} ({t.get('status')}, no-shows: {t.get('no_show_count', 0)})"
+            for t in no_shows[:12]
+        ]
+        return (f"Patients who didn't arrive / skipped / cancelled ({len(no_shows)}):\n" + "\n".join(lines), no_shows[:10], [])
+
     return None
 
 
