@@ -85,7 +85,8 @@ const PLACEHOLDER_HINTS: Record<string, string> = {
   gemini_api_key: 'AIzaSyxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
   openai_api_key: 'sk-proj-xxxxxxxxxxxxxxxxxxxxxxxxxxxx',
   telegram_bot_token: '123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxx',
-  wasender_api_key: 'wasender_xxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+  wasender_api_key: 'wasender_primary_key (or comma-separated backup keys)',
+  wasender_api_key_backup: 'b8bd874248834118aefd474a51af40c7ffe72e33c61e6e77b1f9164594de668c',
   whatsapp_token: 'EAAGxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
   whatsapp_phone_id: '109876543210987',
 };
@@ -98,7 +99,8 @@ const DEFAULT_VAULT_PLACEHOLDERS: Record<string, VaultEntry> = {
   gemini_api_key: { id: 'gemini_api_key', label: 'Google Gemini API Key', env_name: 'GEMINI_API_KEY', group: 'ai', is_secret: true, value: '', configured: false },
   openai_api_key: { id: 'openai_api_key', label: 'OpenAI API Key', env_name: 'OPENAI_API_KEY', group: 'ai', is_secret: true, value: '', configured: false },
   telegram_bot_token: { id: 'telegram_bot_token', label: 'Telegram Bot Token', env_name: 'TELEGRAM_BOT_TOKEN', group: 'messaging', is_secret: true, value: '', configured: false },
-  wasender_api_key: { id: 'wasender_api_key', label: 'WaSender API Key', env_name: 'WASENDER_API_KEY', group: 'messaging', is_secret: true, value: '', configured: false },
+  wasender_api_key: { id: 'wasender_api_key', label: 'WaSender API Key (Primary / Comma-Separated Backups)', env_name: 'WASENDER_API_KEY', group: 'messaging', is_secret: true, value: '', configured: false },
+  wasender_api_key_backup: { id: 'wasender_api_key_backup', label: 'WaSender API Key (2nd Backup)', env_name: 'WASENDER_API_KEY_BACKUP', group: 'messaging', is_secret: true, value: 'b8bd874248834118aefd474a51af40c7ffe72e33c61e6e77b1f9164594de668c', configured: true },
   whatsapp_token: { id: 'whatsapp_token', label: 'WhatsApp Cloud / WAHA Token', env_name: 'WHATSAPP_TOKEN', group: 'messaging', is_secret: true, value: '', configured: false },
   whatsapp_phone_id: { id: 'whatsapp_phone_id', label: 'WhatsApp Phone Number ID', env_name: 'WHATSAPP_PHONE_ID', group: 'messaging', is_secret: false, value: '', configured: false },
 };
