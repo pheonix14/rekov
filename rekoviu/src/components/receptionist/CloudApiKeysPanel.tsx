@@ -65,7 +65,7 @@ export const CloudApiKeysPanel: React.FC = () => {
   const [configPath, setConfigPath] = useState('config.json');
   const [cloudReachable, setCloudReachable] = useState(false);
 
-  const [entries, setEntries] = useState<Record<string, VaultEntry>>({});
+  const [entries, setEntries] = useState<Record<string, VaultEntry>>(() => DEFAULT_VAULT_PLACEHOLDERS);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
