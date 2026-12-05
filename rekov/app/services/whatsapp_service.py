@@ -1657,31 +1657,44 @@ def send_ticket_user_pdf_whatsapp(
         mark_ticket_whatsapp_managed(tid)
 
     if provider == "wasenderapi":
-        # Send the User PDF receipt document WITH the "Registered OK!" confirmation caption
-        # in ONE request to avoid WaSenderAPI 429 rate-limits (fall back to card PNG only if PDF missing).
-        target_path = pdf_path if has_pdf else (card_path if has_card else "")
-        target_name = pdf_name if has_pdf else card_name
-        sent_is_pdf = bool(has_pdf)
-        if target_path:
-            file_res = send_whatsapp_file(
+        # Send the exact CHECK-IN COMPLETE visual ticket card PNG + matching portrait User PDF receipt
+        card_res_wa: dict[str, Any] = {}
+        if has_card:
+            card_res_wa = send_whatsapp_file(
                 phone,
-                target_path,
+                card_path,
                 caption=msg,
-                filename=target_name,
+                filename=card_name,
                 session=session,
                 timeout=30.0,
             )
-            if file_res.get("ok") or file_res.get("status_code") == 429:
+        target_pdf = pdf_path if has_pdf else ""
+        if target_pdf:
+            pdf_res_wa = send_whatsapp_file(
+                phone,
+                target_pdf,
+                caption=f"MediVERSE Digital Receipt PDF - Token {token or tid}" if has_card else msg,
+                filename=pdf_name,
+                session=session,
+                timeout=30.0,
+            )
+            if pdf_res_wa.get("ok") or card_res_wa.get("ok"):
                 return {
-                    **file_res,
-                    "pdf_sent": bool(sent_is_pdf and file_res.get("ok")),
-                    "card_sent": bool(not sent_is_pdf and has_card and file_res.get("ok")),
+                    **(pdf_res_wa if pdf_res_wa.get("ok") else card_res_wa),
+                    "ok": True,
+                    "pdf_sent": bool(pdf_res_wa.get("ok")),
+                    "card_sent": bool(card_res_wa.get("ok")),
                     "pdf_filename": pdf_name,
                 }
-            dm_res = send_whatsapp_dm(phone, msg, session=session)
-            return {**dm_res, "pdf_sent": False, "pdf_fallback_reason": file_res.get("error")}
+        if card_res_wa.get("ok") or card_res_wa.get("status_code") == 429:
+            return {
+                **card_res_wa,
+                "pdf_sent": False,
+                "card_sent": bool(card_res_wa.get("ok")),
+                "pdf_filename": pdf_name,
+            }
         dm_res = send_whatsapp_dm(phone, msg, session=session)
-        return {**dm_res, "pdf_sent": False}
+        return {**dm_res, "pdf_sent": False, "pdf_fallback_reason": card_res_wa.get("error")}
 
     # WAHA / other providers: send exact CHECK-IN COMPLETE receipt card image + matching portrait PDF + text DM
     card_res: dict[str, Any] = {}

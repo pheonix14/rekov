@@ -358,8 +358,16 @@ def render_receipt_card_png(ticket: QueueTicket, filepath: Optional[str] = None)
     img = Image.new("RGB", (W, total_h), (255, 255, 255))
     draw = ImageDraw.Draw(img)
 
-    # 1. Crimson top header
-    draw.rectangle([0, 0, W, H_HDR], fill=_BRAND_CRIMSON)
+    # 1. Crimson top header + crisp white zig-zag serrated bottom edge (matches Kiosk DigitalTicketCard)
+    tooth_h = 24
+    draw.rectangle([0, 0, W, H_HDR - tooth_h], fill=_BRAND_CRIMSON)
+    num_teeth = 16
+    tooth_w = W / float(num_teeth)
+    for ti in range(num_teeth):
+        x0 = ti * tooth_w
+        xm = x0 + tooth_w / 2.0
+        x1 = x0 + tooth_w
+        draw.polygon([(x0, H_HDR - tooth_h), (xm, H_HDR), (x1, H_HDR - tooth_h)], fill=_BRAND_CRIMSON)
 
     # Smooth 4x supersampled checkmark circle matching reference card
     c_r = 80
@@ -552,9 +560,18 @@ def _generate_customer_card_pdf(ticket: QueueTicket, filepath: str) -> None:
 
     cond_f, reg_f, bold_f = _register_pdf_fonts(pdf)
 
-    # 1. Crimson header + circle + vector checkmark
+    # 1. Crimson header + circle + vector checkmark + serrated zig-zag bottom edge
+    tooth_h_mm = 2.6
     pdf.set_fill_color(*_BRAND_CRIMSON)
-    pdf.rect(0, 0, W_MM, HDR_H, style="F")
+    pdf.rect(0, 0, W_MM, HDR_H - tooth_h_mm, style="F")
+    num_teeth = 16
+    tooth_w_mm = W_MM / float(num_teeth)
+    for ti in range(num_teeth):
+        x0 = ti * tooth_w_mm
+        xm = x0 + tooth_w_mm / 2.0
+        x1 = x0 + tooth_w_mm
+        if hasattr(pdf, "polygon"):
+            pdf.polygon([(x0, HDR_H - tooth_h_mm), (xm, HDR_H), (x1, HDR_H - tooth_h_mm)], style="F")
 
     cx = W_MM / 2.0
     cy = 18.2
