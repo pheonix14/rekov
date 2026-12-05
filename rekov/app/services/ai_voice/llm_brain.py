@@ -435,17 +435,37 @@ def _call_ollama(messages: List[dict]) -> Optional[str]:
     return None
 
 
+def _resolve_cfg_or_env(*names: str) -> str:
+    try:
+        from app.core.config import settings
+        for n in names:
+            v = str(settings.CONFIG.get(n) or "").strip()
+            if v and not v.startswith("YOUR_"):
+                return v
+    except Exception:
+        pass
+    for n in names:
+        v = os.getenv(n, "").strip()
+        if v and not v.startswith("YOUR_"):
+            return v
+    return ""
+
+
 def _call_cloud_openai_compatible(messages: List[dict], hf_token: str = "") -> Optional[str]:
     candidates = []
-    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    groq_key = _resolve_cfg_or_env("groq_api_key", "GROQ_API_KEY")
     if groq_key and not _in_cooldown("groq"):
         candidates.append(("groq", "https://api.groq.com/openai/v1/chat/completions", groq_key, os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")))
 
-    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    gemini_key = _resolve_cfg_or_env("gemini_api_key", "GEMINI_API_KEY")
+    if gemini_key and not _in_cooldown("gemini"):
+        candidates.append(("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", gemini_key, os.getenv("GEMINI_MODEL", "gemini-2.0-flash")))
+
+    openai_key = _resolve_cfg_or_env("openai_api_key", "OPENAI_API_KEY")
     if openai_key and not _in_cooldown("openai"):
         candidates.append(("openai", "https://api.openai.com/v1/chat/completions", openai_key, os.getenv("OPENAI_MODEL", "gpt-4o-mini")))
 
-    openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    openrouter_key = _resolve_cfg_or_env("openrouter_api_key", "OPENROUTER_API_KEY")
     if openrouter_key and not _in_cooldown("openrouter"):
         candidates.append(("openrouter", "https://openrouter.ai/api/v1/chat/completions", openrouter_key, os.getenv("OPENROUTER_MODEL", "qwen/qwen-2.5-7b-instruct")))
 

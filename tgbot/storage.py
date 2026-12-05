@@ -130,6 +130,27 @@ def list_user_profiles() -> List[Dict[str, Any]]:
     return items
 
 
+def clear_ticket_from_telegram_user(chat_id: str | int, ticket_id: str = "") -> None:
+    """Erase any cancelled ticket metadata from Telegram users.json so no stale reference remains."""
+    key = str(chat_id)
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with _USERS_LOCK:
+        users = _read_users()
+        curr = users.get(key)
+        if isinstance(curr, dict):
+            for f in ("last_ticket_id", "last_token", "last_reg_number", "pdf_sent"):
+                curr.pop(f, None)
+            if isinstance(curr.get("registrations"), list) and ticket_id:
+                curr["registrations"] = [
+                    r for r in curr["registrations"]
+                    if not (isinstance(r, dict) and r.get("ticket_id") == ticket_id)
+                ]
+            curr["intake_stage"] = "MAIN_MENU"
+            curr["updated_at"] = now_str
+            users[key] = curr
+            _write_users(users)
+
+
 def upsert_user_profile(chat_id: str | int, **fields: Any) -> Dict[str, Any]:
     key = str(chat_id)
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")

@@ -344,10 +344,35 @@ def _build_full_db_context(
 
     lines.append(f"Key Tickets ({len(selected_tickets)} shown of {len(tickets)}):")
     for t in selected_tickets:
+        demo = " ".join(x for x in [str(t.get("patient_age") or ""), str(t.get("patient_gender") or "")] if x).strip()
+        demo_txt = f" ({demo})" if demo else ""
+        room_txt = t.get("room_number") or "TBD"
+        prio_txt = f"{t.get('priority_level', 'STANDARD')} ({t.get('triage_score', 1)}/10)"
+        docs_list = t.get("attached_docs") or []
+        doc_snippets = []
+        for d in docs_list[:4]:
+            sm = d.get("scan_meta") or {}
+            ex = str(sm.get("ocr_excerpt") or d.get("extracted_text") or "").strip()
+            dt = str(sm.get("document_type") or d.get("type") or "Document")
+            doc_snippets.append(f"{d.get('name', 'file')} [{dt}]" + (f" OCR='{ex[:120]}'" if ex else ""))
+        clinical_parts = []
+        if t.get("extra_notes"):
+            clinical_parts.append(f"Notes/Complaint: {t.get('extra_notes')}")
+        if t.get("diagnosis"):
+            clinical_parts.append(f"Diagnosis: {t.get('diagnosis')}")
+        if t.get("prescription"):
+            clinical_parts.append(f"Prescription: {t.get('prescription')}")
+        if t.get("doctor_notes"):
+            clinical_parts.append(f"Doctor Notes: {t.get('doctor_notes')}")
+        if t.get("combos_selected"):
+            clinical_parts.append(f"Tests/Combos: {', '.join(str(c) for c in t.get('combos_selected') or [])}")
+        if doc_snippets:
+            clinical_parts.append(f"Attached Docs ({len(docs_list)}): {'; '.join(doc_snippets)}")
         lines.append(
-            f"- {t.get('token_number', '?')} | {t.get('patient_name', 'Walk-in')} | "
-            f"{t.get('department_name', t.get('department_id', '?'))} | {t.get('doctor_name', '?')} | "
-            f"{t.get('status', '?')} | Rs.{t.get('total_fee', 0)}"
+            f"- {t.get('token_number', '?')} | {t.get('patient_name', 'Walk-in')}{demo_txt} | "
+            f"{t.get('department_name', t.get('department_id', '?'))} | {t.get('doctor_name', '?')} ({room_txt}) | "
+            f"{t.get('status', '?')} | {prio_txt} | Rs.{t.get('total_fee', 0)}"
+            + (f"\n  Clinical: {' | '.join(clinical_parts)}" if clinical_parts else "")
         )
 
     return "\n".join(lines)
@@ -372,6 +397,9 @@ def _match_tickets(tickets: List[dict], query: str) -> List[dict]:
         "find", "search", "lookup", "look", "up", "show", "get", "check", "where", "is",
         "patient", "ticket", "token", "number", "phone", "by", "with", "for", "the", "a",
         "of", "detail", "details", "info", "record", "records", "status", "visit", "last",
+        "what", "had", "did", "has", "have", "issue", "issues", "problem", "problems",
+        "symptom", "symptoms", "wrong", "describe", "explain", "tell", "about", "internet",
+        "mean", "means", "happened", "need", "needs", "his", "her", "their", "was", "were",
     }
     terms = [w for w in re.findall(r"[a-z0-9\-]+", q) if w not in stop and len(w) >= 2]
 
@@ -386,6 +414,10 @@ def _match_tickets(tickets: List[dict], query: str) -> List[dict]:
             str(t.get("department_id", "")),
             str(t.get("doctor_name", "")),
             str(t.get("status", "")),
+            str(t.get("extra_notes", "")),
+            str(t.get("diagnosis", "")),
+            str(t.get("prescription", "")),
+            str(t.get("doctor_notes", "")),
         ]).lower()
 
         score = 0
@@ -691,6 +723,96 @@ def run_qwen_chat(
         return None, "qwen+error"
 
 
+def _lookup_internet_clinical_context(topic: str) -> str:
+    """Fetch a concise factual clinical/topic summary from Wikipedia / DuckDuckGo for internet enrichment."""
+    clean = re.sub(r"[^a-zA-Z0-9\s\-]", " ", str(topic or "")).strip()
+    if len(clean) < 3:
+        return ""
+    print(f"[QWEN-WEB] Looking up internet context for: '{clean}'", flush=True)
+    # 1. Wikipedia REST summary (fast, structured, no scraping needed)
+    try:
+        slug = requests.utils.quote(clean.replace(" ", "_"))
+        r = requests.get(
+            f"https://en.wikipedia.org/api/rest_v1/page/summary/{slug}",
+            headers={"User-Agent": "MediVERSE-Qwen/1.0"},
+            timeout=2.5,
+        )
+        if r.status_code == 200:
+            extract = str(r.json().get("extract") or "").strip()
+            if extract:
+                snippet = extract[:280].rsplit(".", 1)[0].strip() or extract[:240]
+                print(f"[QWEN-WEB] Wikipedia hit ({len(snippet)} chars)", flush=True)
+                return snippet
+    except Exception as exc:
+        print(f"[QWEN-WEB] Wikipedia lookup skipped: {exc}", flush=True)
+
+    # 2. DuckDuckGo Instant Answer fallback
+    try:
+        r = requests.get(
+            "https://api.duckduckgo.com/",
+            params={"q": clean, "format": "json", "no_html": "1", "skip_disambig": "1"},
+            headers={"User-Agent": "MediVERSE-Qwen/1.0"},
+            timeout=2.5,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            ans = str(data.get("AbstractText") or data.get("Answer") or "").strip()
+            if ans:
+                snippet = ans[:280].strip()
+                print(f"[QWEN-WEB] DuckDuckGo hit ({len(snippet)} chars)", flush=True)
+                return snippet
+    except Exception:
+        pass
+    return ""
+
+
+def _build_patient_clinical_profile(t: dict, internet_note: str = "") -> str:
+    """Build an accurate, complete, human-readable patient issues & clinical profile without hallucination."""
+    age = t.get("patient_age")
+    gender = t.get("patient_gender")
+    demo = ", ".join(x for x in [f"{age} yrs" if age else "", str(gender) if gender else ""] if x)
+    head = f"{t.get('patient_name', 'Patient')} ({t.get('token_number', '?')}" + (f", {demo}" if demo else "") + ")"
+    dept = t.get("department_name") or t.get("department_id") or "General"
+    doc = t.get("doctor_name") or "Duty Doctor"
+    room = t.get("room_number") or "TBD"
+    status = t.get("status") or "UNKNOWN"
+    fee = t.get("total_fee", 0)
+    prio = f"{t.get('priority_level', 'STANDARD')} (Triage {t.get('triage_score', 1)}/10)"
+
+    lines = [
+        f"Patient Record — {head}",
+        f"• Visit: {dept} with {doc} ({room}) | Status: {status} | Priority: {prio} | Fee: Rs.{fee}",
+        f"• Reported Issues / Intake Notes: {t.get('extra_notes') or 'None recorded at registration'}",
+    ]
+    if t.get("diagnosis") or t.get("prescription") or t.get("doctor_notes"):
+        if t.get("diagnosis"):
+            lines.append(f"• Diagnosis: {t.get('diagnosis')}")
+        if t.get("prescription"):
+            lines.append(f"• Prescription: {t.get('prescription')}")
+        if t.get("doctor_notes"):
+            lines.append(f"• Doctor Clinical Notes: {t.get('doctor_notes')}")
+    else:
+        lines.append("• Doctor Diagnosis / Rx: Not yet entered by doctor.")
+
+    if t.get("combos_selected"):
+        lines.append(f"• Ordered Tests / Combos: {', '.join(str(c) for c in t.get('combos_selected') or [])}")
+
+    docs = t.get("attached_docs") or []
+    if docs:
+        doc_desc = []
+        for d in docs[:4]:
+            sm = d.get("scan_meta") or {}
+            ex = str(sm.get("ocr_excerpt") or d.get("extracted_text") or "").strip()
+            doc_desc.append(f"{d.get('name', 'file')}" + (f" (OCR: \"{ex[:90]}\")" if ex else ""))
+        lines.append(f"• Attached Files ({len(docs)}): {', '.join(doc_desc)}")
+    else:
+        lines.append("• Attached Files: None")
+
+    if internet_note:
+        lines.append(f"• Internet Clinical Reference: {internet_note}")
+    return "\n".join(lines)
+
+
 def _fast_factual_db_answer(
     q: str,
     tickets: List[dict],
@@ -891,6 +1013,67 @@ def handle_receptionist_ai_query(
             "fallback_used": False,
             "tickets": f_tickets,
             "doctors": f_doctors,
+            "metrics": metrics,
+            "mutated": False,
+        }
+
+    # If user is asking about a matched patient's clinical issues / symptoms / notes / attached docs,
+    # return full verified clinical dossier + optional live internet clinical reference (and smart Qwen summary).
+    asks_patient_clinical = bool(matched_tickets) and any(
+        w in q
+        for w in (
+            "issue", "issues", "problem", "problems", "symptom", "symptoms", "wrong",
+            "diagnos", "med", "prescription", "rx", "note", "notes", "describe",
+            "explain", "detail", "details", "report", "happened", "internet", "had", "has",
+        )
+    )
+    if asks_patient_clinical:
+        top_t = matched_tickets[0]
+        lookup_terms = " ".join(
+            x for x in (
+                str(top_t.get("diagnosis") or "").strip(),
+                str(top_t.get("extra_notes") or "").strip(),
+                str(top_t.get("department_name") or "").strip(),
+            ) if x
+        ).strip()
+        web_topic = str(top_t.get("diagnosis") or top_t.get("department_name") or "").strip()
+        web_note = _lookup_internet_clinical_context(web_topic) if web_topic else ""
+        if not web_note and top_t.get("extra_notes"):
+            web_note = _lookup_internet_clinical_context(str(top_t.get("extra_notes"))[:60])
+
+        verified_profile = _build_patient_clinical_profile(top_t, internet_note=web_note)
+
+        # Let Qwen enrich/describe ONLY if a smart LLM responds cleanly; keep verified facts intact!
+        ai_summary = ""
+        ai_src = "qwen+clinical_verified" + ("+web" if web_note else "")
+        try:
+            llm_sys = (
+                "You are Qwen, a clinical hospital assistant. Using ONLY the verified patient clinical profile below "
+                "(do NOT change gender, room number, token, or invent nonexistent symptoms), write 2 clear descriptive sentences "
+                "explaining the patient's recorded issues, visit status, attached documents, and practical meaning.\n\n"
+                f"{verified_profile}"
+            )
+            llm_ans, llm_backend = run_qwen_chat(
+                system_prompt=llm_sys,
+                user_message=raw,
+                history=history or [],
+                max_new_tokens=96,
+                max_history=2,
+            )
+            if llm_ans:
+                ai_summary = llm_ans.strip()
+                ai_src = llm_backend + ("+web" if web_note else "+verified")
+        except Exception:
+            pass
+
+        full_reply = f"{verified_profile}\n\nSummary:\n{ai_summary}" if ai_summary else verified_profile
+        return {
+            "reply": full_reply,
+            "intent": "PATIENT_CLINICAL_QA",
+            "source": ai_src,
+            "fallback_used": False,
+            "tickets": matched_tickets[:6],
+            "doctors": matched_doctors[:4],
             "metrics": metrics,
             "mutated": False,
         }

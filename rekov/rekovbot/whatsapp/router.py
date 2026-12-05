@@ -24,6 +24,7 @@ from app.services.whatsapp_service import (
     send_ticket_user_pdf_whatsapp,
     send_whatsapp_dm,
     send_whatsapp_file,
+    send_whatsapp_interactive_buttons,
     send_wp_json_test,
     start_waha_session,
 )
@@ -211,6 +212,21 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
                     )
                 except Exception:
                     pass
+                try:
+                    tck_id = str(action_data.get("ticket_id") or "")
+                    tok_no = str(action_data.get("token_number") or "")
+                    send_whatsapp_interactive_buttons(
+                        chat_id,
+                        f"Quick Actions for Token *{tok_no}*:\n• Reply *Cancel* (or click below) to cancel & erase this booking\n• Reply *Status* to check queue",
+                        buttons=[
+                            {"id": f"cancel {tck_id}", "title": "Cancel Appointment"},
+                            {"id": f"status {tok_no}", "title": "Check Status"},
+                            {"id": "main menu", "title": "Main Menu"},
+                        ],
+                        session=session,
+                    )
+                except Exception:
+                    pass
                 return reply
     except Exception as exc:
         print(f"[WhatsApp] Bot bridge error: {exc}")
@@ -218,6 +234,11 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
 
     result: dict = {}
     used_file = False
+    quick_btns = [
+        {"id": str(qr.get("value") or ""), "title": str(qr.get("label") or qr.get("value") or "")[:20]}
+        for qr in (res.get("quick_replies") or [])
+        if isinstance(qr, dict) and not str(qr.get("value") or "").startswith("__UPLOAD_")
+    ][:3]
     if res.get("send_welcome_photo") and res.get("welcome_photo_path"):
         used_file = True
         result = send_whatsapp_file(
@@ -229,7 +250,10 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
         )
     if not result.get("ok") and result.get("status_code") != 429:
         used_file = False
-        result = send_whatsapp_dm(chat_id, reply, session=session)
+        if quick_btns and len(quick_btns) <= 3 and str(res.get("action") or "") in ("CANCEL_CONFIRM", "TICKET_STATUS", "QWEN_REVIEW_READY", "TICKET_CANCELLED"):
+            result = send_whatsapp_interactive_buttons(chat_id, reply, buttons=quick_btns, session=session)
+        else:
+            result = send_whatsapp_dm(chat_id, reply, session=session)
     if not result.get("ok"):
         if result.get("status_code") == 429:
             resp_body = result.get("response") if isinstance(result.get("response"), dict) else {}

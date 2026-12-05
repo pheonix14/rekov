@@ -59,7 +59,7 @@ def format_reply_for_whatsapp(
         ]
         # Only append options footer when not already explicitly listed inside body
         if visible and stage not in ("MAIN_MENU", "CHANGE_FIELD_PICK"):
-            if stage in ("CONFIRM_NAME", "CONFIRM_AGE", "CONFIRM_PHONE", "CONFIRM_GENDER", "WA_PHONE_CHOICE", "ASK_UPLOAD_DOCS", "REVIEW_DETAILS", "CONFIRM_REGISTRATION"):
+            if stage in ("CONFIRM_NAME", "CONFIRM_AGE", "CONFIRM_PHONE", "CONFIRM_GENDER", "WA_PHONE_CHOICE", "ASK_UPLOAD_DOCS", "REVIEW_DETAILS", "CONFIRM_REGISTRATION", "CANCEL_CONFIRM", "QWEN_SYMPTOM_REVIEW", "STATUS_ACTIVE"):
                 opts = "  |  ".join(f"*{qr.get('label', qr.get('value'))}*" for qr in visible)
                 wa_text += f"\n\nReply: {opts}"
             elif stage == "ASK_GENDER":
@@ -328,6 +328,22 @@ def handle_whatsapp_bot_message(
         screen_context=screen_ctx,
     )
     _sync_wa_session_from_result(chat_key, sid, reg_id, result)
+    if result.get("action") == "TICKET_CANCELLED":
+        try:
+            db_clean = SessionLocal()
+            try:
+                for bs in db_clean.query(BotSession).filter(BotSession.platform == "whatsapp", BotSession.chat_id == chat_key).all():
+                    st_c = json.loads(bs.state or "{}") if bs.state else {}
+                    for k_rm in ("ticket_id", "token_number", "reg_number", "pdf_sent"):
+                        st_c.pop(k_rm, None)
+                    st_c["step"] = "main_menu"
+                    bs.state = json.dumps(st_c, ensure_ascii=False)
+                    db_clean.add(bs)
+                db_clean.commit()
+            finally:
+                db_clean.close()
+        except Exception:
+            pass
     formatted_reply = format_reply_for_whatsapp(
         result.get("reply", ""),
         quick_replies=result.get("quick_replies") if isinstance(result.get("quick_replies"), list) else None,

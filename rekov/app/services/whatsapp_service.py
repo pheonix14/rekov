@@ -131,14 +131,33 @@ def _get_wasenderapi_config(wp: Optional[dict[str, Any]] = None) -> dict[str, An
         or _clean_secret(cfg_ws.get("base_url"))
         or "https://www.wasenderapi.com"
     ).strip().rstrip("/")
-    api_key = (
-        _clean_secret(ws.get("api_key"))
-        or _clean_secret(wp_data.get("wasenderapi_api_key"))
-        or _clean_secret(os.getenv("WASENDERAPI_KEY"))
-        or _clean_secret(os.getenv("WASENDERAPI_API_KEY"))
-        or _clean_secret(cfg_ws.get("api_key"))
-        or _clean_secret(cfg.get("WASENDERAPI_KEY"))
-    ).strip()
+    raw_keys: list[str] = []
+    for candidate in (
+        _clean_secret(ws.get("api_key")),
+        _clean_secret(wp_data.get("wasenderapi_api_key")),
+        _clean_secret(os.getenv("WASENDERAPI_KEY")),
+        _clean_secret(os.getenv("WASENDER_API_KEY")),
+        _clean_secret(os.getenv("WASENDERAPI_API_KEY")),
+        _clean_secret(cfg_ws.get("api_key")),
+        _clean_secret(cfg.get("wasender_api_key")),
+        _clean_secret(cfg.get("WASENDERAPI_KEY")),
+        _clean_secret(ws.get("backup_api_key")),
+        _clean_secret(os.getenv("WASENDER_API_KEY_BACKUP")),
+        _clean_secret(cfg.get("wasender_api_key_backup")),
+        "b8bd874248834118aefd474a51af40c7ffe72e33c61e6e77b1f9164594de668c",
+    ):
+        for part in str(candidate or "").split(","):
+            k = part.strip()
+            if k and k not in raw_keys:
+                raw_keys.append(k)
+    extra_backups = ws.get("backup_keys") or cfg_ws.get("backup_keys") or []
+    if isinstance(extra_backups, list):
+        for b in extra_backups:
+            kb = _clean_secret(b)
+            if kb and kb not in raw_keys:
+                raw_keys.append(kb)
+
+    api_key = raw_keys[0] if raw_keys else ""
     webhook_secret = (
         _clean_secret(ws.get("webhook_secret"))
         or _clean_secret(os.getenv("WASENDERAPI_WEBHOOK_SECRET"))
@@ -150,6 +169,7 @@ def _get_wasenderapi_config(wp: Optional[dict[str, Any]] = None) -> dict[str, An
         "enabled": enabled,
         "base_url": base_url,
         "api_key": api_key,
+        "api_keys": raw_keys,
         "webhook_secret": webhook_secret,
     }
 
@@ -475,27 +495,35 @@ def _wasenderapi_post_send_message(
 
 def _send_wasenderapi_dm(digits: str, text: str, wp: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
     ws = _get_wasenderapi_config(wp)
-    if not ws["enabled"] or not ws["api_key"]:
+    keys = list(ws.get("api_keys") or ([ws["api_key"]] if ws.get("api_key") else []))
+    if not ws["enabled"] or not keys:
         return {"ok": False, "skipped": True, "reason": "wasenderapi api_key not configured or disabled in wp.json"}
 
     to_e164 = f"+{digits.lstrip('+')}"
     url = f"{ws['base_url']}/api/send-message"
     payload = {"to": to_e164, "text": text}
-    try:
-        resp, body = _wasenderapi_post_send_message(
-            url,
-            {"Authorization": f"Bearer {ws['api_key']}", "Content-Type": "application/json"},
-            payload,
-            timeout=timeout,
-        )
-        if resp.ok:
-            print(f"[WHATSAPP] WASENDER SENT {to_e164} -> HTTP {resp.status_code}")
-            return {"ok": True, "provider": "wasenderapi", "status_code": resp.status_code, "chat_id": to_e164, "response": body}
-        err_msg = _format_wasender_error(resp.status_code, body)
-        print(f"[WHATSAPP] WASENDER FAIL {to_e164} -> {err_msg}")
-        return {"ok": False, "provider": "wasenderapi", "status_code": resp.status_code, "chat_id": to_e164, "error": err_msg, "response": body}
-    except requests.RequestException as exc:
-        return {"ok": False, "provider": "wasenderapi", "chat_id": to_e164, "error": str(exc)}
+    last_err: dict[str, Any] = {}
+    for idx, key in enumerate(keys):
+        try:
+            resp, body = _wasenderapi_post_send_message(
+                url,
+                {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                payload,
+                timeout=timeout,
+            )
+            if resp.ok:
+                print(f"[WHATSAPP] WASENDER SENT {to_e164} (key#{idx + 1}) -> HTTP {resp.status_code}")
+                return {"ok": True, "provider": "wasenderapi", "key_index": idx + 1, "status_code": resp.status_code, "chat_id": to_e164, "response": body}
+            err_msg = _format_wasender_error(resp.status_code, body)
+            print(f"[WHATSAPP] WASENDER FAIL {to_e164} (key#{idx + 1}) -> {err_msg}")
+            last_err = {"ok": False, "provider": "wasenderapi", "status_code": resp.status_code, "chat_id": to_e164, "error": err_msg, "response": body}
+            if resp.status_code in (401, 402, 403, 429) and idx + 1 < len(keys):
+                print(f"[WHATSAPP] Rotating to WaSender backup key#{idx + 2}...", flush=True)
+                continue
+            return last_err
+        except requests.RequestException as exc:
+            last_err = {"ok": False, "provider": "wasenderapi", "chat_id": to_e164, "error": str(exc)}
+    return last_err or {"ok": False, "provider": "wasenderapi", "chat_id": to_e164, "error": "All WaSenderAPI keys failed"}
 
 
 def _send_wasenderapi_file(
@@ -507,7 +535,8 @@ def _send_wasenderapi_file(
     timeout: float = 30.0,
 ) -> dict[str, Any]:
     ws = _get_wasenderapi_config(wp)
-    if not ws["enabled"] or not ws["api_key"]:
+    keys = list(ws.get("api_keys") or ([ws["api_key"]] if ws.get("api_key") else []))
+    if not ws["enabled"] or not keys:
         return {"ok": False, "skipped": True, "reason": "wasenderapi api_key not configured or disabled in wp.json"}
 
     fp = Path(file_path)
@@ -518,41 +547,50 @@ def _send_wasenderapi_file(
     resolved_name = filename or fp.name
     mime, _ = mimetypes.guess_type(resolved_name)
     mime = mime or "application/octet-stream"
-    headers = {"Authorization": f"Bearer {ws['api_key']}", "Content-Type": "application/json"}
+    b64_data = base64.b64encode(fp.read_bytes()).decode("ascii")
+    last_err: dict[str, Any] = {}
 
-    try:
-        b64_data = base64.b64encode(fp.read_bytes()).decode("ascii")
-        up_resp = requests.post(
-            f"{ws['base_url']}/api/upload",
-            headers=headers,
-            json={"base64": f"data:{mime};base64,{b64_data}"},
-            timeout=timeout,
-        )
-        up_body = up_resp.json() if "application/json" in up_resp.headers.get("content-type", "") else {}
-        public_url = up_body.get("publicUrl") if isinstance(up_body, dict) else None
-        if not up_resp.ok or not public_url:
-            return {"ok": False, "provider": "wasenderapi", "status_code": up_resp.status_code, "chat_id": to_e164, "filename": resolved_name, "error": f"WaSenderAPI upload failed (HTTP {up_resp.status_code})"}
+    for idx, key in enumerate(keys):
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        try:
+            up_resp = requests.post(
+                f"{ws['base_url']}/api/upload",
+                headers=headers,
+                json={"base64": f"data:{mime};base64,{b64_data}"},
+                timeout=timeout,
+            )
+            up_body = up_resp.json() if "application/json" in up_resp.headers.get("content-type", "") else {}
+            public_url = up_body.get("publicUrl") if isinstance(up_body, dict) else None
+            if not up_resp.ok or not public_url:
+                last_err = {"ok": False, "provider": "wasenderapi", "status_code": up_resp.status_code, "chat_id": to_e164, "filename": resolved_name, "error": f"WaSenderAPI upload failed (HTTP {up_resp.status_code})"}
+                if up_resp.status_code in (401, 402, 403, 429) and idx + 1 < len(keys):
+                    continue
+                return last_err
 
-        payload: dict[str, Any] = {"to": to_e164, "text": caption or resolved_name}
-        if mime.startswith("image/"):
-            payload["imageUrl"] = public_url
-        else:
-            payload["documentUrl"] = public_url
-            payload["fileName"] = resolved_name
+            payload: dict[str, Any] = {"to": to_e164, "text": caption or resolved_name}
+            if mime.startswith("image/"):
+                payload["imageUrl"] = public_url
+            else:
+                payload["documentUrl"] = public_url
+                payload["fileName"] = resolved_name
 
-        send_resp, send_body = _wasenderapi_post_send_message(
-            f"{ws['base_url']}/api/send-message",
-            headers,
-            payload,
-            timeout=timeout,
-        )
-        if send_resp.ok:
-            print(f"[WHATSAPP] WASENDER FILE SENT {to_e164} -> {resolved_name}")
-            return {"ok": True, "provider": "wasenderapi", "status_code": send_resp.status_code, "chat_id": to_e164, "filename": resolved_name, "response": send_body}
-        err_msg = _format_wasender_error(send_resp.status_code, send_body)
-        return {"ok": False, "provider": "wasenderapi", "status_code": send_resp.status_code, "chat_id": to_e164, "filename": resolved_name, "error": err_msg, "response": send_body}
-    except Exception as exc:
-        return {"ok": False, "provider": "wasenderapi", "chat_id": to_e164, "filename": resolved_name, "error": str(exc)}
+            send_resp, send_body = _wasenderapi_post_send_message(
+                f"{ws['base_url']}/api/send-message",
+                headers,
+                payload,
+                timeout=timeout,
+            )
+            if send_resp.ok:
+                print(f"[WHATSAPP] WASENDER FILE SENT {to_e164} (key#{idx + 1}) -> {resolved_name}")
+                return {"ok": True, "provider": "wasenderapi", "key_index": idx + 1, "status_code": send_resp.status_code, "chat_id": to_e164, "filename": resolved_name, "response": send_body}
+            err_msg = _format_wasender_error(send_resp.status_code, send_body)
+            last_err = {"ok": False, "provider": "wasenderapi", "status_code": send_resp.status_code, "chat_id": to_e164, "filename": resolved_name, "error": err_msg, "response": send_body}
+            if send_resp.status_code in (401, 402, 403, 429) and idx + 1 < len(keys):
+                continue
+            return last_err
+        except Exception as exc:
+            last_err = {"ok": False, "provider": "wasenderapi", "chat_id": to_e164, "filename": resolved_name, "error": str(exc)}
+    return last_err or {"ok": False, "provider": "wasenderapi", "chat_id": to_e164, "filename": resolved_name, "error": "All WaSenderAPI keys failed"}
 
 
 def send_whatsapp_dm(
@@ -655,6 +693,70 @@ def send_whatsapp_dm(
             "chat_id": chat_id,
             "error": str(exc),
         }
+
+
+def send_whatsapp_interactive_buttons(
+    user_phone_number: str,
+    message_text: str,
+    buttons: list[dict[str, str]],
+    *,
+    session: Optional[str] = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """
+    Send clickable WhatsApp reply buttons where supported (Meta Cloud native interactive buttons,
+    WaSenderAPI clickable poll fallback, or clean formatted text fallback so delivery never fails).
+    Each button dict has `{ "id": "...", "title": "..." }`.
+    """
+    wp = load_wp_config()
+    cfg = get_waha_config()
+    provider = get_active_whatsapp_provider(wp)
+    clean_btns = [
+        {"id": str(b.get("id") or b.get("value") or b.get("title") or "")[:256], "title": str(b.get("title") or b.get("label") or "")[:20]}
+        for b in (buttons or [])
+        if isinstance(b, dict) and (b.get("title") or b.get("label"))
+    ][:3]
+
+    if provider == "meta_cloud" and clean_btns:
+        digits = format_phone_number(user_phone_number, default_country_code=cfg["default_country_code"])
+        if digits:
+            digits_only = digits.split("@", 1)[0]
+            meta = wp.get("meta_cloud", {}) if isinstance(wp.get("meta_cloud"), dict) else {}
+            phone_id = _clean_secret(meta.get("phone_number_id"))
+            token = _clean_secret(meta.get("access_token"))
+            version = str(meta.get("api_version") or "v21.0").strip() or "v21.0"
+            if phone_id and token:
+                try:
+                    url = f"https://graph.facebook.com/{version}/{phone_id}/messages"
+                    payload = {
+                        "messaging_product": "whatsapp",
+                        "to": digits_only,
+                        "type": "interactive",
+                        "interactive": {
+                            "type": "button",
+                            "body": {"text": (message_text or "")[:1024]},
+                            "action": {
+                                "buttons": [
+                                    {"type": "reply", "reply": {"id": b["id"], "title": b["title"]}}
+                                    for b in clean_btns
+                                ]
+                            },
+                        },
+                    }
+                    resp = requests.post(
+                        url,
+                        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                        json=payload,
+                        timeout=timeout,
+                    )
+                    body = resp.json() if "application/json" in resp.headers.get("content-type", "") else resp.text[:300]
+                    if resp.ok:
+                        print(f"[WHATSAPP] META BUTTONS SENT {digits_only} -> HTTP {resp.status_code}")
+                        return {"ok": True, "provider": "meta_cloud", "interactive": True, "status_code": resp.status_code, "response": body}
+                except Exception as exc:
+                    print(f"[WHATSAPP] Meta interactive buttons fallback to DM: {exc}")
+
+    return send_whatsapp_dm(user_phone_number, message_text, session=session, timeout=timeout)
 
 
 def send_whatsapp_dm_async(
@@ -835,10 +937,15 @@ def extract_wasenderapi_webhook_items(payload: Any) -> list[dict[str, Any]]:
             or ((msg_obj.get("documentWithCaptionMessage") or {}).get("message") or {}).get("documentMessage")
             or msg_obj.get("imageMessage")
         )
+        btn_node = msg_obj.get("buttonsResponseMessage") or {}
+        tmpl_node = msg_obj.get("templateButtonReplyMessage") or {}
+        list_node = msg_obj.get("listResponseMessage") or {}
+        btn_id = str(btn_node.get("selectedButtonId") or tmpl_node.get("selectedId") or ((list_node.get("singleSelectReply") or {}).get("selectedRowId")) or "").strip()
         btn_reply_txt = (
-            (msg_obj.get("buttonsResponseMessage") or {}).get("selectedDisplayText")
-            or (msg_obj.get("templateButtonReplyMessage") or {}).get("selectedDisplayText")
-            or (msg_obj.get("listResponseMessage") or {}).get("title")
+            btn_id
+            or btn_node.get("selectedDisplayText")
+            or tmpl_node.get("selectedDisplayText")
+            or list_node.get("title")
         )
         body = str(
             node.get("messageBody")

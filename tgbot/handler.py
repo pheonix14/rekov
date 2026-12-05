@@ -369,6 +369,13 @@ def _run_text_through_assistant(
         reply_text += "\n\nTip: You can reply right here in Telegram with a **photo or PDF** of your report, then tap **Done Uploading**."
 
     dispatch_res: Optional[Dict[str, Any]] = None
+    if action == "TICKET_CANCELLED":
+        try:
+            from tgbot.storage import clear_ticket_from_telegram_user
+            purged_id = str((action_data or {}).get("ticket_id") or "") if isinstance(action_data, dict) else ""
+            clear_ticket_from_telegram_user(chat_id, purged_id)
+        except Exception:
+            pass
     if action in ("BOOK_TICKET", "SEND_PDF") and isinstance(action_data, dict):
         dispatch_res = send_telegram_registration_package(
             chat_id=chat_id,
@@ -652,6 +659,8 @@ def handle_telegram_update(
             mapped_text = data.split("intake:pick:", 1)[1].strip()
         elif data.startswith("intake:gender:"):
             mapped_text = data.split("intake:gender:", 1)[1].strip()
+        elif data.startswith("cmd:cancel:"):
+            mapped_text = f"cancel {data.split('cmd:cancel:', 1)[1].strip()}"
         elif data == "cmd:menu":
             mapped_text = "main menu"
         elif data == "cmd:status":

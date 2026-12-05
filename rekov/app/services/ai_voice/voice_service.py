@@ -1409,13 +1409,22 @@ def generate_voice_response(
         "CHOOSE_DOCTOR", "ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR", "ASK_EXTRA_NOTES", "REVIEW_DETAILS",
         "CHANGE_FIELD_PICK", "CONFIRM_REGISTRATION", "STATUS_WAIT_RECEIPT",
         "STATUS_ACTIVE", "CHECK_DOCTORS_AI",
+        "ASK_QWEN_SYMPTOMS", "QWEN_SYMPTOM_REVIEW", "QWEN_ADD_DETAILS",
+        "CANCEL_WAIT_TOKEN", "CANCEL_CONFIRM",
     }
-    if intake_stage in active_guided_stages or any(
-        p in raw_user_lower for p in (
-            "guided registration", "step by step register", "register step by step",
-            "main menu", "see existing status", "check doctors", "change language", "language",
+    if (
+        intake_stage in active_guided_stages
+        or core_message.strip() in ("__ADD_MORE_DETAILS__", "__ADD_AS_DOCTOR_NOTE__")
+        or raw_user_lower.startswith(("ask qwen", "ask to qwen", "cancel ", "confirm_cancel "))
+        or raw_user_lower in ("4", "cancel", "cancel booking", "cancel appointment", "qwen review")
+        or any(
+            p in raw_user_lower for p in (
+                "guided registration", "step by step register", "register step by step",
+                "main menu", "see existing status", "check doctors", "change language", "language",
+            )
         )
-    ) or "भाषा" in core_message:
+        or "भाषा" in core_message
+    ):
         try:
             from app.services.ai_voice.intake_flow import handle_guided_intake
             depts_live, docs_live, _ = _get_live_catalog()
@@ -1464,12 +1473,12 @@ def generate_voice_response(
         "नमस्ते", "नमस्कार", "हेलो", "हाय", "प्रणाम",
     }
     if pending_stage != "COLLECT_NAME" and (
-        user_lower in ("1", "2", "3")
+        user_lower in ("1", "2", "3", "4")
         or (greet_tokens and all(t in pure_greet_words for t in greet_tokens) and not _match_department(core_message, lang))
     ):
         from app.services.ai_voice.intake_flow import handle_guided_intake
         hi_greet = lang in ("hi", "hinglish") or any(w in greet_tokens for w in ("namaste", "namaskar", "pranam", "नमस्ते", "नमस्कार", "प्रणाम"))
-        if user_lower in ("1", "2", "3"):
+        if user_lower in ("1", "2", "3", "4"):
             sess_data.setdefault("intake", {})["stage"] = "MAIN_MENU"
         else:
             sess_data.setdefault("intake", {})["stage"] = "ASK_LANGUAGE"

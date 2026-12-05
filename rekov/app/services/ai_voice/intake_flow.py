@@ -811,6 +811,145 @@ def _invoke_qwen_solution(
     return solution_text + footer, used_backend
 
 
+_SYMPTOM_TYPO_MAP = {
+    "efever": "fever", "fevar": "fever", "feaver": "fever", "fevr": "fever", "bukhar": "fever",
+    "andgas": "and gas", "gaas": "gas", "gass": "gas", "acidity": "acidity", "acdit": "acidity",
+    "hedache": "headache", "headach": "headache", "sar dard": "headache", "sardard": "headache",
+    "stomachak": "stomach ache", "stomachache": "stomach ache", "pet dard": "stomach ache",
+    "vomting": "vomiting", "vomitting": "vomiting", "ulti": "vomiting",
+    "coldd": "cold", "coughh": "cough", "khansi": "cough", "jukam": "cold",
+    "breathin": "breathing trouble", "saans": "breathing difficulty",
+    "chetpain": "chest pain", "chestpain": "chest pain", "painn": "pain",
+    "loosemotion": "loose motion", "diarhea": "diarrhea", "diarrhia": "diarrhea",
+}
+
+
+def _normalize_symptom_typos(raw_text: str) -> str:
+    txt = re.sub(r"\s+", " ", (raw_text or "").strip())
+    if not txt:
+        return ""
+    low = txt.lower()
+    # Split accidentally joined words like "efeverandgas" / "andgas"
+    low = re.sub(r"\band([a-z]{3,})\b", r"and \1", low)
+    low = re.sub(r"\be([a-z]{4,})\b", lambda m: m.group(1) if f"e{m.group(1)}" in _SYMPTOM_TYPO_MAP else m.group(0), low)
+    tokens = low.split()
+    fixed = [_SYMPTOM_TYPO_MAP.get(t.strip(",.?!"), t) for t in tokens]
+    out = " ".join(fixed)
+    for bad, good in _SYMPTOM_TYPO_MAP.items():
+        if bad in out:
+            out = out.replace(bad, good)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def _attach_doctor_note_to_db(sess_data: dict, intake: dict, note_text: str) -> Optional[str]:
+    """Attach Qwen's reviewed clinical note to `intake` and any linked SQLite/CSV ticket so doctors see it live."""
+    clean_note = re.sub(r"\s+", " ", (note_text or "").strip())[:500]
+    if not clean_note:
+        return None
+    existing = str(intake.get("extra_notes") or "").strip()
+    if existing and clean_note not in existing:
+        combined = f"{existing} | {clean_note}"[:500]
+    else:
+        combined = clean_note
+    intake["extra_notes"] = combined
+
+    target_id = str(
+        intake.get("status_ticket_id")
+        or (sess_data.get("last_ticket") or {}).get("ticket_id")
+        or sess_data.get("last_ticket_id")
+        or ""
+    ).strip()
+    if target_id:
+        try:
+            db = SessionLocal()
+            try:
+                t = db.query(TicketModel).filter(TicketModel.ticket_id == target_id).first()
+                if t:
+                    cur = str(getattr(t, "extra_notes", None) or "").strip()
+                    t.extra_notes = f"{cur} | {clean_note}"[:500] if (cur and clean_note not in cur) else clean_note
+                    t.synced = False
+                    db.add(t)
+                    db.commit()
+                    return str(t.token_number)
+            finally:
+                db.close()
+        except Exception as exc:
+            print(f"[QWEN-NOTE] Failed updating ticket extra_notes: {exc}")
+    return None
+
+
+def _build_qwen_symptom_review(
+    *,
+    raw_symptoms: str,
+    depts: List[dict],
+    docs: List[dict],
+    history: List[dict],
+    lang: str,
+    hf_api_token: str = "",
+) -> Tuple[str, str, str, str, str]:
+    """
+    Interpret noisy/typo patient symptom input (e.g. 'efever andgas'), write a structured review,
+    and draft a clean Doctor Note. Returns `(reply_text, note_draft, dept_id, dept_name, backend_tag)`.
+    """
+    normalized = _normalize_symptom_typos(raw_symptoms)
+    cls = medical_classify(normalized or raw_symptoms)
+    dept_id = cls.get("dept_id") or "dep_gen"
+    dept_name = cls.get("department") or "General Medicine"
+    advice = _QWEN_FIRST_AID_FALLBACK.get(dept_id, _QWEN_FIRST_AID_FALLBACK["dep_gen"])
+    top_doc = next(
+        (d for d in docs if d.get("department_id") == dept_id and str(d.get("is_available", True)).lower() in ("true", "1", "yes")),
+        None,
+    )
+    doc_line = (
+        f"**{top_doc.get('name')}** ({clean_room_label(top_doc.get('room_number'))}, Fee Rs. {_format_fee(top_doc.get('consultation_fee'))})"
+        if top_doc
+        else f"**{dept_name} Specialist**"
+    )
+
+    llm_review = ""
+    backend_tag = "qwen+clinical_review"
+    try:
+        sys_p = (
+            f"You are Qwen at MediVERSE Hospital. A patient wrote messy symptoms: '{raw_symptoms}' (understood as: '{normalized}'). "
+            f"Write 2 helpful plain sentences: (1) confirm clearly what symptoms you understood & which specialist/department fits ({dept_name}), "
+            f"and (2) state safe immediate precautions before seeing the doctor. Zero emojis."
+        )
+        ans, backend_tag = generate_llm_reply(
+            sys_p,
+            history[-2:],
+            f"Write a short clinical review for: {normalized}",
+            hf_token=hf_api_token or os.getenv("HF_API_TOKEN", ""),
+            max_new_tokens=90,
+            max_history=1,
+            force_qwen=False,
+        )
+        if ans and len(ans.strip()) >= 20:
+            llm_review = ans.strip()
+    except Exception:
+        pass
+
+    note_draft = f"Patient reports: {normalized} -> {dept_name} review."
+    if _is_hi(lang):
+        reply_txt = (
+            f"**Qwen लक्षण समीक्षा (Clinical Review):**\n"
+            f"• समझे गए लक्षण: **{normalized}**\n"
+            f"• सुझाये गए विभाग व डॉक्टर: **{dept_name}** — {doc_line}\n"
+            f"• सलाह / सावधानी: {llm_review or advice}\n\n"
+            f"**डॉक्टर के लिए तैयार नोट:** _{note_draft}_\n\n"
+            f"आप चाहें तो **और विवरण जोड़ें (Add More Details)** या सीधे **डॉक्टर के लिए नोट जोड़ें (Add as Note to Doctor)** दबाएं।"
+        )
+    else:
+        reply_txt = (
+            f"**Qwen Clinical Review:**\n"
+            f"• Understood Symptoms: **{normalized}**\n"
+            f"• Recommended Dept & Doctor: **{dept_name}** — {doc_line}\n"
+            f"• Immediate Review & Care: {llm_review or advice}\n\n"
+            f"**Draft Note for Doctor:** _{note_draft}_\n\n"
+            f"Tap **Add More Details** to add duration/medicines, or **Add as Note to Doctor** to save this onto your record."
+        )
+    return reply_txt, note_draft, dept_id, dept_name, backend_tag
+
+
 def _generate_reg_number() -> str:
     """Generate a unique 4-digit registration reference number checked against SQLite."""
     used: set[str] = set()
@@ -940,12 +1079,16 @@ def _menu_quick_replies(lang: str = "en") -> List[dict]:
             {"label": "1. अपॉइंटमेंट बुक करें", "value": "1", "variant": "primary"},
             {"label": "2. मौजूदा स्टेटस देखें", "value": "2", "variant": "accent"},
             {"label": "3. डॉक्टर और फीस देखें", "value": "3", "variant": "secondary"},
+            {"label": "4. बुकिंग रद्द करें (Cancel)", "value": "4", "variant": "danger"},
+            {"label": "Qwen से लक्षण समीक्षा करें", "value": "ask qwen", "variant": "accent"},
             {"label": "🌐 भाषा बदलें", "value": "language", "variant": "secondary"},
         ]
     return [
         {"label": "1. Booking", "value": "1", "variant": "primary"},
         {"label": "2. See Existing Status", "value": "2", "variant": "accent"},
         {"label": "3. Check Doctors", "value": "3", "variant": "secondary"},
+        {"label": "4. Cancel Booking", "value": "4", "variant": "danger"},
+        {"label": "Ask Qwen (Symptom Review)", "value": "ask qwen", "variant": "accent"},
         {"label": "🌐 Language", "value": "language", "variant": "secondary"},
     ]
 
@@ -1032,13 +1175,15 @@ def _menu_reply_text(lang: str = "en") -> str:
             "**MediVERSE** में आपका स्वागत है — **pheonix14** द्वारा विकसित\n\n"
             "1. **अपॉइंटमेंट बुक करें (Booking)**\n"
             "2. **मौजूदा स्टेटस देखें (Status)**\n"
-            "3. **डॉक्टर और फीस देखें (Doctors)**"
+            "3. **डॉक्टर और फीस देखें (Doctors)**\n"
+            "4. **बुकिंग रद्द करें (Cancel & Erase)**"
         )
     return (
         "Welcome to **MediVERSE** — Developed by **pheonix14**\n\n"
         "1. **Booking**\n"
         "2. **See Existing Status**\n"
-        "3. **Check Doctors**"
+        "3. **Check Doctors**\n"
+        "4. **Cancel Booking**"
     )
 
 
@@ -1594,6 +1739,254 @@ def handle_guided_intake(
             intake_stage="MAIN_MENU",
         )
 
+    # Global Ask Qwen Symptom Review triggers + Action Buttons ("Add as Note to Doctor" / "Add More Details")
+    if text == "__ADD_MORE_DETAILS__":
+        intake["stage"] = "QWEN_ADD_DETAILS"
+        return reply_and_save_cb(
+            sid,
+            history,
+            (
+                "कृपया और विवरण लिखें या बोलें (जैसे कितने दिन से है, बुखार कितना है, कोई एलर्जी या ली गई दवाई):"
+                if hi
+                else "Please type or speak more details (how many days, severity, medications taken, or allergies):"
+            ),
+            quick_replies=[
+                {"label": "Keep Current Note & Add to Doctor" if not hi else "वर्तमान नोट डॉक्टर को जोड़ें", "value": "__ADD_AS_DOCTOR_NOTE__", "variant": "primary"},
+                *_nav_quick_replies(intake),
+            ],
+            backend="scripted:qwen-add-details",
+            intake_stage="QWEN_ADD_DETAILS",
+        )
+
+    if text == "__ADD_AS_DOCTOR_NOTE__":
+        draft_note = str(intake.get("qwen_review_note") or intake.get("problem_text") or "").strip()
+        if not draft_note:
+            draft_note = "Symptom note requested via Qwen assistant"
+        tok_updated = _attach_doctor_note_to_db(sess_data, intake, draft_note)
+        return_to = str(intake.pop("qwen_return_stage", "") or "")
+        if return_to in ("ASK_EXTRA_NOTES", "REVIEW_DETAILS", "CONFIRM_REGISTRATION"):
+            intake.pop("editing_field", None)
+            return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+        intake["stage"] = "MAIN_MENU"
+        saved_target = f" (updated live on Token **{tok_updated}**)" if tok_updated else " (will attach automatically when you complete booking)"
+        return reply_and_save_cb(
+            sid,
+            history,
+            (
+                f"डॉक्टर के लिए नोट सुरक्षित कर दिया गया{saved_target}:\n> {draft_note}"
+                if hi
+                else f"Added Qwen's clinical review as **Note to Doctor**{saved_target}:\n> {draft_note}"
+            ),
+            action="DOCTOR_NOTE_SAVED",
+            action_data={"note": draft_note, "token_number": tok_updated},
+            quick_replies=[
+                {"label": "1. Booking" if not hi else "1. अपॉइंटमेंट बुक करें", "value": "1", "variant": "primary"},
+                {"label": "Ask Qwen Again" if not hi else "Qwen से फिर पूछें", "value": "ask qwen", "variant": "accent"},
+                {"label": "Main Menu" if not hi else "मुख्य मेनू", "value": "main menu", "variant": "secondary"},
+            ],
+            backend="qwen+doctor_note_saved",
+            intake_stage="MAIN_MENU",
+        )
+
+    if stage == "QWEN_ADD_DETAILS":
+        prev_raw = str(intake.get("qwen_raw_symptoms") or intake.get("problem_text") or "").strip()
+        merged_raw = f"{prev_raw}. Extra details: {text}".strip(". ")
+        intake["qwen_raw_symptoms"] = merged_raw
+        rev_txt, note_draft, d_id, d_name, b_tag = _build_qwen_symptom_review(
+            raw_symptoms=merged_raw,
+            depts=depts,
+            docs=docs,
+            history=history,
+            lang=lang,
+            hf_api_token=hf_api_token,
+        )
+        intake["qwen_review_note"] = note_draft
+        intake["dept_id"] = d_id
+        intake["department"] = d_name
+        intake["stage"] = "QWEN_SYMPTOM_REVIEW"
+        return reply_and_save_cb(
+            sid,
+            history,
+            rev_txt,
+            action="QWEN_REVIEW_READY",
+            action_data={"note_draft": note_draft, "department": d_name, "dept_id": d_id},
+            quick_replies=[
+                {"label": "Add as Note to Doctor" if not hi else "डॉक्टर के लिए नोट जोड़ें", "value": "__ADD_AS_DOCTOR_NOTE__", "variant": "primary"},
+                {"label": "Add More Details" if not hi else "और विवरण जोड़ें", "value": "__ADD_MORE_DETAILS__", "variant": "accent"},
+                *_nav_quick_replies(intake),
+            ],
+            backend=b_tag,
+            intake_stage="QWEN_SYMPTOM_REVIEW",
+        )
+
+    if lower in ("ask qwen", "ask to qwen", "ask qwen symptom review", "qwen review", "qwen") or lower.startswith(("ask qwen ", "ask to qwen ")) or stage in ("ASK_QWEN_SYMPTOMS", "QWEN_SYMPTOM_REVIEW"):
+        if stage in ("ASK_QWEN_SYMPTOMS", "QWEN_SYMPTOM_REVIEW") and lower in ("back", "skip"):
+            ret = intake.pop("qwen_return_stage", "")
+            if ret == "ASK_EXTRA_NOTES":
+                return _prompt_extra_notes_step(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
+            intake["stage"] = "MAIN_MENU"
+            return reply_and_save_cb(sid, history, _menu_reply_text(lang), quick_replies=_menu_quick_replies(lang), backend="scripted:main-menu", intake_stage="MAIN_MENU")
+
+        symptom_payload = ""
+        if stage in ("ASK_QWEN_SYMPTOMS", "QWEN_SYMPTOM_REVIEW") and lower not in ("ask qwen", "ask to qwen"):
+            symptom_payload = text
+        elif lower.startswith("ask qwen ") and "extra notes" not in lower:
+            symptom_payload = text[9:].strip()
+        elif lower.startswith("ask to qwen "):
+            rest = text[12:].strip()
+            symptom_payload = str(intake.get("problem_text") or "").strip() if "using the hospital database" in rest.lower() else rest
+        if not symptom_payload:
+            intake["stage"] = "ASK_QWEN_SYMPTOMS"
+            return reply_and_save_cb(
+                sid,
+                history,
+                (
+                    "**Qwen लक्षण समीक्षा (Ask Qwen):**\nकृपया अपने लक्षण लिखें या बोलें (जैसे `efever andgas`, `बुखार और पेट दर्द`, `गले में खराश`), मैं समझकर डॉक्टर के लिए समीक्षा तैयार कर दूँगा।"
+                    if hi
+                    else "**Ask Qwen (Clinical Symptom Review):**\nTell me your symptoms in your own words (even with spelling mistakes like `efever andgas`, `chest heaviness`, etc.) and I will understand, review them, and prepare a **Note to Doctor**."
+                ),
+                quick_replies=_nav_quick_replies(intake),
+                backend="scripted:ask-qwen-symptoms",
+                intake_stage="ASK_QWEN_SYMPTOMS",
+            )
+        intake["qwen_raw_symptoms"] = symptom_payload
+        rev_txt, note_draft, d_id, d_name, b_tag = _build_qwen_symptom_review(
+            raw_symptoms=symptom_payload,
+            depts=depts,
+            docs=docs,
+            history=history,
+            lang=lang,
+            hf_api_token=hf_api_token,
+        )
+        intake["qwen_review_note"] = note_draft
+        intake["dept_id"] = d_id
+        intake["department"] = d_name
+        intake["stage"] = "QWEN_SYMPTOM_REVIEW"
+        return reply_and_save_cb(
+            sid,
+            history,
+            rev_txt,
+            action="QWEN_REVIEW_READY",
+            action_data={"note_draft": note_draft, "department": d_name, "dept_id": d_id},
+            quick_replies=[
+                {"label": "Add as Note to Doctor" if not hi else "डॉक्टर के लिए नोट जोड़ें", "value": "__ADD_AS_DOCTOR_NOTE__", "variant": "primary"},
+                {"label": "Add More Details" if not hi else "और विवरण जोड़ें", "value": "__ADD_MORE_DETAILS__", "variant": "accent"},
+                *_nav_quick_replies(intake),
+            ],
+            backend=b_tag,
+            intake_stage="QWEN_SYMPTOM_REVIEW",
+        )
+
+    # Global Permanent Cancel & Erase Appointment Handler (works from Menu Button, Receipt Button, Status Card, WhatsApp & Telegram)
+    m_confirm_cancel = re.match(r"^confirm_cancel[:\s]+([A-Za-z0-9\-_]+)$", text, re.IGNORECASE)
+    if m_confirm_cancel or (stage == "CANCEL_CONFIRM" and _is_yes(text, cls)):
+        target_lookup = (
+            m_confirm_cancel.group(1).strip()
+            if m_confirm_cancel
+            else str(intake.get("cancel_target_id") or "")
+        )
+        from app.services.queue_service import queue_service
+        purged = queue_service.purge_ticket_completely(target_lookup)
+        intake.pop("cancel_target_id", None)
+        intake.pop("status_ticket_id", None)
+        if (sess_data.get("last_ticket") or {}).get("ticket_id") == (purged or {}).get("ticket_id"):
+            sess_data.pop("last_ticket", None)
+            sess_data.pop("last_ticket_id", None)
+        sess_data["booked_tickets"] = [
+            bt for bt in (sess_data.get("booked_tickets") or [])
+            if bt.get("ticket_id") != (purged or {}).get("ticket_id")
+        ]
+        sess_data["intake"] = {"stage": "MAIN_MENU", "lang": lang, "lang_locked": bool(intake.get("lang_locked"))}
+        if purged:
+            msg_done = (
+                f"बुकिंग रद्द कर दी गई! टोकन **{purged['token_number']}** ({purged['patient_name']}) और इसके सभी रिकॉर्ड डेटाबेस से स्थायी रूप से हटा दिए गए हैं।"
+                if hi
+                else f"Appointment Cancelled! Token **{purged['token_number']}** ({purged['patient_name']}) and all database/CSV/cloud records have been **permanently erased** as if it never existed."
+            )
+        else:
+            msg_done = "No matching active record remained in the database (already removed)."
+        return reply_and_save_cb(
+            sid,
+            history,
+            msg_done,
+            action="TICKET_CANCELLED",
+            action_data=purged or {"lookup": target_lookup},
+            quick_replies=_menu_quick_replies(lang),
+            backend="scripted:ticket-purged",
+            intake_stage="MAIN_MENU",
+        )
+
+    m_cancel_cmd = re.match(r"^(?:cancel|cancel booking|cancel appointment)[:\s]+([A-Za-z0-9\-_]+)$", text, re.IGNORECASE)
+    wants_cancel_now = (
+        bool(m_cancel_cmd)
+        or (stage in ("MAIN_MENU", "START", "COMPLETED", "STATUS_ACTIVE") and (
+            lower in ("4", "option 4", "cancel", "cancel booking", "cancel appointment", "delete booking", "delete ticket")
+            or any(w in text for w in ("रद्द", "कैंसल"))
+        ))
+        or stage == "CANCEL_WAIT_TOKEN"
+    )
+    if wants_cancel_now:
+        if stage == "CANCEL_CONFIRM" and _is_no(text, cls):
+            intake["stage"] = "MAIN_MENU"
+            return reply_and_save_cb(
+                sid,
+                history,
+                "Your booking was **not** cancelled.",
+                quick_replies=_menu_quick_replies(lang),
+                backend="scripted:cancel-aborted",
+                intake_stage="MAIN_MENU",
+            )
+        lookup_val = ""
+        if m_cancel_cmd:
+            lookup_val = m_cancel_cmd.group(1).strip()
+        elif stage == "CANCEL_WAIT_TOKEN":
+            lookup_val = text.strip()
+        else:
+            wa_phone = re.sub(r"\D", "", str((screen_context or {}).get("patient_phone") or ""))[-10:]
+            lookup_val = str(
+                intake.get("status_ticket_id")
+                or (sess_data.get("last_ticket") or {}).get("ticket_id")
+                or sess_data.get("last_ticket_id")
+                or wa_phone
+                or ""
+            ).strip()
+
+        from app.services.queue_service import queue_service
+        t_found = queue_service.get_ticket(lookup_val) if lookup_val else None
+        if not t_found:
+            intake["stage"] = "CANCEL_WAIT_TOKEN"
+            return reply_and_save_cb(
+                sid,
+                history,
+                (
+                    "बुकिंग रद्द करने और सभी रिकॉर्ड मिटाने के लिए कृपया अपना **टोकन नंबर** (जैसे `GEN-101`) या **10-अंकीय फ़ोन नंबर** लिखें।"
+                    if hi
+                    else "Please share your **Token Number** (e.g. `GEN-101`) or **10-digit Phone Number** to cancel and permanently erase your booking."
+                ),
+                quick_replies=[{"label": "Main Menu" if not hi else "मुख्य मेनू", "value": "main menu", "variant": "secondary"}],
+                backend="scripted:cancel-prompt-token",
+                intake_stage="CANCEL_WAIT_TOKEN",
+            )
+        intake["stage"] = "CANCEL_CONFIRM"
+        intake["cancel_target_id"] = t_found.ticket_id
+        return reply_and_save_cb(
+            sid,
+            history,
+            (
+                f"क्या आप वाकई टोकन **{t_found.token_number}** ({t_found.patient_name} — {t_found.doctor_name}) को रद्द करके डेटाबेस से स्थायी रूप से मिटाना चाहते हैं?"
+                if hi
+                else f"Are you sure you want to permanently cancel & erase Token **{t_found.token_number}** ({t_found.patient_name} — {t_found.doctor_name}) from the database?"
+            ),
+            action="CANCEL_CONFIRM",
+            action_data={"ticket_id": t_found.ticket_id, "token_number": t_found.token_number},
+            quick_replies=[
+                {"label": "Confirm Cancel & Erase" if not hi else "हाँ, रद्द करें और मिटाएँ", "value": f"confirm_cancel {t_found.ticket_id}", "variant": "danger"},
+                {"label": "Keep Booking" if not hi else "बुकिंग रखें", "value": "main menu", "variant": "secondary"},
+            ],
+            backend="scripted:cancel-confirm",
+            intake_stage="CANCEL_CONFIRM",
+        )
+
     # ── QUESTION 0: LANGUAGE (English / Hindi) ──
     if stage == "ASK_LANGUAGE":
         chosen_lang = _extract_language_choice(text)
@@ -1674,6 +2067,7 @@ def handle_guided_intake(
                         action_data={"ticket": tck.model_dump() if hasattr(tck, "model_dump") else {}, "queue_info": qinfo},
                         quick_replies=[
                             {"label": "Refresh Status", "value": tck.token_number, "variant": "accent"},
+                            {"label": "Cancel Appointment", "value": f"cancel {tck.ticket_id}", "variant": "danger"},
                             {"label": "Upload Another Receipt", "value": "__UPLOAD_RECEIPT__", "variant": "secondary"},
                             {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
                         ],
@@ -1823,6 +2217,7 @@ def handle_guided_intake(
             action_data={"ticket": tck.model_dump() if hasattr(tck, "model_dump") else {}, "queue_info": qinfo},
             quick_replies=[
                 {"label": "Refresh Status", "value": tck.token_number, "variant": "accent"},
+                {"label": "Cancel Appointment", "value": f"cancel {tck.ticket_id}", "variant": "danger"},
                 {"label": "Upload Another Receipt", "value": "__UPLOAD_RECEIPT__", "variant": "secondary"},
                 {"label": "Book Another", "value": "book", "variant": "primary"},
                 {"label": "Main Menu", "value": "main menu", "variant": "secondary"},
@@ -2420,32 +2815,45 @@ def handle_guided_intake(
             return _render_review_response(sid=sid, intake=intake, history=history, reply_and_save_cb=reply_and_save_cb)
 
         if "qwen" in lower_clean or any(w in text for w in ("Qwen", "सलाह")):
-            sol_text, used_b = _invoke_qwen_solution(
-                problem_text=str(intake.get("department") or ""),
-                user_query=text,
-                dept_id=str(intake.get("dept_id") or "dep_gen"),
-                department=str(intake.get("department") or "General Medicine"),
-                patient_name=str(intake.get("patient_name") or ""),
+            extra_sym = re.sub(r"\b(?:ask|to|qwen|extra|notes)\b", "", lower_clean).strip()
+            intake["qwen_return_stage"] = "ASK_EXTRA_NOTES"
+            if not extra_sym:
+                intake["stage"] = "ASK_QWEN_SYMPTOMS"
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    "**Ask Qwen:** Type your symptoms (e.g. `efever andgas`) and I will write a clinical review so you can add more details or attach it as a **Note to Doctor**.",
+                    quick_replies=[
+                        {"label": "Back to Extra Notes", "value": "back", "variant": "secondary"},
+                        *_nav_quick_replies(intake),
+                    ],
+                    backend="scripted:ask-qwen-symptoms",
+                    intake_stage="ASK_QWEN_SYMPTOMS",
+                )
+            intake["qwen_raw_symptoms"] = extra_sym
+            rev_txt, note_draft, d_id, d_name, b_tag = _build_qwen_symptom_review(
+                raw_symptoms=extra_sym,
                 depts=depts,
                 docs=docs,
                 history=history,
                 lang=lang,
                 hf_api_token=hf_api_token,
-                stage="ASK_EXTRA_NOTES",
-                intake=intake,
             )
+            intake["qwen_review_note"] = note_draft
+            intake["stage"] = "QWEN_SYMPTOM_REVIEW"
             return reply_and_save_cb(
                 sid,
                 history,
-                sol_text,
-                action="ASK_EXTRA_NOTES",
-                action_data={"session_id": sid, "current_note": intake.get("extra_notes") or ""},
+                rev_txt,
+                action="QWEN_REVIEW_READY",
+                action_data={"note_draft": note_draft, "department": d_name, "dept_id": d_id},
                 quick_replies=[
-                    {"label": "अतिरिक्त नोट्स छोड़ें (Skip)" if hi else "Skip Extra Notes", "value": "Skip", "variant": "secondary"},
-                    *_nav_quick_replies(intake),
+                    {"label": "Add as Note to Doctor" if not hi else "डॉक्टर के लिए नोट जोड़ें", "value": "__ADD_AS_DOCTOR_NOTE__", "variant": "primary"},
+                    {"label": "Add More Details" if not hi else "और विवरण जोड़ें", "value": "__ADD_MORE_DETAILS__", "variant": "accent"},
+                    {"label": "Skip Extra Notes" if not hi else "नोट्स छोड़ें", "value": "Skip", "variant": "secondary"},
                 ],
-                backend=used_b,
-                intake_stage="ASK_EXTRA_NOTES",
+                backend=b_tag,
+                intake_stage="QWEN_SYMPTOM_REVIEW",
             )
 
         cleaned_note = re.sub(r"\s+", " ", (text or "").strip())[:500]
@@ -2665,6 +3073,7 @@ def handle_guided_intake(
                 action_data=enriched_ticket,
                 quick_replies=[
                     {"label": "मौजूदा स्टेटस देखें" if hi else "Check Existing Status", "value": f"status {t_dict.get('token_number')}", "variant": "accent"},
+                    {"label": "बुकिंग रद्द करें" if hi else "Cancel Appointment", "value": f"cancel {t_dict.get('ticket_id')}", "variant": "danger"},
                     {"label": "मुख्य मेनू" if hi else "Main Menu", "value": "main menu", "variant": "secondary"},
                 ],
                 backend="scripted:registration-confirmed",

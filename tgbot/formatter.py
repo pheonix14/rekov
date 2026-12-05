@@ -146,18 +146,24 @@ def build_reply_markup(
         return {"inline_keyboard": rows}
 
     if stage == "COMPLETED" or act == "BOOK_TICKET":
+        tid = str((action_data or {}).get("ticket_id") or "").strip() if isinstance(action_data, dict) else ""
         rows = [
             [
                 {"text": "Send PDF Receipt", "callback_data": "cmd:pdf"},
                 {"text": "Check Queue Status", "callback_data": "cmd:status"},
             ],
+            *(
+                [[{"text": "Cancel Appointment", "callback_data": f"cmd:cancel:{tid}"[:64]}]]
+                if tid
+                else []
+            ),
             [
                 {"text": "Main Menu", "callback_data": "cmd:menu"},
                 {"text": "New Registration", "callback_data": "intake:restart"},
             ],
         ]
-        if has_https_origin and isinstance(action_data, dict) and action_data.get("ticket_id"):
-            rows.insert(0, [{"text": "Open Digital Receipt", "url": f"{base_https}/receipt?id={action_data['ticket_id']}"}])
+        if has_https_origin and tid:
+            rows.insert(0, [{"text": "Open Digital Receipt", "url": f"{base_https}/receipt?id={tid}"}])
         return {"inline_keyboard": rows}
 
     if isinstance(quick_replies, list) and quick_replies:
@@ -187,7 +193,7 @@ def build_reply_markup(
             for btn in visible_buttons:
                 lbl_len = len(btn["text"])
                 # Wide CTAs get their own full-width row so labels never truncate on mobile
-                if stage in ("MAIN_MENU", "REVIEW_DETAILS", "CONFIRM_REGISTRATION") or lbl_len > 18:
+                if stage in ("MAIN_MENU", "REVIEW_DETAILS", "CONFIRM_REGISTRATION", "CANCEL_CONFIRM", "QWEN_SYMPTOM_REVIEW", "STATUS_ACTIVE") or lbl_len > 18:
                     if buf:
                         rows.append(buf)
                         buf = []

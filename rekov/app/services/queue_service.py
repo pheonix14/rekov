@@ -783,6 +783,178 @@ class QueueService:
         finally:
             db.close()
 
+    def purge_ticket_completely(self, lookup: str) -> Optional[Dict[str, Any]]:
+        """
+        Permanently erase a ticket and all associated traces (SQLite/CSV tables, archive/backup CSVs,
+        session events, bot/WhatsApp/mobile sessions, local receipt PDFs, and Supabase Postgres)
+        so cancelling removes the booking as if it never existed.
+        """
+        q = (lookup or "").strip()
+        if not q:
+            return None
+
+        db = SessionLocal()
+        try:
+            t = db.query(TicketModel).filter(TicketModel.ticket_id.ilike(q)).first()
+            if not t:
+                t = (
+                    db.query(TicketModel)
+                    .filter(TicketModel.token_number.ilike(q))
+                    .order_by(TicketModel.id.desc())
+                    .first()
+                )
+            if not t:
+                clean_phone = "".join(filter(str.isdigit, q))
+                if len(clean_phone) >= 4:
+                    t = (
+                        db.query(TicketModel)
+                        .filter(TicketModel.patient_phone.like(f"%{clean_phone[-10:]}%"))
+                        .order_by(TicketModel.id.desc())
+                        .first()
+                    )
+            if not t:
+                return None
+
+            meta = {
+                "ticket_id": str(t.ticket_id),
+                "token_number": str(t.token_number),
+                "patient_name": str(t.patient_name),
+                "patient_phone": str(t.patient_phone or ""),
+                "session_id": str(getattr(t, "session_id", None) or ""),
+            }
+            db.query(TicketModel).filter(TicketModel.ticket_id == meta["ticket_id"]).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
+
+        # Scrub from SQLite/CSV BotSession / MobileSession / WhatsappSession tables
+        try:
+            from app.core.database import BotSession, MobileSession, WhatsappSession
+            db2 = SessionLocal()
+            try:
+                if meta["session_id"]:
+                    db2.query(MobileSession).filter(MobileSession.session_id == meta["session_id"]).delete(synchronize_session=False)
+                for bs in db2.query(BotSession).all():
+                    st_raw = str(bs.state or "")
+                    if meta["ticket_id"] in st_raw or meta["token_number"] in st_raw:
+                        try:
+                            st_obj = json.loads(st_raw)
+                            st_obj.pop("ticket_id", None)
+                            st_obj.pop("token_number", None)
+                            st_obj.pop("reg_number", None)
+                            st_obj.pop("pdf_sent", None)
+                            bs.state = json.dumps(st_obj, ensure_ascii=False)
+                            db2.add(bs)
+                        except Exception:
+                            pass
+                if meta["patient_phone"]:
+                    digits10 = "".join(filter(str.isdigit, meta["patient_phone"]))[-10:]
+                    if len(digits10) >= 8:
+                        db2.query(WhatsappSession).filter(WhatsappSession.phone_number.like(f"%{digits10}%")).delete(synchronize_session=False)
+                db2.commit()
+            finally:
+                db2.close()
+        except Exception as exc:
+            print(f"[PURGE] Session cleanup note: {exc}")
+
+        # Remove per-ticket JSON archives so _rehydrate_tickets_from_archives never resurrects it
+        json_archive_dirs = [
+            os.path.join(_ROOT_DIR, "data", "receptionist", "tickets"),
+            os.path.join(_ROOT_DIR, "data", "tickets"),
+            os.path.join(os.path.dirname(DATA_DIR), "tickets"),
+        ]
+        for jdir in json_archive_dirs:
+            if not os.path.isdir(jdir):
+                continue
+            for fn in os.listdir(jdir):
+                if fn.endswith(".json") and (meta["ticket_id"] in fn or meta["token_number"] in fn):
+                    try:
+                        os.remove(os.path.join(jdir, fn))
+                    except Exception:
+                        pass
+
+        # Scrub matching rows from CSV archives, backups, receipts, and session events
+        csv_targets = [
+            os.path.join(DATA_DIR, "receipts.csv"),
+            os.path.join(DATA_DIR, "session_events.csv"),
+            os.path.join(DATA_DIR, "mobile_sessions.csv"),
+        ]
+        try:
+            from app.services.csv_backup_service import get_backup_dir, get_tickets_archive_csv
+            csv_targets.append(str(get_tickets_archive_csv()))
+            csv_targets.append(str(get_backup_dir() / "tickets_backup.csv"))
+            csv_targets.append(str(get_backup_dir() / "receipts_backup.csv"))
+        except Exception:
+            pass
+
+        match_vals = {v for v in (meta["ticket_id"], meta["token_number"], meta["session_id"]) if v}
+        with self._lock:
+            for csv_fp in csv_targets:
+                if not csv_fp or not os.path.isfile(csv_fp):
+                    continue
+                try:
+                    with open(csv_fp, mode="r", encoding="utf-8", errors="replace", newline="") as f:
+                        reader = csv.DictReader(f)
+                        fieldnames = reader.fieldnames or []
+                        rows = list(reader)
+                    kept = [
+                        r for r in rows
+                        if not any(
+                            str(r.get(k) or "") in match_vals
+                            for k in ("ticket_id", "token_number", "session_id")
+                        )
+                    ]
+                    if len(kept) != len(rows) and fieldnames:
+                        with open(csv_fp, mode="w", encoding="utf-8", newline="") as f:
+                            writer = csv.DictWriter(f, fieldnames=fieldnames)
+                            writer.writeheader()
+                            writer.writerows(kept)
+                except Exception as exc:
+                    print(f"[PURGE] CSV scrub error on {csv_fp}: {exc}")
+
+        # Remove local receipt PDFs if present
+        pdf_dirs = [
+            os.path.join(_ROOT_DIR, "data", "receipts"),
+            os.path.join(_ROOT_DIR, "data", "receptionist", "receipts"),
+            os.path.join(os.path.dirname(DATA_DIR), "receipts"),
+            os.path.join(os.path.dirname(DATA_DIR), "receipts_user"),
+            os.path.join(os.path.dirname(DATA_DIR), "receipts_doctor"),
+            os.path.join(os.path.dirname(DATA_DIR), "qr_codes"),
+        ]
+        for pdir in pdf_dirs:
+            if not os.path.isdir(pdir):
+                continue
+            for fn in os.listdir(pdir):
+                if meta["ticket_id"] in fn or meta["token_number"] in fn:
+                    try:
+                        os.remove(os.path.join(pdir, fn))
+                    except Exception:
+                        pass
+
+        # Erase from Supabase so cloud pull never resurrects the cancelled ticket
+        supabase_deleted = False
+        try:
+            from app.services.storage_service import get_supabase_client
+            client = get_supabase_client()
+            if client:
+                client.table("tickets").delete().eq("ticket_id", meta["ticket_id"]).execute()
+                supabase_deleted = True
+                try:
+                    client.table("receipts").delete().eq("ticket_id", meta["ticket_id"]).execute()
+                except Exception:
+                    pass
+                print(f"[PURGE] Deleted {meta['token_number']} ({meta['ticket_id']}) from Supabase + local CSVs")
+        except Exception as exc:
+            print(f"[PURGE] Supabase delete note: {exc}")
+
+        try:
+            rss_scheduler.notify_change("purge_ticket", evaluate=True)
+        except Exception:
+            pass
+
+        meta["supabase_deleted"] = supabase_deleted
+        return meta
+
     def notify_upcoming(self, ticket_id: str) -> Dict[str, Any]:
         t = self.get_ticket(ticket_id)
         if not t:

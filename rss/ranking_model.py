@@ -47,7 +47,7 @@ class RSSConfig:
     """Configuration constants for the RSS ranking & call scheduler."""
 
     model_name: str = "RSS (Ranking & Scheduling System)"
-    max_calls: int = 50
+    max_calls: int = 5
     call_interval_seconds: int = 90  # 1.5 minutes between calls
     priority_weights: Dict[str, float] = field(
         default_factory=lambda: {
@@ -346,22 +346,22 @@ class RSSRankingModel:
                     current.synced = False
 
                     eligible_now = self.rank_waiting(waiting_list, start_rank=1, now_utc=now)
-                    if forced_miss and current.no_show_count == 1 and eligible_now:
+                    if forced_miss and current.no_show_count <= 2 and eligible_now:
                         top_token = eligible_now[0][0].token_number
                         top_name = eligible_now[0][0].patient_name or top_token
                         current.status = "WAITING"
                         current.call_attempts = 0
                         current.rss_rank = 2
                         current.promotion_note = (
-                            f"Missed {self.config.max_calls} calls -> stepped to #2 behind {top_name} ({top_token})"
+                            f"Missed {self.config.max_calls} calls -> stepped to #2 behind {top_name} ({top_token}) [demotion {current.no_show_count}/2]"
                         )
                         stepped_back_ticket = current
                         waiting_list.append(current)
                         print(
-                            f"[RSS] CALL SWAP -> {top_name} ({top_token}) #1, "
+                            f"[RSS] CALL SWAP (demotion {current.no_show_count}/2) -> {top_name} ({top_token}) #1, "
                             f"{current.patient_name} ({current.token_number}) #2"
                         )
-                    elif not forced_miss:
+                    elif (not forced_miss) or current.no_show_count > 2:
                         current.status = "REJECTED"
                         current.rss_rank = 0
                         current.promotion_note = (
