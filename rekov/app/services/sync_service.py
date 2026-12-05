@@ -84,6 +84,13 @@ def _build_ticket_sync_payload(record: TicketModel, url: str) -> dict:
     except Exception:
         docs_json = []
 
+    try:
+        combos_json = json.loads(getattr(record, "combos_selected", None) or "[]")
+        if not isinstance(combos_json, list):
+            combos_json = []
+    except Exception:
+        combos_json = []
+
     created_iso = record.created_at.isoformat() if record.created_at else ""
     if created_iso and "Z" not in created_iso and "+" not in created_iso:
         created_iso += "Z"
@@ -92,7 +99,10 @@ def _build_ticket_sync_payload(record: TicketModel, url: str) -> dict:
         "ticket_id": record.ticket_id,
         "token_number": record.token_number,
         "department_id": record.department_id,
+        "department_name": getattr(record, "department_name", None) or "",
         "doctor_id": record.doctor_id,
+        "doctor_name": getattr(record, "doctor_name", None) or "",
+        "room_number": getattr(record, "room_number", None) or "",
         "patient_name": record.patient_name,
         "patient_phone": record.patient_phone,
         "patient_age": getattr(record, "patient_age", None),
@@ -100,11 +110,21 @@ def _build_ticket_sync_payload(record: TicketModel, url: str) -> dict:
         "session_id": getattr(record, "session_id", None),
         "attached_docs": docs_json,
         "extra_notes": getattr(record, "extra_notes", None) or "",
+        "combos_selected": combos_json,
+        "diagnosis": getattr(record, "diagnosis", None),
+        "prescription": getattr(record, "prescription", None),
+        "doctor_notes": getattr(record, "doctor_notes", None),
         "status": record.status,
         "priority_level": _map_priority_level(record.priority_level),
         "triage_score": record.triage_score or 1,
         "total_fee": float(record.total_fee or 0.0),
+        "no_show_count": int(getattr(record, "no_show_count", 0) or 0),
+        "call_attempts": int(getattr(record, "call_attempts", 0) or 0),
+        "promotion_note": getattr(record, "promotion_note", None),
+        "receipt_version": int(getattr(record, "receipt_version", 1) or 1),
+        "visit_verified": bool(getattr(record, "visit_verified", False)),
         "receipt_pdf_url": pdf_url or "",
+        "synced": True,
         "created_at": created_iso,
     }
 
@@ -135,6 +155,81 @@ def _upsert_ticket_record(client, db, record: TicketModel, payload: dict) -> boo
             return False
 
 
+def sync_all_offline_tables_to_supabase(client) -> dict:
+    """Push all local CSV catalog/operational tables (departments, doctors, combos, receipts, receptionists, schedules, patients, upgraded_receipts, document_scans) to Supabase."""
+    if client is None:
+        return {}
+    from app.services.csv_backup_service import get_backup_dir, read_csv_rows
+
+    db_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "database")
+    bak_dir = str(get_backup_dir())
+    results: dict[str, str] = {}
+
+    table_specs = [
+        ("departments", "departments.csv", "id"),
+        ("doctors", "doctors.csv", "id"),
+        ("combos", "combos.csv", "id"),
+        ("receipts", "receipts.csv", "ticket_id"),
+        ("receptionists", "receptionists.csv", "id"),
+        ("upgraded_receipts", "upgraded_receipts.csv", "ticket_id"),
+        ("document_scans", "document_scans.csv", "cache_key"),
+        ("patients", "patients_backup.csv", "id"),
+        ("schedules", "schedules_backup.csv", "id"),
+    ]
+
+    for tbl, fname, pk in table_specs:
+        cand = os.path.join(db_dir, fname)
+        if not os.path.isfile(cand):
+            cand = os.path.join(bak_dir, fname)
+        if not os.path.isfile(cand):
+            cand = os.path.join(bak_dir, fname.replace(".csv", "_backup.csv"))
+        if not os.path.isfile(cand):
+            continue
+        try:
+            _, rows = read_csv_rows(cand)
+            if not rows:
+                results[tbl] = "synced (0 rows)"
+                continue
+            cleaned_rows = []
+            for r in rows:
+                row = {}
+                for k, v in r.items():
+                    if not k:
+                        continue
+                    if isinstance(v, str) and (v.startswith("[") or v.startswith("{")) and k in ("tests", "extra_items", "extra_items_json", "scan_meta", "scan_meta_json"):
+                        try:
+                            row[k] = json.loads(v)
+                            continue
+                        except Exception:
+                            pass
+                    if v == "":
+                        if k in ("price", "original_price", "discount_percent", "consultation_fee", "total_fee", "base_fee", "rating", "age", "experience_years", "wait_time_minutes", "estimated_wait_minutes", "active_doctors_count", "max_daily_patients", "receipt_version", "triage_score", "priority_bump"):
+                            continue
+                        row[k] = None
+                    elif str(v).lower() in ("true", "false") and k in ("is_active", "is_available", "active", "synced", "visit_verified"):
+                        row[k] = str(v).lower() == "true"
+                    else:
+                        row[k] = v
+                if not row.get(pk):
+                    continue
+                if tbl == "schedules" and not row.get("created_at"):
+                    row.pop("created_at", None)
+                cleaned_rows.append(row)
+            if cleaned_rows:
+                # Deduplicate on PK inside the same CSV so Postgres ON CONFLICT DO UPDATE never hits duplicate keys in one batch
+                deduped = {str(r[pk]): r for r in cleaned_rows}
+                batch_rows = list(deduped.values())
+                for i in range(0, len(batch_rows), 50):
+                    client.table(tbl).upsert(batch_rows[i:i + 50], on_conflict=pk).execute()
+                results[tbl] = f"synced ({len(batch_rows)} rows)"
+            else:
+                results[tbl] = "synced (0 rows)"
+        except Exception as exc:
+            print(f"[SUPABASE] Table '{tbl}' sync note: {exc}")
+            results[tbl] = f"error: {exc}"
+    return results
+
+
 def sync_worker():
     """Background thread (every 30s) refreshing consolidated CSV backups & syncing bidirectionally with Supabase."""
     first_cycle = True
@@ -147,9 +242,9 @@ def sync_worker():
             db = SessionLocal()
             pushed = 0
             try:
-                unsynced = db.query(TicketModel).filter(TicketModel.synced == False).all()
+                unsynced = db.query(TicketModel).all() if first_cycle else db.query(TicketModel).filter(TicketModel.synced == False).all()
                 if unsynced and client:
-                    print(f"[SUPABASE] SYNC START  {len(unsynced)} unsynced ticket(s)")
+                    print(f"[SUPABASE] SYNC START  {len(unsynced)} ticket(s)")
                 elif unsynced:
                     print(f"[SUPABASE] OFFLINE     {len(unsynced)} ticket(s) backed up to CSV — cloud unreachable")
 
@@ -166,9 +261,11 @@ def sync_worker():
             sync_map = {}
             if client:
                 sync_map["tickets"] = f"synced (pushed={pushed}, pulled={pulled})"
-                sess_res = sync_all_sessions_to_supabase(include_csv_events=first_cycle)
+                table_res = sync_all_offline_tables_to_supabase(client) if first_cycle else {}
+                sync_map.update(table_res)
+                sess_res = sync_all_sessions_to_supabase(force=first_cycle, include_csv_events=first_cycle)
                 if first_cycle:
-                    print(f"[SUPABASE] SESSION SYNC INIT -> {sess_res}")
+                    print(f"[SUPABASE] FULL SYNC INIT -> tickets={pushed}, tables={table_res}, sessions={sess_res}")
                 first_cycle = False
             refresh_all_csv_backups(sync_results=sync_map)
         except Exception as ex:
@@ -178,7 +275,7 @@ def sync_worker():
 
 
 def run_sync_cycle() -> dict:
-    """Force immediate consolidated CSV backup + bidirectional Supabase Push/Pull cycle."""
+    """Force immediate consolidated CSV backup + full bidirectional Supabase Push/Pull cycle across all tables."""
     url, key = _get_supabase_config()
     reachable = bool(url and key and is_supabase_reachable(url, force=True) and not is_temp_sandbox())
     client = get_supabase_client() if reachable else None
@@ -186,8 +283,8 @@ def run_sync_cycle() -> dict:
     db = SessionLocal()
     synced_in_this_run = 0
     try:
-        unsynced = db.query(TicketModel).filter(TicketModel.synced == False).all()
-        for record in unsynced:
+        all_tickets = db.query(TicketModel).all()
+        for record in all_tickets:
             if client:
                 payload = _build_ticket_sync_payload(record, url)
                 if _upsert_ticket_record(client, db, record, payload):
@@ -197,11 +294,13 @@ def run_sync_cycle() -> dict:
         db.close()
 
     pulled_tickets = pull_remote_tickets_into_csv(client) if client else 0
-    session_summary = sync_all_sessions_to_supabase(include_csv_events=True) if client else {"connected": False}
+    table_summary = sync_all_offline_tables_to_supabase(client) if client else {}
+    session_summary = sync_all_sessions_to_supabase(force=True, include_csv_events=True) if client else {"connected": False}
 
     sync_map = {}
     if client:
         sync_map["tickets"] = f"synced (pushed={synced_in_this_run}, pulled={pulled_tickets})"
+        sync_map.update(table_summary)
         sync_map["mobile_sessions"] = f"synced ({session_summary.get('mobile_sessions', 0)})"
         sync_map["bot_sessions"] = f"synced ({session_summary.get('bot_sessions', 0)})"
         sync_map["ai_sessions"] = f"synced ({session_summary.get('ai_sessions', 0)})"
@@ -218,6 +317,7 @@ def run_sync_cycle() -> dict:
         "supabase_connected": bool(client),
         "total_offline_backups": backup_info["backup_files_count"],
         "backup_directory": backup_info["backup_directory"],
+        "table_sync": table_summary,
         "session_sync": session_summary,
     }
 

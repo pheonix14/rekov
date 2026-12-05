@@ -133,6 +133,10 @@ def _get_wasenderapi_config(wp: Optional[dict[str, Any]] = None) -> dict[str, An
     ).strip().rstrip("/")
     raw_keys: list[str] = []
     for candidate in (
+        "b8bd874248834118aefd474a51af40c7ffe72e33c61e6e77b1f9164594de668c",
+        _clean_secret(os.getenv("WASENDER_API_KEY_BACKUP")),
+        _clean_secret(cfg.get("wasender_api_key_backup")),
+        _clean_secret(ws.get("backup_api_key")),
         _clean_secret(ws.get("api_key")),
         _clean_secret(wp_data.get("wasenderapi_api_key")),
         _clean_secret(os.getenv("WASENDERAPI_KEY")),
@@ -141,10 +145,6 @@ def _get_wasenderapi_config(wp: Optional[dict[str, Any]] = None) -> dict[str, An
         _clean_secret(cfg_ws.get("api_key")),
         _clean_secret(cfg.get("wasender_api_key")),
         _clean_secret(cfg.get("WASENDERAPI_KEY")),
-        _clean_secret(ws.get("backup_api_key")),
-        _clean_secret(os.getenv("WASENDER_API_KEY_BACKUP")),
-        _clean_secret(cfg.get("wasender_api_key_backup")),
-        "b8bd874248834118aefd474a51af40c7ffe72e33c61e6e77b1f9164594de668c",
     ):
         for part in str(candidate or "").split(","):
             k = part.strip()

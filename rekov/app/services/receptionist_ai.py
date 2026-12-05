@@ -57,6 +57,8 @@ def _load_all_tickets_resilient() -> Tuple[List[dict], str]:
         for r in rows:
             schema = queue_service._model_to_schema(r)
             item = schema.dict() if hasattr(schema, "dict") else dict(schema.__dict__)
+            item["created_at_iso"] = r.created_at.isoformat() if getattr(r, "created_at", None) else ""
+            item["db_id"] = int(getattr(r, "id", 0) or 0)
             key = item.get("ticket_id") or item.get("token_number")
             if key:
                 by_key[key] = item
@@ -107,7 +109,7 @@ def _load_all_tickets_resilient() -> Tuple[List[dict], str]:
             pass
 
     tickets = list(by_key.values())
-    tickets.sort(key=lambda t: str(t.get("created_at") or ""), reverse=True)
+    tickets.sort(key=lambda t: (str(t.get("created_at_iso") or t.get("created_at") or ""), int(t.get("db_id") or 0)), reverse=True)
     return tickets, source_used
 
 
@@ -322,13 +324,6 @@ def _build_full_db_context(
         if len(sel_docs) >= 5:
             break
 
-    lines.append(f"Doctors ({metrics['available_doctors']} avail, {metrics['absent_doctors']} absent of {len(doctors)}):")
-    for d in sel_docs:
-        d_dept = dept_name_map.get(str(d.get("department_id", "")), str(d.get("department_id", "")))
-        lines.append(
-            f"- {d.get('name')} ({d_dept}, {'AVAIL' if d.get('is_available') else 'ABSENT'}, {d.get('room_number')}, Rs.{d.get('consultation_fee')})"
-        )
-
     seen_ids = set()
     selected_tickets: List[dict] = []
     for bucket in (matched_tickets, [t for t in tickets if t.get("status") in ("WAITING", "NOW_CALLING", "IN_CONSULTATION")], tickets):
@@ -337,12 +332,12 @@ def _build_full_db_context(
             if tid and tid not in seen_ids:
                 seen_ids.add(tid)
                 selected_tickets.append(t)
-                if len(selected_tickets) >= 4:
+                if len(selected_tickets) >= 5:
                     break
-        if len(selected_tickets) >= 4:
+        if len(selected_tickets) >= 5:
             break
 
-    lines.append(f"Key Tickets ({len(selected_tickets)} shown of {len(tickets)}):")
+    lines.append(f"=== REGISTERED PATIENTS / TICKETS ({len(selected_tickets)} shown of {len(tickets)}) ===")
     for t in selected_tickets:
         demo = " ".join(x for x in [str(t.get("patient_age") or ""), str(t.get("patient_gender") or "")] if x).strip()
         demo_txt = f" ({demo})" if demo else ""
@@ -369,10 +364,17 @@ def _build_full_db_context(
         if doc_snippets:
             clinical_parts.append(f"Attached Docs ({len(docs_list)}): {'; '.join(doc_snippets)}")
         lines.append(
-            f"- {t.get('token_number', '?')} | {t.get('patient_name', 'Walk-in')}{demo_txt} | "
-            f"{t.get('department_name', t.get('department_id', '?'))} | {t.get('doctor_name', '?')} ({room_txt}) | "
-            f"{t.get('status', '?')} | {prio_txt} | Rs.{t.get('total_fee', 0)}"
+            f"- PATIENT Ticket {t.get('token_number', '?')} | Patient: {t.get('patient_name', 'Walk-in')}{demo_txt} | "
+            f"{t.get('department_name', t.get('department_id', '?'))} | Attending Doctor: {t.get('doctor_name', '?')} ({room_txt}) | "
+            f"{t.get('status', '?')} | {prio_txt} | Rs.{t.get('total_fee', 0)} | Created: {t.get('created_at', '')}"
             + (f"\n  Clinical: {' | '.join(clinical_parts)}" if clinical_parts else "")
+        )
+
+    lines.append(f"=== HOSPITAL STAFF DOCTORS ({metrics['available_doctors']} avail, {metrics['absent_doctors']} absent of {len(doctors)}) ===")
+    for d in sel_docs:
+        d_dept = dept_name_map.get(str(d.get("department_id", "")), str(d.get("department_id", "")))
+        lines.append(
+            f"- DOCTOR: {d.get('name')} ({d_dept}, {'AVAIL' if d.get('is_available') else 'ABSENT'}, {d.get('room_number')}, Rs.{d.get('consultation_fee')})"
         )
 
     return "\n".join(lines)
@@ -820,6 +822,38 @@ def _fast_factual_db_answer(
     metrics: dict,
 ) -> Optional[Tuple[str, List[dict], List[dict]]]:
     """Typo-tolerant deterministic answers for common factual DB questions so small LLMs never hallucinate."""
+    # 0. Latest / newest / last / recent registered patient
+    if (
+        any(k in q for k in ("latest", "latets", "last", "newest", "recent", "just"))
+        and any(k in q for k in ("patient", "paitient", "patint", "patien", "regist", "book", "ticket", "token", "who", "name"))
+    ):
+        if not tickets:
+            return ("No patients have registered in the database yet.", [], [])
+        latest = tickets[0]
+        age = latest.get("patient_age")
+        gender = latest.get("patient_gender")
+        demo = ", ".join(x for x in [f"{age} yrs" if age else "", str(gender) if gender else ""] if x)
+        demo_bit = f" ({demo})" if demo else ""
+        note_bit = f"\n• Notes / Complaint: {latest.get('extra_notes')}" if latest.get("extra_notes") else ""
+        reply = (
+            f"Latest Registered Patient:\n"
+            f"• Name: {latest.get('patient_name', 'Patient')}{demo_bit}\n"
+            f"• Token: {latest.get('token_number', '?')} | Status: {latest.get('status', '?')} | Fee: Rs.{latest.get('total_fee', 0)}\n"
+            f"• Doctor / Dept: {latest.get('doctor_name', '?')} ({latest.get('department_name', latest.get('department_id', '?'))}, {latest.get('room_number', 'TBD')})"
+            f"{note_bit}"
+        )
+        return (reply, [latest], [])
+
+    # 0B. Total / list all registered patients
+    if any(k in q for k in ("patient", "paitient", "patint", "patien")) and any(k in q for k in ("all", "list", "show", "how many", "count", "total")) and not any(k in q for k in ("wait", "complet", "done", "doc", "file", "arrive")):
+        if not tickets:
+            return ("0 patients registered so far.", [], [])
+        lines = [
+            f"- {t.get('token_number')}: {t.get('patient_name')} ({t.get('department_name', t.get('department_id', '?'))}, {t.get('status')}, Rs.{t.get('total_fee', 0)})"
+            for t in tickets[:15]
+        ]
+        return (f"Registered patients ({len(tickets)}):\n" + "\n".join(lines), tickets[:10], [])
+
     # 1. Absent / available doctors (check before documents so "doc" isn't confused with "document")
     if any(k in q for k in ("doctor", "doctr", "dctr", "dr ", "doc ")) and any(k in q for k in ("absent", "leave", "off", "avail", "present", "here", "today", "list", "who")):
         absent = [d for d in doctors if not d.get("is_available", True) or str(d.get("status", "")).upper() == "ABSENT"]
@@ -1029,13 +1063,6 @@ def handle_receptionist_ai_query(
     )
     if asks_patient_clinical:
         top_t = matched_tickets[0]
-        lookup_terms = " ".join(
-            x for x in (
-                str(top_t.get("diagnosis") or "").strip(),
-                str(top_t.get("extra_notes") or "").strip(),
-                str(top_t.get("department_name") or "").strip(),
-            ) if x
-        ).strip()
         web_topic = str(top_t.get("diagnosis") or top_t.get("department_name") or "").strip()
         web_note = _lookup_internet_clinical_context(web_topic) if web_topic else ""
         if not web_note and top_t.get("extra_notes"):
@@ -1043,26 +1070,41 @@ def handle_receptionist_ai_query(
 
         verified_profile = _build_patient_clinical_profile(top_t, internet_note=web_note)
 
-        # Let Qwen enrich/describe ONLY if a smart LLM responds cleanly; keep verified facts intact!
+        # Only invoke Qwen LLM for narrative summary when fast cloud or already-warm local model is available;
+        # avoid 30-40s cold PyTorch load & fix any gender pronoun mismatch on small models.
         ai_summary = ""
         ai_src = "qwen+clinical_verified" + ("+web" if web_note else "")
         try:
-            llm_sys = (
-                "You are Qwen, a clinical hospital assistant. Using ONLY the verified patient clinical profile below "
-                "(do NOT change gender, room number, token, or invent nonexistent symptoms), write 2 clear descriptive sentences "
-                "explaining the patient's recorded issues, visit status, attached documents, and practical meaning.\n\n"
-                f"{verified_profile}"
+            from app.services.ai_voice import llm_brain
+            hf_tok = resolve_hf_token()
+            has_fast_cloud = bool(
+                (hf_tok and not llm_brain._in_cooldown("hf"))
+                or os.getenv("GROQ_API_KEY")
+                or os.getenv("GEMINI_API_KEY")
+                or os.getenv("OPENAI_API_KEY")
             )
-            llm_ans, llm_backend = run_qwen_chat(
-                system_prompt=llm_sys,
-                user_message=raw,
-                history=history or [],
-                max_new_tokens=96,
-                max_history=2,
-            )
-            if llm_ans:
-                ai_summary = llm_ans.strip()
-                ai_src = llm_backend + ("+web" if web_note else "+verified")
+            has_warm_or_cloud = bool(llm_brain._local_model is not None or has_fast_cloud)
+            if has_warm_or_cloud:
+                llm_sys = (
+                    "You are Qwen, a clinical hospital assistant. Using ONLY the verified patient clinical profile below "
+                    "(match exact gender F/M, exact room number, exact intake notes, and attached docs; never invent symptoms), "
+                    "write 2 clear helpful sentences describing the patient's recorded issues, visit status, and next step.\n\n"
+                    f"{verified_profile}"
+                )
+                llm_ans, llm_backend = run_qwen_chat(
+                    system_prompt=llm_sys,
+                    user_message=raw,
+                    history=history or [],
+                    max_new_tokens=96,
+                    max_history=2,
+                )
+                if llm_ans:
+                    ai_summary = llm_ans.strip()
+                    if str(top_t.get("patient_gender") or "").upper() == "F":
+                        ai_summary = re.sub(r"\b[Hh]is\b", "her", ai_summary)
+                        ai_summary = re.sub(r"\bHe\b", "She", ai_summary)
+                        ai_summary = re.sub(r"\bhe\b", "she", ai_summary)
+                    ai_src = llm_backend + ("+web" if web_note else "+verified")
         except Exception:
             pass
 
