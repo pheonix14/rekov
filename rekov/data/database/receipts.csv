@@ -1,2 +1,9 @@
 ticket_id,token_number,patient_name,patient_phone,department,doctor,room,total_fee,priority,triage_score,combos,created_at
 tck-c3666863,NEUR-101,Raju Kalua,9832422564,Neurology,Dr. Devendra Joshi,Room 301,75.0,STANDARD,1,,2026-12-03 11:38:50
+tck-37744a86,RX-172,Dalwinder Singh,9476495496,Express Pharmacy,Dr. Gaurav Mittal,Room RX-3,25.0,STANDARD,1,,2026-12-03 16:17:25
+tck-3d9667f3,GEN-927,ADFRTER FERE,9476495496,General Medicine,Dr. Aditi Sengupta,Room 110,75.0,STANDARD,1,Fever Panel,2026-12-03 16:26:03
+tck-9a7cf166,PED-101,Rau Harjazrt,1234567890,Pediatrics,Dr. Neha Singh,Room 106,40.0,STANDARD,1,,2026-12-04 06:15:45
+tck-a4c1a9df,GYN-101,Kalanj Chodu,0987654311,Gynecology,Dr. Tanvi Kulkarni,Room 402,55.0,STANDARD,1,,2026-12-04 06:53:11
+tck-13302ed0,GEN-928,ENDER PERL,9524713142,General Medicine,Dr. Vikram Malhotra,Room 104,160.0,STANDARD,1,Fever Panel; Cardiac Screening; Basic Health Check,2026-12-05 04:21:09
+tck-e3690ff2,GEN-929,Hero,9679802684,General Medicine,Dr. Sunita Rao,Room 103,40.0,STANDARD,1,,2026-12-05 05:35:45
+tck-8ea3cde5,GYN-102,Heeroo,9942285261,Gynecology,Dr. Tanvi Kulkarni,Room 402,55.0,STANDARD,1,,2026-12-05 05:40:35

@@ -26,3 +26,85 @@ ts,session_id,event_type,page,element,value,extra
 2026-12-03T11:43:26Z,dabfd999-3634-41cb-b24b-09cf7dc952ee,input,/kiosk/details,patient-details,,"{""age"": 16, ""gender"": """"}"
 2026-12-03T11:43:27Z,dabfd999-3634-41cb-b24b-09cf7dc952ee,input,/kiosk/details,patient-details,,"{""age"": 16, ""gender"": ""Female""}"
 2026-12-03T11:47:19Z,b428f511-a6bc-489f-bfa6-5cb2995c369b,input,/kiosk/identity,patient-name,sdfgsgdgd,
+2026-12-03T16:22:11Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-name,W,
+2026-12-03T16:22:13Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-name,WWA,
+2026-12-03T16:22:14Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-name,WWAS,
+2026-12-03T16:22:17Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-name,,
+2026-12-03T16:22:38Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-name,ADFR,
+2026-12-03T16:22:39Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-name,ADFRT,
+2026-12-03T16:22:40Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-name,ADFRTER,
+2026-12-03T16:22:41Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-name,ADFRTER ,
+2026-12-03T16:22:44Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-name,ADFRTER FERE,
+2026-12-03T16:22:46Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-phone,***,
+2026-12-03T16:22:46Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-phone,***,
+2026-12-03T16:22:55Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-phone,***,
+2026-12-03T16:24:45Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-phone,***,
+2026-12-03T16:25:08Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/identity,patient-phone,***,
+2026-12-03T16:25:10Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,navigate,/kiosk/identity/,goto-/kiosk/details,,"{""from"": ""/kiosk/identity/"", ""to"": ""/kiosk/details"", ""recorded"": {""has_identity"": true, ""has_details"": false, ""department_id"": ""dep_gen"", ""doctor_id"": ""duty_specialist"", ""combos_count"": 0, ""docs_count"": 0, ""server_ready"": true}}"
+2026-12-03T16:25:15Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/details,patient-details,,"{""age"": 2, ""gender"": """"}"
+2026-12-03T16:25:16Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/details,patient-details,,"{""age"": 23, ""gender"": """"}"
+2026-12-03T16:25:17Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,input,/kiosk/details,patient-details,,"{""age"": 23, ""gender"": ""Male""}"
+2026-12-03T16:25:25Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,navigate,/kiosk/details/,goto-/kiosk/doctor,,"{""from"": ""/kiosk/details/"", ""to"": ""/kiosk/doctor"", ""recorded"": {""has_identity"": true, ""has_details"": true, ""department_id"": ""dep_gen"", ""doctor_id"": ""duty_specialist"", ""combos_count"": 0, ""docs_count"": 0, ""server_ready"": true}}"
+2026-12-03T16:25:48Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,click,/kiosk/doctor,select-doctor,doc_43,
+2026-12-03T16:25:50Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,click,/kiosk/doctor,toggle-combo,cmb_3,"{""selected_combos"": [""cmb_3""]}"
+2026-12-03T16:25:53Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,navigate,/kiosk/doctor/,goto-/kiosk/vitals,,"{""from"": ""/kiosk/doctor/"", ""to"": ""/kiosk/vitals"", ""recorded"": {""has_identity"": true, ""has_details"": true, ""department_id"": ""dep_gen"", ""doctor_id"": ""doc_43"", ""combos_count"": 1, ""docs_count"": 0, ""server_ready"": true}}"
+2026-12-03T16:26:04Z,b17fdc27-d87d-4693-88a5-4ee62d4f68d9,submit,/kiosk/vitals,create-ticket,GEN-927,"{""ticket_id"": ""tck-3d9667f3"", ""department"": ""General Medicine"", ""patient"": ""ADFRTER FERE"", ""combos"": [""cmb_3""], ""payload_sent"": true}"
+2026-12-03T16:47:44Z,cb67d202-403c-407e-bd8b-0025ca520c2a,input,/kiosk/identity,patient-name, ,
+2026-12-03T16:48:21Z,cb67d202-403c-407e-bd8b-0025ca520c2a,input,/kiosk/identity,patient-name,  ,
+2026-12-03T16:48:23Z,cb67d202-403c-407e-bd8b-0025ca520c2a,input,/kiosk/identity,patient-name,   ,
+2026-12-03T16:48:28Z,cb67d202-403c-407e-bd8b-0025ca520c2a,input,/kiosk/identity,patient-name,    ,
+2026-12-03T16:48:30Z,cb67d202-403c-407e-bd8b-0025ca520c2a,input,/kiosk/identity,patient-name,     ,
+2026-12-03T16:48:37Z,cb67d202-403c-407e-bd8b-0025ca520c2a,input,/kiosk/identity,patient-name,      ,
+2026-12-03T16:48:38Z,cb67d202-403c-407e-bd8b-0025ca520c2a,input,/kiosk/identity,patient-name,       ,
+2026-12-03T16:48:42Z,cb67d202-403c-407e-bd8b-0025ca520c2a,input,/kiosk/identity,patient-name,        ,
+2026-12-04T06:04:58Z,19b9229f-7879-4c7e-b26e-65436fabb15c,input,/kiosk/identity,patient-name,dtyrt gdrte4,
+2026-12-04T06:05:00Z,19b9229f-7879-4c7e-b26e-65436fabb15c,input,/kiosk/identity,patient-phone,***,
+2026-12-04T06:05:01Z,19b9229f-7879-4c7e-b26e-65436fabb15c,input,/kiosk/identity,patient-phone,***,
+2026-12-04T06:05:01Z,19b9229f-7879-4c7e-b26e-65436fabb15c,navigate,/kiosk/identity/,goto-/kiosk/details,,"{""from"": ""/kiosk/identity/"", ""to"": ""/kiosk/details"", ""recorded"": {""has_identity"": true, ""has_details"": false, ""department_id"": null, ""doctor_id"": ""duty_specialist"", ""combos_count"": 0, ""docs_count"": 0, ""server_ready"": false}}"
+2026-12-04T06:05:03Z,19b9229f-7879-4c7e-b26e-65436fabb15c,input,/kiosk/details,patient-details,,"{""age"": 5, ""gender"": """"}"
+2026-12-04T06:05:03Z,19b9229f-7879-4c7e-b26e-65436fabb15c,input,/kiosk/details,patient-details,,"{""age"": 58, ""gender"": """"}"
+2026-12-04T06:05:04Z,19b9229f-7879-4c7e-b26e-65436fabb15c,input,/kiosk/details,patient-details,,"{""age"": 58, ""gender"": ""Male""}"
+2026-12-05T04:18:44Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,E,
+2026-12-05T04:18:47Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,EN,
+2026-12-05T04:18:49Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,END,
+2026-12-05T04:18:51Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,ENDE,
+2026-12-05T04:18:53Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,ENDER,
+2026-12-05T04:18:55Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,ENDER ,
+2026-12-05T04:19:04Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,ENDER P,
+2026-12-05T04:19:06Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,ENDER PE,
+2026-12-05T04:19:07Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,ENDER PER,
+2026-12-05T04:19:10Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,ENDER PERL,
+2026-12-05T04:19:10Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,ENDER PERLL,
+2026-12-05T04:19:13Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-name,ENDER PERL,
+2026-12-05T04:19:20Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-phone,***,
+2026-12-05T04:19:21Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-phone,***,
+2026-12-05T04:19:22Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-phone,***,
+2026-12-05T04:19:27Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-phone,***,
+2026-12-05T04:19:27Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-phone,***,
+2026-12-05T04:19:29Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-phone,***,
+2026-12-05T04:19:43Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-phone,***,
+2026-12-05T04:19:45Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-phone,***,
+2026-12-05T04:19:54Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-phone,***,
+2026-12-05T04:19:56Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/identity,patient-phone,***,
+2026-12-05T04:20:13Z,da247ccf-644b-4888-8847-00b1b7221d01,navigate,/kiosk/identity/,goto-/kiosk/details,,"{""from"": ""/kiosk/identity/"", ""to"": ""/kiosk/details"", ""recorded"": {""has_identity"": true, ""has_details"": false, ""department_id"": null, ""doctor_id"": ""duty_specialist"", ""combos_count"": 0, ""docs_count"": 0, ""server_ready"": false}}"
+2026-12-05T04:20:16Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/details,patient-details,,"{""age"": 2, ""gender"": """"}"
+2026-12-05T04:20:19Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/details,patient-details,,"{""age"": 20, ""gender"": """"}"
+2026-12-05T04:20:22Z,da247ccf-644b-4888-8847-00b1b7221d01,input,/kiosk/details,patient-details,,"{""age"": 20, ""gender"": ""Male""}"
+2026-12-05T04:20:25Z,da247ccf-644b-4888-8847-00b1b7221d01,navigate,/kiosk/details/,goto-/kiosk/service,,"{""from"": ""/kiosk/details/"", ""to"": ""/kiosk/service"", ""recorded"": {""has_identity"": true, ""has_details"": true, ""department_id"": null, ""doctor_id"": ""duty_specialist"", ""combos_count"": 0, ""docs_count"": 0, ""server_ready"": false}}"
+2026-12-05T04:20:31Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/service,select-department,dep_uro,
+2026-12-05T04:20:31Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/service,select-department,dep_pharm,
+2026-12-05T04:20:31Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/service,select-department,dep_uro,
+2026-12-05T04:20:32Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/service,select-department,dep_uro,
+2026-12-05T04:20:32Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/service,select-department,dep_uro,
+2026-12-05T04:20:33Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/service,select-department,dep_uro,
+2026-12-05T04:20:34Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/service,select-department,dep_uro,
+2026-12-05T04:20:38Z,da247ccf-644b-4888-8847-00b1b7221d01,navigate,/kiosk/service/,goto-/kiosk/doctor,,"{""from"": ""/kiosk/service/"", ""to"": ""/kiosk/doctor"", ""recorded"": {""has_identity"": true, ""has_details"": true, ""department_id"": ""dep_uro"", ""doctor_id"": ""duty_specialist"", ""combos_count"": 0, ""docs_count"": 0, ""server_ready"": true}}"
+2026-12-05T04:20:38Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/service,select-department,dep_gen,
+2026-12-05T04:20:58Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/doctor,select-doctor,doc_7,
+2026-12-05T04:21:00Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/doctor,select-doctor,doc_7,
+2026-12-05T04:21:02Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/doctor,toggle-combo,cmb_3,"{""selected_combos"": [""cmb_3""]}"
+2026-12-05T04:21:03Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/doctor,toggle-combo,cmb_2,"{""selected_combos"": [""cmb_3"", ""cmb_2""]}"
+2026-12-05T04:21:04Z,da247ccf-644b-4888-8847-00b1b7221d01,click,/kiosk/doctor,toggle-combo,cmb_1,"{""selected_combos"": [""cmb_3"", ""cmb_2"", ""cmb_1""]}"
+2026-12-05T04:21:06Z,da247ccf-644b-4888-8847-00b1b7221d01,navigate,/kiosk/doctor/,goto-/kiosk/vitals,,"{""from"": ""/kiosk/doctor/"", ""to"": ""/kiosk/vitals"", ""recorded"": {""has_identity"": true, ""has_details"": true, ""department_id"": ""dep_gen"", ""doctor_id"": ""doc_7"", ""combos_count"": 3, ""docs_count"": 0, ""server_ready"": true}}"
+2026-12-05T04:21:10Z,da247ccf-644b-4888-8847-00b1b7221d01,submit,/kiosk/vitals,create-ticket,GEN-928,"{""ticket_id"": ""tck-13302ed0"", ""department"": ""General Medicine"", ""patient"": ""ENDER PERL"", ""combos"": [""cmb_3"", ""cmb_2"", ""cmb_1""], ""payload_sent"": true}"
+2026-12-05T04:21:50Z,2fa31e0e-778c-4353-82c8-ea785c749223,input,/kiosk/identity,patient-name, ,
