@@ -231,5 +231,17 @@ class TestBotWelcomeBackupNotice(unittest.TestCase):
         self.assertIn("https://rekov-1yeg.onrender.com", wa_hi["reply"])
 
 
+class TestKeepAwakeWorkflow(unittest.TestCase):
+    def test_keep_awake_workflow_exists_and_probes_health(self):
+        wf = ROOT_DIR / ".github" / "workflows" / "keep-awake.yml"
+        self.assertTrue(wf.is_file(), "keep-awake.yml workflow missing")
+        text = wf.read_text(encoding="utf-8")
+        self.assertIn("cron: '*/5 * * * *'", text)
+        self.assertIn("workflow_dispatch:", text)
+        self.assertIn("/health", text)
+        self.assertIn("/api/v1/health", text)
+        self.assertIn("https://rekov-6klc.onrender.com", text)
+
+
 if __name__ == "__main__":
     unittest.main()
