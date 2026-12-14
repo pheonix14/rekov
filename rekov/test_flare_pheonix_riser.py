@@ -111,5 +111,81 @@ class TestHealthAndUnifiedServer(unittest.TestCase):
         self.assertEqual(res.json()["release"], "FLARE PHEONIX RISER")
 
 
+class TestAwakeKeeperHardening(unittest.TestCase):
+    def test_render_external_url_precedence_validation_and_clamp(self):
+        from awake.keeper import (
+            _clamp_interval_s,
+            _resolve_backup_render,
+            _resolve_render,
+            _validate_http_url,
+        )
+
+        self.assertEqual(_validate_http_url("file:///etc/passwd"), "")
+        self.assertEqual(_validate_http_url("javascript:alert(1)"), "")
+        self.assertEqual(_validate_http_url("not-a-url"), "")
+        self.assertEqual(_validate_http_url("https://rekov-1yeg.onrender.com/"), "https://rekov-1yeg.onrender.com")
+        self.assertEqual(_clamp_interval_s(10), 30)
+        self.assertEqual(_clamp_interval_s(1200), 840)
+        self.assertEqual(_clamp_interval_s("bad"), 300)
+
+        with patch.dict(
+            os.environ,
+            {
+                "RENDER": "true",
+                "RENDER_EXTERNAL_URL": "https://rekov-1yeg.onrender.com",
+                "RENDER_URL": "https://rekov-6klc.onrender.com",
+            },
+            clear=False,
+        ):
+            self.assertEqual(_resolve_render({}), "https://rekov-1yeg.onrender.com")
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_resolve_render({}), "https://rekov-6klc.onrender.com")
+            self.assertEqual(_resolve_backup_render({}), "https://rekov-1yeg.onrender.com")
+
+    def test_ping_render_rejects_html_404_and_accepts_json_online(self):
+        from awake.keeper import _ping_render
+
+        class _FakeResp:
+            def __init__(self, status, body, ctype="application/json"):
+                self.status = status
+                self._body = body.encode("utf-8")
+                self.headers = {"Content-Type": ctype}
+
+            def read(self, n=-1):
+                return self._body if n < 0 else self._body[:n]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        with patch("awake.keeper.urllib.request.urlopen", return_value=_FakeResp(200, "<html>404 Not Found</html>", "text/html")):
+            ok, _, msg = _ping_render("https://rekov-6klc.onrender.com")
+            self.assertFalse(ok)
+            self.assertIn("unreachable", msg.lower())
+
+        with patch("awake.keeper.urllib.request.urlopen", return_value=_FakeResp(200, '{"status":"online"}', "application/json")):
+            ok, _, msg = _ping_render("https://rekov-6klc.onrender.com")
+            self.assertTrue(ok)
+            self.assertIn("/health", msg)
+
+    def test_awake_router_exposes_runtime_meta_without_secrets(self):
+        from fastapi.testclient import TestClient
+        import connection.server as srv
+
+        client = TestClient(srv.app)
+        res = client.get("/api/v1/awake/stats")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertIn("interval_s", data)
+        self.assertIn("running", data)
+        self.assertIn("render_url", data)
+        self.assertIn("backup_url", data)
+        self.assertTrue(data["render_url"].startswith("http"))
+        self.assertEqual(data["backup_url"], "https://rekov-1yeg.onrender.com")
+
+
 if __name__ == "__main__":
     unittest.main()
