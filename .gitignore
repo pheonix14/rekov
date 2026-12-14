@@ -38,6 +38,9 @@ venv.bak/
 .env.development.local
 .env.test.local
 .env.production.local
+secret.txt
+.worktrees/
+.godmode/
 config.json
 rekov/config.json
 wp.json
