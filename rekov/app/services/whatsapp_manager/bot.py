@@ -349,7 +349,7 @@ def handle_whatsapp_bot_message(
         intake_stage=str(result.get("intake_stage") or ""),
     )
 
-    send_welcome_photo = bool(is_greet_or_start and str(result.get("intake_stage") or "") in ("MAIN_MENU", "START", "ASK_NAME"))
+    send_welcome_photo = bool(is_greet_or_start and str(result.get("intake_stage") or "") in ("MAIN_MENU", "START", "ASK_NAME", "ASK_LANGUAGE"))
     avatar_path = get_ai_avatar_path() if send_welcome_photo else None
     if send_welcome_photo:
         formatted_reply = ensure_welcome_greeting_text(formatted_reply, lang=resolved_lang)

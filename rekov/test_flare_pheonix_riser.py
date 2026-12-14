@@ -187,5 +187,49 @@ class TestAwakeKeeperHardening(unittest.TestCase):
         self.assertEqual(data["backup_url"], "https://rekov-1yeg.onrender.com")
 
 
+class TestBotWelcomeBackupNotice(unittest.TestCase):
+    def test_append_backup_wake_notice_en_hi_and_idempotent(self):
+        from rekovbot.brand_assets import append_backup_wake_notice, ensure_welcome_greeting_text
+
+        msg = ensure_welcome_greeting_text("Welcome to MediVERSE", lang="en")
+        self.assertIn("If I don't reply in 2 minutes, click to awake me up: https://rekov-1yeg.onrender.com", msg)
+        msg_twice = append_backup_wake_notice(msg, lang="en")
+        self.assertEqual(msg_twice.count("https://rekov-1yeg.onrender.com"), 1)
+
+        msg_hi = ensure_welcome_greeting_text("MediVERSE में आपका स्वागत है", lang="hi")
+        self.assertIn("https://rekov-1yeg.onrender.com", msg_hi)
+        self.assertIn("2 मिनट", msg_hi)
+
+        # Reject unsafe backup URL overrides
+        with patch.dict(os.environ, {"REKOV_BACKUP_WAKE_URL": "javascript:alert(1)"}, clear=False):
+            safe_msg = append_backup_wake_notice("Welcome!", lang="en")
+            self.assertIn("https://rekov-1yeg.onrender.com", safe_msg)
+            self.assertNotIn("javascript:", safe_msg)
+
+    def test_telegram_and_whatsapp_welcome_replies_include_backup_url(self):
+        from tgbot.handler import handle_telegram_update
+        from app.services.whatsapp_manager.bot import handle_whatsapp_bot_message, reset_whatsapp_bot_session
+
+        tg_res = handle_telegram_update(
+            {
+                "update_id": 9101,
+                "message": {
+                    "message_id": 1,
+                    "chat": {"id": 555001},
+                    "from": {"id": 555001, "first_name": "Test"},
+                    "text": "/start",
+                },
+            },
+            send_reply=False,
+        )
+        self.assertIn("If I don't reply in 2 minutes, click to awake me up: https://rekov-1yeg.onrender.com", tg_res["reply"])
+
+        wa_reset = reset_whatsapp_bot_session("919999000011", lang="en")
+        self.assertIn("If I don't reply in 2 minutes, click to awake me up: https://rekov-1yeg.onrender.com", wa_reset["reply"])
+
+        wa_hi = handle_whatsapp_bot_message("919999000022", "hi", sender_name="Test")
+        self.assertIn("https://rekov-1yeg.onrender.com", wa_hi["reply"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -185,7 +185,12 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
             res = reset_whatsapp_bot_session(chat_id)
         else:
             res = handle_whatsapp_bot_message(chat_id, raw_text)
-        reply = res.get("reply") or "Hello! Welcome to MediVERSE Hospital. How can I assist you?\n\n1. Booking\n2. See Existing Status\n3. Check Doctors"
+        reply = res.get("reply")
+        if not reply:
+            from rekovbot.brand_assets import ensure_welcome_greeting_text
+            reply = ensure_welcome_greeting_text(
+                "Hello! Welcome to MediVERSE Hospital. How can I assist you?\n\n1. Booking\n2. See Existing Status\n3. Check Doctors"
+            )
 
         if res.get("action") == "BOOK_TICKET":
             _save_whatsapp_kiosk_session(_extract_sender_digits(chat_id))
@@ -230,7 +235,10 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
                 return reply
     except Exception as exc:
         print(f"[WhatsApp] Bot bridge error: {exc}")
-        reply = "Hello! Welcome to MediVERSE Hospital! Please share your full name or reply 'status <TOKEN>'."
+        from rekovbot.brand_assets import ensure_welcome_greeting_text
+        reply = ensure_welcome_greeting_text(
+            "Hello! Welcome to MediVERSE Hospital! Please share your full name or reply 'status <TOKEN>'."
+        )
 
     result: dict = {}
     used_file = False
