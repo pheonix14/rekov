@@ -8,7 +8,10 @@ import time
 import base64
 import asyncio
 import threading
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # Optional in minimal headless deployments
 from app.core.config import safe_print
 from app.services.ai_voice.voice_service import (
     generate_voice_response,
@@ -452,10 +455,11 @@ async def start_host_note_recording():
         data = bytes(indata)
         lvl = 0.0
         try:
-            samples = np.frombuffer(data, dtype=np.int16)
-            if samples.size:
-                rms_val = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
-                lvl = round(min(100.0, (rms_val / 800.0) * 100.0), 1)
+            if np is not None:
+                samples = np.frombuffer(data, dtype=np.int16)
+                if samples.size:
+                    rms_val = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+                    lvl = round(min(100.0, (rms_val / 800.0) * 100.0), 1)
         except Exception:
             lvl = 0.0
         with buf_lock:

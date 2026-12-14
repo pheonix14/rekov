@@ -23,7 +23,10 @@ import wave
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # Optional in minimal headless deployments
 import requests
 
 logger = logging.getLogger(__name__)
@@ -799,9 +802,12 @@ async def transcribe_pcm_hybrid(
     is_name_stage = stage_up in ("ASK_NAME", "CONFIRM_NAME")
     is_digit_or_form_stage = is_name_stage or stage_up in ("ASK_PHONE", "CONFIRM_PHONE", "ASK_AGE", "CONFIRM_AGE")
 
-    samples = np.frombuffer(pcm_bytes[: (len(pcm_bytes) // 2) * 2], dtype=np.int16)
-    pcm_rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2))) if samples.size else 0.0
-    has_audible_speech = pcm_rms >= 26.0 or len(resolved_vosk) > 0
+    if np is not None:
+        samples = np.frombuffer(pcm_bytes[: (len(pcm_bytes) // 2) * 2], dtype=np.int16)
+        pcm_rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2))) if samples.size else 0.0
+        has_audible_speech = pcm_rms >= 26.0 or len(resolved_vosk) > 0
+    else:
+        has_audible_speech = len(pcm_bytes) >= 4800 or len(resolved_vosk) > 0
 
     candidates: List[Tuple[str, str]] = []
     if use_google and len(pcm_bytes) >= 4800 and has_audible_speech:
@@ -866,6 +872,8 @@ def _prepare_note_pcm(pcm_bytes: bytes) -> Tuple[bytes, float, bool]:
         return (b"", 0.0, False)
 
     duration_sec = round(even_len / 32000.0, 1)
+    if np is None:
+        return (pcm_bytes[:even_len], duration_sec, True)
     samples = np.frombuffer(pcm_bytes[:even_len], dtype=np.int16).astype(np.float32)
     win = 800  # 50ms window at 16kHz
     n_wins = max(1, len(samples) // win)
@@ -900,8 +908,8 @@ def _split_pcm_for_google(pcm_bytes: bytes, max_chunk_sec: float = 18.0) -> List
     """Split long recorded audio notes cleanly at quiet energy valleys so web STT never truncates."""
     bytes_per_sec = 32000
     max_bytes = int(max_chunk_sec * bytes_per_sec)
-    if len(pcm_bytes) <= max_bytes:
-        return [pcm_bytes]
+    if len(pcm_bytes) <= max_bytes or np is None:
+        return [pcm_bytes[:max_bytes]] if (np is None and len(pcm_bytes) > max_bytes) else [pcm_bytes]
 
     chunks: List[bytes] = []
     pos = 0
@@ -1155,7 +1163,7 @@ class SpeechStreamSession:
             self.intake_stage = str(stage).strip().upper()
 
     def _compute_rms(self, pcm_bytes: bytes) -> float:
-        if len(pcm_bytes) < 2:
+        if len(pcm_bytes) < 2 or np is None:
             return 0.0
         samples = np.frombuffer(pcm_bytes[: (len(pcm_bytes) // 2) * 2], dtype=np.int16)
         if samples.size == 0:
