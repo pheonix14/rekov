@@ -184,33 +184,54 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
-# Import backend routers & lifecycle services
+# Import backend routers & lifecycle services independently so one optional module never disables /health or core APIs
+import importlib
+
 os.chdir(BACKEND_DIR)
-try:
-    from rekov.app.routers import (
-        health, kiosk, queue, ai, ai_voice, auth,
-        doctor, receptionist, session_log, mobile_session,
-        settings, sync, awake, rss as rss_router,
-    )
-    from rekovbot.whatsapp.router import router as whatsapp_router
-    from rss import start_rss_scheduler
-    from app.core.database import init_db
-    from app.services.sync_service import start_sync_service
-    from app.services.backupverifier import start_backup_verifier
-    _routers_ok = True
-except Exception as e:
-    print(f"[WRN] Could not import all routers: {e}")
-    _routers_ok = False
+
+def _import_attr(module_name: str, attr_name: str):
+    try:
+        mod = importlib.import_module(module_name)
+        return getattr(mod, attr_name)
+    except Exception as exc:
+        print(f"[WRN] Optional import {module_name}.{attr_name} skipped: {exc}")
+        return None
+
 
 try:
-    from rekovbot.telegram.router import router as telegram_router
-except Exception:
-    telegram_router = None
+    from awake.keeper import AwakeKeeper
+    _awake_keeper = AwakeKeeper(verbose=True)
+except Exception as _awake_exc:
+    print(f"[WRN] AwakeKeeper unavailable: {_awake_exc}")
+    _awake_keeper = None
 
-try:
-    from rekovbot.hub_router import router as bot_hub_router
-except Exception:
-    bot_hub_router = None
+init_db = _import_attr("app.core.database", "init_db")
+start_sync_service = _import_attr("app.services.sync_service", "start_sync_service")
+start_backup_verifier = _import_attr("app.services.backupverifier", "start_backup_verifier")
+start_rss_scheduler = _import_attr("rss", "start_rss_scheduler")
+
+_ROUTER_SPECS = [
+    ("app.routers.health", "router", "", ["health"]),
+    ("app.routers.kiosk", "router", "", ["kiosk"]),
+    ("app.routers.queue", "router", "", ["queue"]),
+    ("app.routers.ai", "router", "", ["ai_summary"]),
+    ("app.routers.ai_voice", "router", "", ["ai"]),
+    ("app.routers.auth", "router", "", ["auth"]),
+    ("app.routers.doctor", "router", "", ["doctor"]),
+    ("app.routers.receptionist", "router", "/receptionist", ["receptionist"]),
+    ("app.routers.receptionist", "router", "", ["receptionist_compat"]),
+    ("app.routers.session_log", "router", "", ["session"]),
+    ("app.routers.mobile_session", "router", "", ["mobile_session"]),
+    ("app.routers.settings", "router", "/settings", ["settings"]),
+    ("app.routers.sync", "router", "", ["sync"]),
+    ("app.routers.awake", "router", "", ["awake"]),
+    ("app.routers.rss", "router", "", ["rss"]),
+    ("rekovbot.whatsapp.router", "router", "/bot", ["whatsapp"]),
+    ("rekovbot.telegram.router", "router", "/bot", ["telegram"]),
+    ("rekovbot.hub_router", "router", "/bot", ["bot_hub"]),
+]
+
+health_mod = importlib.import_module("app.routers.health") if _import_attr("app.routers.health", "router") is not None else None
 
 
 @asynccontextmanager
@@ -218,34 +239,45 @@ async def _lifespan(app_instance: FastAPI):
     global _server_lifecycle_logged
     _server_lifecycle_logged = True
     _write_fault_marker("SERVER START")
-    if _routers_ok:
-        for label, fn in (
-            ("Database", init_db),
-            ("Sync service", start_sync_service),
-            ("BackupVerifier", start_backup_verifier),
-            ("RSS scheduler", start_rss_scheduler),
-        ):
+    for label, fn in (
+        ("Database", init_db),
+        ("Sync service", start_sync_service),
+        ("BackupVerifier", start_backup_verifier),
+        ("RSS scheduler", start_rss_scheduler),
+    ):
+        if callable(fn):
             try:
                 fn()
             except Exception as exc:
                 print(f"[WRN] {label} startup skipped: {exc}")
+    if _awake_keeper is not None:
         try:
-            from app.services.ai_voice.stt_service import get_vosk_model
-            threading.Thread(target=get_vosk_model, name="VoskWarm", daemon=True).start()
-        except Exception:
-            pass
-        try:
-            os.environ.setdefault("REKOV_NONBLOCKING_COLD_LLM", "1")
-            from app.services.ai_voice.llm_brain import warm_llm_async
-            warm_llm_async(delay_s=1.0)
-        except Exception:
-            pass
+            _awake_keeper.start()
+            print("[OK]  AwakeKeeper started (Render + Supabase keep-alive).")
+        except Exception as exc:
+            print(f"[WRN] AwakeKeeper startup skipped: {exc}")
+    try:
+        from app.services.ai_voice.stt_service import get_vosk_model
+        threading.Thread(target=get_vosk_model, name="VoskWarm", daemon=True).start()
+    except Exception:
+        pass
+    try:
+        os.environ.setdefault("REKOV_NONBLOCKING_COLD_LLM", "1")
+        from app.services.ai_voice.llm_brain import warm_llm_async
+        warm_llm_async(delay_s=1.0)
+    except Exception:
+        pass
     try:
         from tgbot import start_telegram_bot_if_configured
         start_telegram_bot_if_configured()
     except Exception as exc:
         print(f"[WRN] Telegram bot startup skipped: {exc}")
     yield
+    if _awake_keeper is not None:
+        try:
+            _awake_keeper.stop()
+        except Exception:
+            pass
     try:
         from app.services.ai_voice.stt_service import _mark_vosk_shutdown
         _mark_vosk_shutdown()
@@ -263,7 +295,7 @@ async def _lifespan(app_instance: FastAPI):
         pass
 
 
-app = FastAPI(title="REKOV", version="10.0.0", docs_url="/api/docs", lifespan=_lifespan)
+app = FastAPI(title="REKOV", version="21.8.0", docs_url="/api/docs", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -273,29 +305,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Mount API routers
-if _routers_ok:
-    API_PREFIX = "/api/v1"
-    app.include_router(health.router,         prefix=API_PREFIX, tags=["health"])
-    app.include_router(kiosk.router,          prefix=API_PREFIX, tags=["kiosk"])
-    app.include_router(queue.router,          prefix=API_PREFIX, tags=["queue"])
-    app.include_router(ai.router,             prefix=API_PREFIX, tags=["ai_summary"])
-    app.include_router(ai_voice.router,       prefix=API_PREFIX, tags=["ai"])
-    app.include_router(auth.router,           prefix=API_PREFIX, tags=["auth"])
-    app.include_router(doctor.router,         prefix=API_PREFIX, tags=["doctor"])
-    app.include_router(receptionist.router,   prefix=f"{API_PREFIX}/receptionist", tags=["receptionist"])
-    app.include_router(receptionist.router,   prefix=API_PREFIX, tags=["receptionist_compat"])
-    app.include_router(session_log.router,    prefix=API_PREFIX, tags=["session"])
-    app.include_router(mobile_session.router, prefix=API_PREFIX, tags=["mobile_session"])
-    app.include_router(settings.router,       prefix=f"{API_PREFIX}/settings", tags=["settings"])
-    app.include_router(sync.router,           prefix=API_PREFIX, tags=["sync"])
-    app.include_router(awake.router,          prefix=API_PREFIX, tags=["awake"])
-    app.include_router(rss_router.router,     prefix=API_PREFIX, tags=["rss"])
-    app.include_router(whatsapp_router,       prefix=f"{API_PREFIX}/bot", tags=["whatsapp"])
-    if telegram_router is not None:
-        app.include_router(telegram_router,   prefix=f"{API_PREFIX}/bot", tags=["telegram"])
-    if bot_hub_router is not None:
-        app.include_router(bot_hub_router,    prefix=f"{API_PREFIX}/bot", tags=["bot_hub"])
+# Mount root /health + isolated /api/v1 routers
+API_PREFIX = "/api/v1"
+if health_mod is not None:
+    app.add_api_route("/health", health_mod.health_check, methods=["GET", "HEAD"], tags=["health"])
+
+_mounted_routers = 0
+for _mod_name, _attr_name, _sub_prefix, _tags in _ROUTER_SPECS:
+    _r = _import_attr(_mod_name, _attr_name)
+    if _r is not None:
+        app.include_router(_r, prefix=f"{API_PREFIX}{_sub_prefix}", tags=_tags)
+        _mounted_routers += 1
+print(f"[OK]  Mounted {_mounted_routers}/{len(_ROUTER_SPECS)} API routers under {API_PREFIX}")
 
 # Mount Next.js static export (if available)
 NEXT_EXPORT = os.path.join(FRONTEND_DIR, "out")
@@ -304,7 +325,7 @@ NEXT_DOT    = os.path.join(FRONTEND_DIR, ".next")
 # Clean URL & SPA Fallback Middleware
 @app.middleware("http")
 async def static_clean_urls_middleware(request, call_next):
-    if request.url.path.startswith("/api"):
+    if request.url.path.startswith("/api") or request.url.path.rstrip("/") == "/health":
         return await call_next(request)
 
     if request.method in ("GET", "HEAD") and os.path.isdir(NEXT_EXPORT):

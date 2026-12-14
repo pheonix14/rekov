@@ -67,5 +67,49 @@ class TestOptionalImportsAndPackaging(unittest.TestCase):
         self.assertIn("pillow", reqs)
 
 
+class TestHealthAndUnifiedServer(unittest.TestCase):
+    def test_root_and_api_health_get_head_and_kiosk_mounted(self):
+        from fastapi.testclient import TestClient
+        import connection.server as srv
+
+        with tempfile.TemporaryDirectory() as fake_out:
+            (Path(fake_out) / "index.html").write_text("<html>SPA</html>", encoding="utf-8")
+            with patch.object(srv, "NEXT_EXPORT", fake_out):
+                client = TestClient(srv.app)
+                for path in ("/health", "/api/v1/health"):
+                    r_get = client.get(path)
+                    self.assertEqual(r_get.status_code, 200, f"{path} returned {r_get.status_code}: {r_get.text[:120]}")
+                    body = r_get.json()
+                    self.assertEqual(body["status"], "online")
+                    self.assertEqual(body["release"], "FLARE PHEONIX RISER")
+                    self.assertIn("awake", body)
+                    self.assertTrue(body["network_origin"].startswith("http://"))
+                    r_head = client.head(path)
+                    self.assertEqual(r_head.status_code, 200)
+
+                depts = client.get("/api/v1/kiosk/departments")
+                self.assertEqual(depts.status_code, 200)
+                self.assertGreaterEqual(len(depts.json()), 1)
+
+                # Mounted API validation (422), never StaticFiles 405 Method Not Allowed
+                bad_post = client.post("/api/v1/kiosk/ticket", json={})
+                self.assertEqual(bad_post.status_code, 422)
+
+    def test_rekov_main_also_exposes_root_health_and_connection_server_has_awake_keeper(self):
+        from fastapi.testclient import TestClient
+        import importlib.util
+        import connection.server as srv
+
+        self.assertIsNotNone(getattr(srv, "_awake_keeper", None))
+        spec = importlib.util.spec_from_file_location("rekov_backend_main", str(BACKEND_DIR / "main.py"))
+        backend_main = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(backend_main)
+        client = TestClient(backend_main.app)
+        res = client.get("/health")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["status"], "online")
+        self.assertEqual(res.json()["release"], "FLARE PHEONIX RISER")
+
+
 if __name__ == "__main__":
     unittest.main()
