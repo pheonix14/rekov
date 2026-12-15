@@ -424,7 +424,7 @@ class TestVoiceManualModeFallback(unittest.TestCase):
             )
             client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "2"})
             with (
-                patch("app.services.ai_voice.voice_service._extract_qr_payload_from_upload", return_value=("GEN-777", "qr-mock")),
+                patch("app.services.receipt_qr_service.decode_qr_payload_from_bytes", return_value=("GEN-777", "qr-mock")),
                 patch("app.services.receipt_qr_service.lookup_ticket_and_queue_info", return_value=(fake_ticket, {"waiting_position": 1, "ahead_count": 0})),
             ):
                 up = client.post(
