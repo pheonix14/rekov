@@ -98,16 +98,17 @@ function VoiceAssistantContent() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  const isAISpeaking = callStatus === 'AI_SPEAKING';
+  const isThinking = callStatus === 'AI_THINKING';
+  const isPageAiBusy = isAISpeaking || isThinking || isDecodingNote;
+
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputVal.trim()) return;
+    if (isPageAiBusy || !inputVal.trim()) return;
     const txt = inputVal.trim();
     setInputVal('');
     sendTextMessage(txt);
   };
-
-  const isAISpeaking = callStatus === 'AI_SPEAKING';
-  const isThinking = callStatus === 'AI_THINKING';
 
   const statusText = isDecodingNote
     ? 'DECODING VOICE NOTE...'
@@ -220,10 +221,12 @@ function VoiceAssistantContent() {
                           <button
                             key={`${qr.value}-${qIdx}`}
                             type="button"
+                            disabled={isPageAiBusy && qr.value !== '__MANUAL_MODE__'}
                             onClick={() => {
                               if (qr.value === '__MANUAL_MODE__') {
                                 startManualMode();
                               } else {
+                                if (isPageAiBusy) return;
                                 sendTextMessage(qr.value);
                               }
                             }}
@@ -243,7 +246,8 @@ function VoiceAssistantContent() {
                               color: qr.variant === 'accent' ? '#7dd3fc' : qr.variant === 'primary' ? '#63e6be' : '#f4f4f5',
                               fontSize: 13,
                               fontWeight: 700,
-                              cursor: 'pointer',
+                              cursor: isPageAiBusy && qr.value !== '__MANUAL_MODE__' ? 'wait' : 'pointer',
+                              opacity: isPageAiBusy && qr.value !== '__MANUAL_MODE__' ? 0.55 : 1,
                             }}
                           >
                             {qr.label}

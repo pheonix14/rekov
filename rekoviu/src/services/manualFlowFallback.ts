@@ -15,6 +15,33 @@ export const MANUAL_MODE_OPTION: ManualQuickReply = {
   variant: 'accent',
 };
 
+const PLACEHOLDER_NAMES = new Set([
+  'guest', 'guest patient', 'walk-in', 'walk in', 'walk-in guest', 'walkin',
+  'patient', 'user', 'unknown', 'none', 'na', 'n/a', 'anonymous', 'self', 'null',
+]);
+
+export async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs: number = 12000,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const callerSig = options.signal;
+  if (callerSig) {
+    if (callerSig.aborted) {
+      controller.abort();
+    } else {
+      callerSig.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+  }
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function isManualModeTrigger(text: string): boolean {
   const cleaned = (text || '').trim().toLowerCase().replace(/[.!?]+$/, '');
   return (
@@ -117,6 +144,40 @@ function menuReply(lang: 'en' | 'hi'): { reply: string; quick_replies: ManualQui
   };
 }
 
+function buildConfirmStep(state: ClientManualState, chosen: Doctor, hi: boolean): ClientManualStepResult {
+  state.selectedDoctor = chosen;
+  state.stage = 'CONFIRM_REGISTRATION';
+  return {
+    reply: hi
+      ? `पुष्टि करें: नाम **${state.name}**, डॉक्टर **${chosen.name}** (${chosen.room_number}, शुल्क Rs. ${chosen.consultation_fee})। क्या मैं बुकिंग कन्फर्म करूँ?`
+      : `Confirm booking for **${state.name}** with **${chosen.name}** (${chosen.room_number}, Fee Rs. ${chosen.consultation_fee})?`,
+    intake_stage: 'CONFIRM_REGISTRATION',
+    action: 'CONFIRM_REGISTRATION',
+    quick_replies: [
+      { label: hi ? 'हाँ, कन्फर्म करें' : 'Yes, Confirm', value: 'yes', variant: 'primary' },
+      { label: hi ? 'रद्द करें (Main Menu)' : 'Cancel', value: 'main menu', variant: 'danger' },
+    ],
+    state,
+  };
+}
+
+function formatRosterCards(docs: Doctor[]) {
+  return docs.map((d, idx) => ({
+    id: d.id,
+    name: d.name,
+    department_id: d.department_id,
+    department_name: d.specialty || 'Hospital Desk',
+    specialty: d.specialty,
+    room_number: d.room_number,
+    fee: d.consultation_fee,
+    fee_display: String(d.consultation_fee),
+    wait_minutes: d.estimated_wait_minutes,
+    active_queue: 0,
+    is_available: d.is_available,
+    option_index: idx + 1,
+  }));
+}
+
 export async function stepClientManualFlow(
   prevState: ClientManualState,
   userText: string,
@@ -128,18 +189,58 @@ export async function stepClientManualFlow(
 
   if (low === 'main menu' || low === 'menu' || low === '/menu') {
     state.stage = 'MAIN_MENU';
+    delete state.selectedDoctor;
     const m = menuReply(state.lang);
     return { ...m, intake_stage: 'MAIN_MENU', state };
   }
 
   if (state.stage === 'ASK_LANGUAGE') {
-    state.lang = low.includes('2') || low.includes('hi') || /[\u0900-\u097F]/.test(txt) ? 'hi' : 'en';
+    const wantsHindi =
+      low === '2' ||
+      low === '2. हिंदी (hindi)' ||
+      /\bhindi\b/.test(low) ||
+      /[\u0900-\u097F]/.test(txt);
+    state.lang = wantsHindi ? 'hi' : 'en';
     state.stage = 'MAIN_MENU';
     const m = menuReply(state.lang);
     return { ...m, intake_stage: 'MAIN_MENU', state };
   }
 
   const hi = state.lang === 'hi';
+
+  if (state.stage === 'CHECK_DOCTORS') {
+    const docs = state.doctors || [];
+    const idx = parseInt(txt, 10);
+    const chosen =
+      (!Number.isNaN(idx) && idx >= 1 && idx <= docs.length && txt === String(idx))
+        ? docs[idx - 1]
+        : docs.find((d) => low.length >= 3 && d.name.toLowerCase().includes(low));
+    if (chosen && chosen.is_available && low !== 'book' && low !== 'booking') {
+      state.selectedDoctor = chosen;
+      state.stage = 'ASK_NAME';
+      return {
+        reply: hi
+          ? `डॉक्टर **${chosen.name}** चुने गए। कृपया अपना **पूरा नाम** लिखें:`
+          : `Selected **${chosen.name}**. Please enter your **full name**:`,
+        intake_stage: 'ASK_NAME',
+        quick_replies: [{ label: hi ? 'मुख्य मेनू' : 'Main Menu', value: 'main menu', variant: 'secondary' }],
+        state,
+      };
+    }
+    if (low === '1' || low.includes('book')) {
+      state.stage = 'ASK_NAME';
+      return {
+        reply: hi
+          ? 'आइए बुकिंग शुरू करते हैं। कृपया अपना **पूरा नाम** लिखें:'
+          : "Let's start your booking! Please enter your **full name**:",
+        intake_stage: 'ASK_NAME',
+        quick_replies: [{ label: hi ? 'मुख्य मेनू' : 'Main Menu', value: 'main menu', variant: 'secondary' }],
+        state,
+      };
+    }
+    state.stage = 'MAIN_MENU';
+    return { ...menuReply(state.lang), intake_stage: 'MAIN_MENU', state };
+  }
 
   if (state.stage === 'MAIN_MENU') {
     if (low === '1' || low.includes('book')) {
@@ -166,9 +267,9 @@ export async function stepClientManualFlow(
     }
     try {
       const docs = await fetchDoctors();
-      state.doctors = docs;
-      state.stage = 'CHECK_DOCTORS';
       const avail = docs.filter((d) => d.is_available).slice(0, 8);
+      state.doctors = avail;
+      state.stage = 'CHECK_DOCTORS';
       const lines = avail.map(
         (d, idx) => `${idx + 1}. ${d.name} (${d.specialty}) - ${d.room_number} | Rs. ${d.consultation_fee} | ~${d.estimated_wait_minutes}m`,
       );
@@ -176,9 +277,14 @@ export async function stepClientManualFlow(
         reply: (lines.length ? lines.join('\n') : 'Doctors loaded.') + (hi ? '\n\nबुक करने के लिए "Booking" चुनें।' : '\n\nChoose "Booking" to proceed.'),
         intake_stage: 'CHECK_DOCTORS_AI',
         action: 'SHOW_DOCTORS_LIST',
-        action_data: { available: avail },
+        action_data: {
+          available: formatRosterCards(avail),
+          busy: [],
+          unavailable: [],
+          showing_all: true,
+        },
         quick_replies: [
-          { label: hi ? 'बुकिंग शुरू करें' : 'Booking', value: '1', variant: 'primary' },
+          { label: hi ? 'बुकिंग शुरू करें' : 'Booking', value: 'book', variant: 'primary' },
           { label: hi ? 'मुख्य मेनू' : 'Main Menu', value: 'main menu', variant: 'secondary' },
         ],
         state,
@@ -219,9 +325,13 @@ export async function stepClientManualFlow(
 
   if (state.stage === 'ASK_NAME') {
     const cleanName = txt.replace(/\s+/g, ' ').trim();
-    if (cleanName.length < 2) {
+    const isValidName =
+      cleanName.length >= 2 &&
+      /[A-Za-z\u0900-\u097F]/.test(cleanName) &&
+      !PLACEHOLDER_NAMES.has(cleanName.toLowerCase());
+    if (!isValidName) {
       return {
-        reply: hi ? 'कृपया सही पूरा नाम लिखें।' : 'Please enter a valid full name.',
+        reply: hi ? 'कृपया अपना सही पूरा नाम लिखें (कम से कम 2 अक्षर)।' : 'Please enter a valid patient name (letters, min 2 characters).',
         intake_stage: 'ASK_NAME',
         quick_replies: [{ label: hi ? 'मुख्य मेनू' : 'Main Menu', value: 'main menu', variant: 'secondary' }],
         state,
@@ -256,19 +366,36 @@ export async function stepClientManualFlow(
         state,
       };
     }
+    if (state.selectedDoctor) {
+      return buildConfirmStep(state, state.selectedDoctor, hi);
+    }
     try {
-      const docs = (await fetchDoctors()).filter((d) => d.is_available);
-      state.doctors = docs.slice(0, 6);
+      const allDocs = await fetchDoctors();
+      const avail = allDocs.filter((d) => d.is_available);
+      const pool = (avail.length > 0 ? avail : allDocs).slice(0, 6);
+      if (pool.length === 0) {
+        state.stage = 'MAIN_MENU';
+        return {
+          reply: hi ? 'अभी कोई डॉक्टर उपलब्ध नहीं मिला। मुख्य मेनू से पुनः प्रयास करें।' : 'No doctors are listed right now. Please try again from Main Menu.',
+          intake_stage: 'MAIN_MENU',
+          quick_replies: menuReply(state.lang).quick_replies,
+          state,
+        };
+      }
+      state.doctors = pool;
       state.stage = 'CHOOSE_DOCTOR';
-      const list = state.doctors.map((d, i) => `${i + 1}. ${d.name} (${d.room_number}, Rs. ${d.consultation_fee})`).join('\n');
+      const list = pool.map((d, i) => `${i + 1}. ${d.name} (${d.room_number}, Rs. ${d.consultation_fee})`).join('\n');
       return {
         reply: (hi ? 'कृपया डॉक्टर चुनें:\n\n' : 'Please pick a doctor:\n\n') + list,
         intake_stage: 'CHOOSE_DOCTOR',
-        quick_replies: state.doctors.slice(0, 4).map((d, i) => ({
-          label: `${i + 1}. ${d.name}`,
-          value: String(i + 1),
-          variant: i === 0 ? 'primary' : 'secondary',
-        })),
+        quick_replies: [
+          ...pool.slice(0, 4).map((d, i) => ({
+            label: `${i + 1}. ${d.name}`,
+            value: String(i + 1),
+            variant: (i === 0 ? 'primary' : 'secondary') as ManualQuickReply['variant'],
+          })),
+          { label: hi ? 'मुख्य मेनू' : 'Main Menu', value: 'main menu', variant: 'secondary' },
+        ],
         state,
       };
     } catch {
@@ -291,24 +418,14 @@ export async function stepClientManualFlow(
       return {
         reply: hi ? 'कृपया सूची से डॉक्टर का नंबर चुनें (जैसे 1)।' : 'Please pick a doctor number from the list (e.g. 1).',
         intake_stage: 'CHOOSE_DOCTOR',
-        quick_replies: docs.slice(0, 4).map((d, i) => ({ label: `${i + 1}. ${d.name}`, value: String(i + 1), variant: 'secondary' })),
+        quick_replies: [
+          ...docs.slice(0, 4).map((d, i) => ({ label: `${i + 1}. ${d.name}`, value: String(i + 1), variant: 'secondary' as const })),
+          { label: hi ? 'मुख्य मेनू' : 'Main Menu', value: 'main menu', variant: 'secondary' as const },
+        ],
         state,
       };
     }
-    state.selectedDoctor = chosen;
-    state.stage = 'CONFIRM_REGISTRATION';
-    return {
-      reply: hi
-        ? `पुष्टि करें: नाम **${state.name}**, डॉक्टर **${chosen.name}** (${chosen.room_number}, शुल्क Rs. ${chosen.consultation_fee})। क्या मैं बुकिंग कन्फर्म करूँ?`
-        : `Confirm booking for **${state.name}** with **${chosen.name}** (${chosen.room_number}, Fee Rs. ${chosen.consultation_fee})?`,
-      intake_stage: 'CONFIRM_REGISTRATION',
-      action: 'CONFIRM_REGISTRATION',
-      quick_replies: [
-        { label: hi ? 'हाँ, कन्फर्म करें' : 'Yes, Confirm', value: 'yes', variant: 'primary' },
-        { label: hi ? 'रद्द करें (Main Menu)' : 'Cancel', value: 'main menu', variant: 'danger' },
-      ],
-      state,
-    };
+    return buildConfirmStep(state, chosen, hi);
   }
 
   if (state.stage === 'CONFIRM_REGISTRATION') {
@@ -335,13 +452,14 @@ export async function stepClientManualFlow(
           session_id: sessionId,
         });
         state.stage = 'MAIN_MENU';
+        delete state.selectedDoctor;
         return {
           reply: hi
             ? `बुकिंग कन्फर्म! टोकन नंबर: **${ticket.token_number}** | डॉक्टर: **${ticket.doctor_name}** | कमरा: ${ticket.room_number}`
             : `Booking confirmed! Token: **${ticket.token_number}** | Doctor: **${ticket.doctor_name}** | Room: ${ticket.room_number}`,
           intake_stage: 'COMPLETED',
           action: 'BOOK_TICKET',
-          action_data: { ticket },
+          action_data: { ...ticket, ticket },
           quick_replies: menuReply(state.lang).quick_replies,
           state,
         };
@@ -355,6 +473,7 @@ export async function stepClientManualFlow(
       }
     }
     state.stage = 'MAIN_MENU';
+    delete state.selectedDoctor;
     return { ...menuReply(state.lang), intake_stage: 'MAIN_MENU', state };
   }
 

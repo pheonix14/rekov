@@ -214,6 +214,7 @@ def _save_session_disk(session_id: str) -> None:
                 "patient_name": sess.get("patient_name"),
                 "patient_phone": sess.get("patient_phone"),
                 "preferred_lang": sess.get("preferred_lang"),
+                "manual_mode": bool(sess.get("manual_mode", False)),
                 "intake": sess.get("intake"),
                 "booked_tickets": list(sess.get("booked_tickets") or [])[-10:],
             }
@@ -909,6 +910,8 @@ def start_guided_greeting(
     norm_lang = "hi" if (lang or "").lower().startswith("hi") else "en"
     if manual_mode:
         sess_data["manual_mode"] = True
+    elif reset:
+        sess_data["manual_mode"] = False
     is_manual = bool(manual_mode or sess_data.get("manual_mode"))
     if reset or not (sess_data.get("intake") or {}).get("stage"):
         sess_data["intake"] = {"stage": "ASK_LANGUAGE", "lang": norm_lang}
@@ -1013,13 +1016,15 @@ def handle_chat_file_upload(
 
         intake["stage"] = "STATUS_ACTIVE"
         intake["status_ticket_id"] = tck.ticket_id
+        is_manual_sess = bool(sess_data.get("manual_mode"))
         ans, btag = answer_status_with_qwen(
             ticket=tck,
             queue_info=qinfo,
             user_query=f"Check ticket status decoded from uploaded receipt QR ({filename})",
             history=history,
             lang=lang,
-            hf_api_token=hf_api_token,
+            hf_api_token="" if is_manual_sess else hf_api_token,
+            use_qwen=not is_manual_sess,
         )
         return _reply_and_save(
             sid,
@@ -1321,13 +1326,15 @@ def generate_voice_response(
     pending_stage = (sess_data.get("pending_action") or {}).get("stage")
     intake_stage = (sess_data.get("intake") or {}).get("stage")
     _guided_set = {
-        "MAIN_MENU", "ASK_NAME", "CONFIRM_NAME", "ASK_AGE", "CONFIRM_AGE",
+        "ASK_LANGUAGE", "MAIN_MENU", "ASK_NAME", "CONFIRM_NAME", "ASK_AGE", "CONFIRM_AGE",
         "ASK_PHONE", "WA_PHONE_CHOICE", "CONFIRM_PHONE", "ASK_GENDER", "CONFIRM_GENDER",
         "CHOOSE_DOCTOR", "ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR", "ASK_EXTRA_NOTES", "REVIEW_DETAILS",
         "CHANGE_FIELD_PICK", "CONFIRM_REGISTRATION", "STATUS_WAIT_RECEIPT",
         "STATUS_ACTIVE", "CHECK_DOCTORS_AI", "CHOOSE_LANGUAGE",
+        "ASK_QWEN_SYMPTOMS", "QWEN_SYMPTOM_REVIEW", "QWEN_ADD_DETAILS",
+        "CANCEL_WAIT_TOKEN", "CANCEL_CONFIRM", "COMPLETED",
     }
-    if pending_stage not in ("COLLECT_NAME", "COLLECT_PHONE") and intake_stage not in _guided_set:
+    if not manual_active and pending_stage not in ("COLLECT_NAME", "COLLECT_PHONE") and intake_stage not in _guided_set:
         from app.services.ai_voice.stt_service import is_meaningful_utterance, extract_core_utterance
         if not is_meaningful_utterance(user_message):
             lang_guess = _detect_language(user_message)

@@ -393,6 +393,48 @@ class TestVoiceManualModeFallback(unittest.TestCase):
             self.assertEqual(r_greet.status_code, 200)
             self.assertEqual(r_greet.json()["backend"], "manual:ask-language")
 
+            # Disk persistence survives in-memory eviction (_sessions.clear()) without calling Qwen
+            import app.services.ai_voice.voice_service as vs
+
+            vs._sessions.clear()
+            r_after_reload = client.post(
+                "/api/v1/ai_voice/chat",
+                json={"session_id": sid, "message": "main menu"},
+            )
+            self.assertEqual(r_after_reload.status_code, 200)
+            self.assertEqual(r_after_reload.json()["intake_stage"], "MAIN_MENU")
+            self.assertTrue(vs.get_session_data(sid).get("manual_mode"))
+
+            # Receipt QR upload in Manual Mode must stay deterministic and never call Qwen
+            from app.core.database import TicketModel
+            fake_ticket = TicketModel(
+                ticket_id="tck-manual-01",
+                token_number="GEN-777",
+                department_id="dep_gen",
+                department_name="General Medicine",
+                doctor_id="doc_1",
+                doctor_name="Dr. Amit Sharma",
+                room_number="Room 101",
+                patient_name="Asha Verma",
+                patient_phone="9876543210",
+                status="WAITING",
+                priority_level="STANDARD",
+                triage_score=1.0,
+                total_fee=35.0,
+            )
+            client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "2"})
+            with (
+                patch("app.services.ai_voice.voice_service._extract_qr_payload_from_upload", return_value=("GEN-777", "qr-mock")),
+                patch("app.services.receipt_qr_service.lookup_ticket_and_queue_info", return_value=(fake_ticket, {"waiting_position": 1, "ahead_count": 0})),
+            ):
+                up = client.post(
+                    "/api/v1/ai_voice/upload-chat-file",
+                    data={"session_id": sid, "purpose": "status_receipt"},
+                    files={"file": ("receipt.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+                )
+            self.assertEqual(up.status_code, 200)
+            self.assertEqual(up.json()["backend"], "status:deterministic")
+
 
 if __name__ == "__main__":
     unittest.main()

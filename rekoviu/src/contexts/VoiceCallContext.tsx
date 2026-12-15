@@ -8,6 +8,7 @@ import {
   MANUAL_MODE_OPTION,
   ClientManualState,
   buildLanguagePromptStep,
+  fetchWithTimeout,
   isManualModeTrigger,
   stepClientManualFlow,
   withManualFallbackOption,
@@ -609,6 +610,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       lastSubmittedRef.current = { text: cleaned.toLowerCase(), at: now };
 
+      const targetSid = sessionIdRef.current;
       isProcessingRef.current = true;
       setProcessingText(cleaned);
       setCallStatus('AI_THINKING');
@@ -619,7 +621,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       if (clientManualStateRef.current) {
         try {
-          const stepRes = await stepClientManualFlow(clientManualStateRef.current, cleaned, sessionIdRef.current);
+          const stepRes = await stepClientManualFlow(clientManualStateRef.current, cleaned, targetSid);
+          if (sessionIdRef.current !== targetSid) return;
           clientManualStateRef.current = stepRes.state;
           updateIntakeStage(stepRes.intake_stage);
           const replyTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -635,8 +638,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               quickReplies: stepRes.quick_replies,
             },
           ]);
-          if (stepRes.action === 'BOOK_TICKET' && stepRes.action_data?.ticket) {
-            const ticket = stepRes.action_data.ticket;
+          if (stepRes.action === 'BOOK_TICKET' && stepRes.action_data) {
+            const ticket = stepRes.action_data.ticket || stepRes.action_data;
             setLatestTicket(ticket);
             if (typeof window !== 'undefined') {
               localStorage.setItem('current_ticket', JSON.stringify(ticket));
@@ -644,10 +647,12 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
           speakAIResponse(stepRes.reply);
         } finally {
-          isProcessingRef.current = false;
-          setProcessingText('');
-          if (!isSpeakingRef.current) {
-            setCallStatus(isMutedRef.current ? 'MUTED' : isCallActiveRef.current ? 'STANDBY' : 'IDLE');
+          if (sessionIdRef.current === targetSid) {
+            isProcessingRef.current = false;
+            setProcessingText('');
+            if (!isSpeakingRef.current) {
+              setCallStatus(isMutedRef.current ? 'MUTED' : isCallActiveRef.current ? 'STANDBY' : 'IDLE');
+            }
           }
         }
         return;
@@ -657,11 +662,11 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
         const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
 
-        const res = await fetch(`${apiUrl}/ai_voice/chat`, {
+        const res = await fetchWithTimeout(`${apiUrl}/ai_voice/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            session_id: sessionIdRef.current,
+            session_id: targetSid,
             message: cleaned,
             screen_context: {
               ...(screenContextRef.current || {}),
@@ -672,11 +677,12 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             history: messagesRef.current.slice(-12).map(m => ({ role: m.role, content: m.content })),
             last_ticket: latestTicketRef.current,
           }),
-        });
+        }, 12000);
 
         if (!res.ok) throw new Error('Voice API error');
 
         const data = await res.json();
+        if (sessionIdRef.current !== targetSid) return;
         if (manualModeRef.current || String(data.backend || '').startsWith('manual')) {
           setActiveModel('Manual Mode (Telegram Flow)');
         } else if (data.model_used) {
@@ -761,6 +767,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           speakAIResponse(reply);
         }
       } catch {
+        if (sessionIdRef.current !== targetSid) return;
         const errMsg = "I'm having trouble connecting right now. Please try speaking again.";
         setMessages(prev => [
           ...prev,
@@ -788,6 +795,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const startManualMode = useCallback(async () => {
     if (isProcessingRef.current) return;
+    const targetSid = sessionIdRef.current;
     ++speakSeqRef.current;
     cancelCurrentTTS();
     isSpeakingRef.current = false;
@@ -810,11 +818,11 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     let payload: any = null;
 
     try {
-      const rChat = await fetch(`${apiUrl}/ai_voice/chat`, {
+      const rChat = await fetchWithTimeout(`${apiUrl}/ai_voice/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          session_id: sessionIdRef.current,
+          session_id: targetSid,
           message: '__MANUAL_MODE__',
           screen_context: {
             ...(screenContextRef.current || {}),
@@ -823,25 +831,29 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             origin,
           },
         }),
-      });
+      }, 10000);
       if (rChat.ok) payload = await rChat.json();
     } catch {}
 
+    if (sessionIdRef.current !== targetSid) return;
+
     if (!payload) {
       try {
-        const rGreet = await fetch(`${apiUrl}/ai_voice/greet`, {
+        const rGreet = await fetchWithTimeout(`${apiUrl}/ai_voice/greet`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            session_id: sessionIdRef.current,
+            session_id: targetSid,
             lang: speechLangRef.current || 'en-IN',
             reset: true,
             manual_mode: true,
           }),
-        });
+        }, 8000);
         if (rGreet.ok) payload = await rGreet.json();
       } catch {}
     }
+
+    if (sessionIdRef.current !== targetSid) return;
 
     if (payload?.reply) {
       clientManualStateRef.current = null;
@@ -877,10 +889,12 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       speakAIResponse(localStep.reply);
     }
 
-    isProcessingRef.current = false;
-    setProcessingText('');
-    if (!isSpeakingRef.current) {
-      setCallStatus(isMutedRef.current ? 'MUTED' : isCallActiveRef.current ? 'STANDBY' : 'IDLE');
+    if (sessionIdRef.current === targetSid) {
+      isProcessingRef.current = false;
+      setProcessingText('');
+      if (!isSpeakingRef.current) {
+        setCallStatus(isMutedRef.current ? 'MUTED' : isCallActiveRef.current ? 'STANDBY' : 'IDLE');
+      }
     }
   }, [speakAIResponse, updateIntakeStage]);
 
@@ -1072,7 +1086,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       isGreetingInFlightRef.current = true;
       const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
-      fetch(`${apiUrl}/ai_voice/greet`, {
+      fetchWithTimeout(`${apiUrl}/ai_voice/greet`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1080,7 +1094,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           lang: speechLangRef.current || 'en-IN',
           reset: true,
         }),
-      })
+      }, 8000)
         .then(r => (r.ok ? r.json() : null))
         .then(d => {
           if (d?.reply && isCallActiveRef.current) {
@@ -1120,9 +1134,15 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setPhrasePromptReason(null);
     setIsHearingUser(false);
     setLiveTranscript('');
+    ++speakSeqRef.current;
     cancelCurrentTTS();
     isSpeakingRef.current = false;
     isProcessingRef.current = false;
+    setProcessingText('');
+    manualModeRef.current = false;
+    clientManualStateRef.current = null;
+    setManualMode(false);
+    setActiveModel('Qwen (standby)');
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('close-voice-overlay'));
     }
@@ -1631,6 +1651,11 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const clearChat = useCallback(() => {
+    ++speakSeqRef.current;
+    cancelCurrentTTS();
+    isSpeakingRef.current = false;
+    isProcessingRef.current = false;
+    setProcessingText('');
     const newSid = 'call-session-' + Date.now().toString(36) + '-' + Math.random().toString(36).substring(2, 8);
     setSessionId(newSid);
     sessionIdRef.current = newSid;
@@ -1657,7 +1682,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (isCallActiveRef.current) {
       const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
-      fetch(`${apiUrl}/ai_voice/greet`, {
+      fetchWithTimeout(`${apiUrl}/ai_voice/greet`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1665,10 +1690,11 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           lang: speechLangRef.current || 'en-IN',
           reset: true,
         }),
-      })
+      }, 8000)
         .then(r => (r.ok ? r.json() : null))
         .then(d => {
           if (d?.reply && sessionIdRef.current === newSid) {
+            if (d.intake_stage) updateIntakeStage(String(d.intake_stage));
             const gMsg: ChatMessage = {
               role: 'assistant',
               content: d.reply,
@@ -1684,7 +1710,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         })
         .catch(() => {});
     }
-  }, [speakAIResponse]);
+  }, [speakAIResponse, updateIntakeStage]);
 
   return (
     <VoiceCallContext.Provider
