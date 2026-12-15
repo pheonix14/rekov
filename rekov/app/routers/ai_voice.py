@@ -8,7 +8,10 @@ import time
 import base64
 import asyncio
 import threading
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # Optional in minimal headless deployments
 from app.core.config import safe_print
 from app.services.ai_voice.voice_service import (
     generate_voice_response,
@@ -87,13 +90,14 @@ class GreetRequest(BaseModel):
     session_id: Optional[str] = None
     lang: Optional[str] = "en"
     reset: bool = False
+    manual_mode: bool = False
 
 
 @router.get("/greet")
 @router.get("/greet/")
-def get_scripted_greeting(session_id: Optional[str] = None, lang: str = "en", reset: bool = False):
+def get_scripted_greeting(session_id: Optional[str] = None, lang: str = "en", reset: bool = False, manual_mode: bool = False):
     """Return a random warm scripted greeting without loading Qwen."""
-    return start_guided_greeting(session_id=session_id, lang=lang, reset=reset)
+    return start_guided_greeting(session_id=session_id, lang=lang, reset=reset, manual_mode=manual_mode)
 
 
 @router.post("/greet")
@@ -105,6 +109,20 @@ def post_scripted_greeting(req: Optional[GreetRequest] = None):
         session_id=body.session_id,
         lang=body.lang or "en",
         reset=bool(body.reset),
+        manual_mode=bool(body.manual_mode),
+    )
+
+
+@router.post("/manual")
+@router.post("/manual/")
+def post_manual_mode_greeting(req: Optional[GreetRequest] = None):
+    """Start the Telegram-equivalent guided Manual Mode cleanly without Qwen."""
+    body = req or GreetRequest()
+    return start_guided_greeting(
+        session_id=body.session_id,
+        lang=body.lang or "en",
+        reset=True,
+        manual_mode=True,
     )
 
 
@@ -452,10 +470,11 @@ async def start_host_note_recording():
         data = bytes(indata)
         lvl = 0.0
         try:
-            samples = np.frombuffer(data, dtype=np.int16)
-            if samples.size:
-                rms_val = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
-                lvl = round(min(100.0, (rms_val / 800.0) * 100.0), 1)
+            if np is not None:
+                samples = np.frombuffer(data, dtype=np.int16)
+                if samples.size:
+                    rms_val = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+                    lvl = round(min(100.0, (rms_val / 800.0) * 100.0), 1)
         except Exception:
             lvl = 0.0
         with buf_lock:

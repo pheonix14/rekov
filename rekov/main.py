@@ -154,6 +154,7 @@ from rekovbot.telegram.router import router as telegram_router
 from rekovbot.whatsapp.router import router as whatsapp_router
 from rekovbot.hub_router import router as bot_hub_router
 
+app.add_api_route("/health", health.health_check, methods=["GET", "HEAD"], tags=["Health"])
 app.include_router(health.router, prefix=settings.API_V1_STR)
 app.include_router(kiosk.router, prefix=settings.API_V1_STR)
 app.include_router(queue.router, prefix=settings.API_V1_STR)

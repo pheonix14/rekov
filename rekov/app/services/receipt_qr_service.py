@@ -231,6 +231,7 @@ def answer_status_with_qwen(
     history: Optional[List[dict]] = None,
     lang: str = "en",
     hf_api_token: str = "",
+    use_qwen: bool = True,
 ) -> Tuple[str, str]:
     """Use Qwen (with deterministic grounded summary header) to explain live ticket status."""
     doc_clean = clean_doctor_name(ticket.doctor_name)
@@ -285,7 +286,7 @@ def answer_status_with_qwen(
     )
     clean_uq = re.sub(r"\b(?:status|check|track|my|ticket|token|reg#?|[A-Z]{2,5}-\d{2,5}|tck-[a-f0-9]+|\d{4,10})\b", "", user_query or "", flags=re.IGNORECASE).strip(" :#-?.")
     qwen_txt, backend = (None, "status:deterministic")
-    if len(clean_uq) >= 6:
+    if use_qwen and len(clean_uq) >= 6:
         qwen_txt, backend = generate_llm_reply(
             system_prompt=sys_prompt,
             history=history or [],
@@ -316,6 +317,7 @@ def answer_doctors_with_qwen(
     history: Optional[List[dict]] = None,
     lang: str = "en",
     hf_api_token: str = "",
+    use_qwen: bool = True,
 ) -> Tuple[str, Dict[str, Any], str]:
     """Use Qwen + live SQLite/CSV catalog to help patients inspect doctors, fees, wait times, and specialties."""
     from app.services.ai_voice.intake_flow import _format_roster_reply, build_doctor_roster
@@ -364,7 +366,7 @@ def answer_doctors_with_qwen(
         "list our available hospital doctors, specialties, rooms, fees, and wait times.",
     }
     qwen_txt, backend = (None, "doctors:deterministic")
-    if lower_q.strip() not in bare_doctor_queries:
+    if use_qwen and lower_q.strip() not in bare_doctor_queries:
         qwen_txt, backend = generate_llm_reply(
             system_prompt=sys_prompt,
             history=history or [],

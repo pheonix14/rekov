@@ -24,6 +24,10 @@ class AwakeStats:
         self._lock            = threading.Lock()
         self._started_at      = time.monotonic()
         self._started_wall    = datetime.now(timezone.utc)
+        self.running          = False
+        self.interval_s       = 300
+        self.render_url       = "https://rekov-6klc.onrender.com"
+        self.backup_url       = "https://rekov-1yeg.onrender.com"
 
         # Supabase counters
         self.supabase_pings   = 0
@@ -71,6 +75,24 @@ class AwakeStats:
             self.render_fail   += 1
             self.render_last_err = f"{datetime.now(timezone.utc).isoformat()} — {error}"
 
+    def set_runtime_meta(
+        self,
+        *,
+        running: Optional[bool] = None,
+        interval_s: Optional[int] = None,
+        render_url: Optional[str] = None,
+        backup_url: Optional[str] = None,
+    ):
+        with self._lock:
+            if running is not None:
+                self.running = bool(running)
+            if interval_s is not None:
+                self.interval_s = int(interval_s)
+            if render_url is not None:
+                self.render_url = render_url
+            if backup_url is not None:
+                self.backup_url = backup_url
+
     # ── Snapshot ──────────────────────────────────────────────────────────────
 
     def snapshot(self) -> dict:
@@ -81,6 +103,10 @@ class AwakeStats:
 
         with self._lock:
             return {
+                "running":        self.running,
+                "interval_s":     self.interval_s,
+                "render_url":     self.render_url,
+                "backup_url":     self.backup_url,
                 "uptime_seconds": uptime_s,
                 "uptime_human":   f"{hours:02d}h {minutes:02d}m {seconds:02d}s",
                 "started_at":     self._started_wall.isoformat(),

@@ -37,6 +37,7 @@ COPY rekoviu/ ./rekoviu/
 
 # Copy system launcher, modules and data
 COPY DD/ ./DD/
+COPY awake/ ./awake/
 COPY rss/ ./rss/
 COPY tgbot/ ./tgbot/
 COPY connection/ ./connection/

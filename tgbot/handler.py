@@ -370,7 +370,11 @@ def _run_text_through_assistant(
 
     should_send_welcome_photo = bool(
         res.get("is_welcome")
-        or (is_greet_or_start and str(intake_stage or "") in ("MAIN_MENU", "START", "ASK_NAME"))
+        or (
+            is_greet_or_start
+            and res.get("backend") != "scripted:session-preserved"
+            and str(intake_stage or "") in ("MAIN_MENU", "START", "ASK_NAME", "ASK_LANGUAGE")
+        )
     )
     if should_send_welcome_photo:
         reply_text = ensure_welcome_greeting_text(reply_text, lang=lang)

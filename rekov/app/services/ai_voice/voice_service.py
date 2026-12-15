@@ -5,6 +5,7 @@ import uuid
 import re
 import threading
 import requests
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 from dotenv import load_dotenv
@@ -153,8 +154,10 @@ def _safe_sid(session_id: str) -> str:
 
 
 def _ai_sessions_csv_path() -> Path:
-    AI_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-    return AI_SESSIONS_DIR / "ai_sessions.csv"
+    data_env = os.getenv("DATA_DIR", "").strip()
+    target_dir = (Path(data_env) / "ai_sessions") if data_env else AI_SESSIONS_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    return target_dir / "ai_sessions.csv"
 
 
 def _load_session_disk(session_id: str) -> Optional[dict]:
@@ -214,6 +217,7 @@ def _save_session_disk(session_id: str) -> None:
                 "patient_name": sess.get("patient_name"),
                 "patient_phone": sess.get("patient_phone"),
                 "preferred_lang": sess.get("preferred_lang"),
+                "manual_mode": bool(sess.get("manual_mode", False)),
                 "intake": sess.get("intake"),
                 "booked_tickets": list(sess.get("booked_tickets") or [])[-10:],
             }
@@ -224,7 +228,7 @@ def _save_session_disk(session_id: str) -> None:
                 "session_id",
                 {
                     "session_id": str(session_id),
-                    "updated_at": datetime.utcnow().isoformat() + "Z",
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
                     "state_json": payload,
                 },
             )
@@ -899,6 +903,7 @@ def start_guided_greeting(
     session_id: Optional[str] = None,
     lang: str = "en-IN",
     reset: bool = False,
+    manual_mode: bool = False,
 ) -> dict:
     """Start at Question 0 (Language: English / Hindi) with clickable options."""
     from app.services.ai_voice.intake_flow import LANGUAGE_QUICK_REPLIES, _language_prompt_text
@@ -906,6 +911,11 @@ def start_guided_greeting(
     sid, history = get_or_create_session(session_id)
     sess_data = get_session_data(sid)
     norm_lang = "hi" if (lang or "").lower().startswith("hi") else "en"
+    if manual_mode:
+        sess_data["manual_mode"] = True
+    elif reset:
+        sess_data["manual_mode"] = False
+    is_manual = bool(manual_mode or sess_data.get("manual_mode"))
     if reset or not (sess_data.get("intake") or {}).get("stage"):
         sess_data["intake"] = {"stage": "ASK_LANGUAGE", "lang": norm_lang}
         sess_data["preferred_lang"] = lang or "en-IN"
@@ -916,7 +926,7 @@ def start_guided_greeting(
         history,
         greet_msg,
         quick_replies=LANGUAGE_QUICK_REPLIES,
-        backend="scripted:ask-language",
+        backend="manual:ask-language" if is_manual else "scripted:ask-language",
         intake_stage=cur_stage,
     )
 
@@ -1009,13 +1019,15 @@ def handle_chat_file_upload(
 
         intake["stage"] = "STATUS_ACTIVE"
         intake["status_ticket_id"] = tck.ticket_id
+        is_manual_sess = bool(sess_data.get("manual_mode"))
         ans, btag = answer_status_with_qwen(
             ticket=tck,
             queue_info=qinfo,
             user_query=f"Check ticket status decoded from uploaded receipt QR ({filename})",
             history=history,
             lang=lang,
-            hf_api_token=hf_api_token,
+            hf_api_token="" if is_manual_sess else hf_api_token,
+            use_qwen=not is_manual_sess,
         )
         return _reply_and_save(
             sid,
@@ -1278,6 +1290,23 @@ def generate_voice_response(
 
     # Guard against immediate voice cancellation ("stop stop stop" / "cancel chat")
     raw_stop_low = (user_message or "").lower().strip()
+    req_speech_lang = str(screen_context.get("speech_lang") or "").strip()
+    if req_speech_lang and req_speech_lang != "auto" and not sess_data.get("preferred_lang"):
+        sess_data["preferred_lang"] = req_speech_lang
+
+    # Explicit switch into Telegram-equivalent Manual Mode (zero Qwen dependencies)
+    if raw_stop_low.strip(".!?") in ("__manual_mode__", "try manual mode", "manual mode", "start manual mode"):
+        return start_guided_greeting(
+            session_id=sid,
+            lang=req_speech_lang or sess_data.get("preferred_lang") or "en-IN",
+            reset=True,
+            manual_mode=True,
+        )
+
+    manual_active = bool(screen_context.get("manual_mode") or sess_data.get("manual_mode"))
+    if manual_active:
+        sess_data["manual_mode"] = True
+
     if (
         re.search(r"\bstop[\s,.!]+stop[\s,.!]+stop\b", raw_stop_low)
         or raw_stop_low.count("stop") >= 3
@@ -1293,7 +1322,6 @@ def generate_voice_response(
         )
 
     # Keep session's comfort language synced from client if explicitly provided and not already chosen
-    req_speech_lang = str(screen_context.get("speech_lang") or "").strip()
     if req_speech_lang and req_speech_lang != "auto" and not sess_data.get("preferred_lang"):
         sess_data["preferred_lang"] = req_speech_lang
 
@@ -1301,13 +1329,15 @@ def generate_voice_response(
     pending_stage = (sess_data.get("pending_action") or {}).get("stage")
     intake_stage = (sess_data.get("intake") or {}).get("stage")
     _guided_set = {
-        "MAIN_MENU", "ASK_NAME", "CONFIRM_NAME", "ASK_AGE", "CONFIRM_AGE",
+        "ASK_LANGUAGE", "MAIN_MENU", "ASK_NAME", "CONFIRM_NAME", "ASK_AGE", "CONFIRM_AGE",
         "ASK_PHONE", "WA_PHONE_CHOICE", "CONFIRM_PHONE", "ASK_GENDER", "CONFIRM_GENDER",
         "CHOOSE_DOCTOR", "ASK_UPLOAD_DOCS", "UPLOAD_DOCS_QR", "ASK_EXTRA_NOTES", "REVIEW_DETAILS",
         "CHANGE_FIELD_PICK", "CONFIRM_REGISTRATION", "STATUS_WAIT_RECEIPT",
         "STATUS_ACTIVE", "CHECK_DOCTORS_AI", "CHOOSE_LANGUAGE",
+        "ASK_QWEN_SYMPTOMS", "QWEN_SYMPTOM_REVIEW", "QWEN_ADD_DETAILS",
+        "CANCEL_WAIT_TOKEN", "CANCEL_CONFIRM", "COMPLETED",
     }
-    if pending_stage not in ("COLLECT_NAME", "COLLECT_PHONE") and intake_stage not in _guided_set:
+    if not manual_active and pending_stage not in ("COLLECT_NAME", "COLLECT_PHONE") and intake_stage not in _guided_set:
         from app.services.ai_voice.stt_service import is_meaningful_utterance, extract_core_utterance
         if not is_meaningful_utterance(user_message):
             lang_guess = _detect_language(user_message)
@@ -1413,7 +1443,8 @@ def generate_voice_response(
         "CANCEL_WAIT_TOKEN", "CANCEL_CONFIRM",
     }
     if (
-        intake_stage in active_guided_stages
+        manual_active
+        or intake_stage in active_guided_stages
         or core_message.strip() in ("__ADD_MORE_DETAILS__", "__ADD_AS_DOCTOR_NOTE__")
         or raw_user_lower in ("add more details", "add as note to doctor", "add note to doctor", "add this as note to doctor", "4", "cancel", "cancel booking", "cancel appointment", "qwen review")
         or raw_user_lower.startswith(("ask qwen", "ask to qwen", "cancel ", "confirm_cancel "))
@@ -1436,7 +1467,7 @@ def generate_voice_response(
                 depts=depts_live,
                 docs=docs_live,
                 screen_context=screen_context,
-                hf_api_token=hf_api_token,
+                hf_api_token="" if manual_active else hf_api_token,
                 book_ticket_cb=_execute_ticket_booking,
                 reply_and_save_cb=_reply_and_save,
             )
@@ -1444,6 +1475,14 @@ def generate_voice_response(
                 return intake_result
         except Exception as intake_err:
             print(f"[VOICE INTAKE] Fallback to conversational AI flow due to error: {intake_err}")
+
+    if manual_active:
+        return start_guided_greeting(
+            session_id=sid,
+            lang=sess_data.get("preferred_lang") or req_speech_lang or "en-IN",
+            reset=False,
+            manual_mode=True,
+        )
 
     # 1. Run automatic speech intent & moderation classification on the focused core message
     classification = classify_speech_intent(core_message, hf_api_token)
@@ -1916,7 +1955,13 @@ def generate_voice_response(
             if lang in ("hi", "hinglish")
             else "I didn't quite catch what you need. You can describe your symptoms (like 'fever' or 'chest pain'), ask about doctors or fees, or say 'book me' to register."
         )
-        return _reply_and_save(sid, history, guide_reply, backend="fast:clarify-intent")
+        return _reply_and_save(
+            sid,
+            history,
+            guide_reply,
+            quick_replies=[{"label": "Try Manual Mode", "value": "__MANUAL_MODE__", "variant": "accent"}],
+            backend="fast:clarify-intent",
+        )
 
     llm_history = [
         m for m in history
@@ -2100,6 +2145,11 @@ def generate_voice_response(
         clean_reply,
         action=action,
         action_data=action_data,
+        quick_replies=(
+            [{"label": "Try Manual Mode", "value": "__MANUAL_MODE__", "variant": "accent"}]
+            if (is_refusal_or_stub and not action)
+            else None
+        ),
         is_ivr_mode=False,
         backend=backend_used,
     )
@@ -2415,6 +2465,7 @@ def _offline_flow(sid: str, history: List[dict], user_message: str, screen_conte
         reply,
         action=action,
         action_data=action_data,
+        quick_replies=[{"label": "Try Manual Mode", "value": "__MANUAL_MODE__", "variant": "accent"}],
         is_ivr_mode=True,
         backend="offline:rule-fallback",
     )

@@ -6,9 +6,13 @@ for Telegram, WhatsApp, and Web UI channels.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import urllib.parse
 from pathlib import Path
 from typing import Optional
+
+DEFAULT_BACKUP_WAKE_URL = "https://rekov-1yeg.onrender.com"
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _REKOV_ROOT = Path(__file__).resolve().parents[1]
@@ -125,18 +129,56 @@ def is_welcome_or_start_message(text: str) -> bool:
     return False
 
 
+def _safe_https_url(raw: Optional[str]) -> str:
+    """Validate an HTTPS wake URL with a non-empty network location."""
+    cand = str(raw or "").strip().rstrip("/")
+    if not cand:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(cand)
+        if parsed.scheme.lower() == "https" and parsed.netloc:
+            return cand
+    except Exception:
+        return ""
+    return ""
+
+
+def get_backup_wake_url() -> str:
+    """Return validated HTTPS backup wake URL from REKOV_BACKUP_WAKE_URL or default."""
+    return _safe_https_url(os.getenv("REKOV_BACKUP_WAKE_URL")) or DEFAULT_BACKUP_WAKE_URL
+
+
+def append_backup_wake_notice(
+    reply_text: str,
+    lang: str = "en",
+    backup_url: Optional[str] = None,
+) -> str:
+    """Append the 2-minute backup wake link to bot welcome replies idempotently."""
+    clean = (reply_text or "").strip()
+    url = _safe_https_url(backup_url) or get_backup_wake_url()
+    if url in clean:
+        return clean
+    notice = (
+        f"अगर मैं 2 मिनट में जवाब न दूँ, तो मुझे जगाने के लिए यहाँ क्लिक करें: {url}"
+        if (lang or "").lower().startswith("hi")
+        else f"If I don't reply in 2 minutes, click to awake me up: {url}"
+    )
+    return f"{clean}\n\n{notice}" if clean else notice
+
+
 def ensure_welcome_greeting_text(reply_text: str, lang: str = "en") -> str:
-    """Guarantee a warm Hello / Welcome greeting header when replying to hi or /start."""
+    """Guarantee a warm Hello / Welcome greeting header and 2-minute backup wake link."""
     clean = (reply_text or "").strip()
     low = clean.lower()
     if "welcome" in low or "swagat" in low or "स्वागत" in clean:
-        return clean
+        return append_backup_wake_notice(clean, lang=lang)
     hello_line = (
         "Namaste! Welcome to MediVERSE Hospital!"
         if (lang or "").lower().startswith("hi")
         else "Hello! Welcome to MediVERSE Hospital!"
     )
-    return f"{hello_line}\n\n{clean}" if clean else hello_line
+    with_header = f"{hello_line}\n\n{clean}" if clean else hello_line
+    return append_backup_wake_notice(with_header, lang=lang)
 
 
 def sync_telegram_profile_photo_if_needed(client: object, force: bool = False) -> dict:

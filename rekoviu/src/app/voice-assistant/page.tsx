@@ -38,6 +38,7 @@ function VoiceAssistantContent() {
     startCall,
     toggleMute,
     sendTextMessage,
+    startManualMode,
     processingElapsed,
     addMessage,
     isIvrMode,
@@ -97,16 +98,17 @@ function VoiceAssistantContent() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  const isAISpeaking = callStatus === 'AI_SPEAKING';
+  const isThinking = callStatus === 'AI_THINKING';
+  const isPageAiBusy = isAISpeaking || isThinking || isDecodingNote;
+
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputVal.trim()) return;
+    if (isPageAiBusy || !inputVal.trim()) return;
     const txt = inputVal.trim();
     setInputVal('');
     sendTextMessage(txt);
   };
-
-  const isAISpeaking = callStatus === 'AI_SPEAKING';
-  const isThinking = callStatus === 'AI_THINKING';
 
   const statusText = isDecodingNote
     ? 'DECODING VOICE NOTE...'
@@ -213,6 +215,46 @@ function VoiceAssistantContent() {
                       }
                       return <span key={pIdx} style={{ whiteSpace: 'pre-wrap' }}>{part}</span>;
                     })}
+                    {msg.role === 'assistant' && Array.isArray(msg.quickReplies) && msg.quickReplies.length > 0 && i === messages.length - 1 && (
+                      <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        {msg.quickReplies.map((qr, qIdx) => (
+                          <button
+                            key={`${qr.value}-${qIdx}`}
+                            type="button"
+                            disabled={isPageAiBusy && qr.value !== '__MANUAL_MODE__'}
+                            onClick={() => {
+                              if (qr.value === '__MANUAL_MODE__') {
+                                startManualMode();
+                              } else {
+                                if (isPageAiBusy) return;
+                                sendTextMessage(qr.value);
+                              }
+                            }}
+                            style={{
+                              padding: '7px 14px',
+                              borderRadius: 10,
+                              border: qr.variant === 'accent'
+                                ? '1px solid rgba(100,210,255,0.6)'
+                                : qr.variant === 'primary'
+                                ? '1px solid rgba(48,209,88,0.6)'
+                                : '1px solid rgba(255,255,255,0.24)',
+                              background: qr.variant === 'accent'
+                                ? 'rgba(100,210,255,0.16)'
+                                : qr.variant === 'primary'
+                                ? 'rgba(48,209,88,0.2)'
+                                : 'rgba(255,255,255,0.08)',
+                              color: qr.variant === 'accent' ? '#7dd3fc' : qr.variant === 'primary' ? '#63e6be' : '#f4f4f5',
+                              fontSize: 13,
+                              fontWeight: 700,
+                              cursor: isPageAiBusy && qr.value !== '__MANUAL_MODE__' ? 'wait' : 'pointer',
+                              opacity: isPageAiBusy && qr.value !== '__MANUAL_MODE__' ? 0.55 : 1,
+                            }}
+                          >
+                            {qr.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <span style={{ fontSize: 10, color: 'var(--text-secondary)', marginTop: 4, padding: '0 4px', marginLeft: msg.role === 'assistant' ? 40 : 0 }}>

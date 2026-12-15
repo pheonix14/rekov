@@ -257,6 +257,19 @@ def _sync_wa_session_from_result(chat_key: str, sid: str, reg_id: str, res: Dict
         pass
 
 
+def _resolve_wa_lang(lang: str = "auto", text: str = "", intake: Optional[Dict[str, Any]] = None) -> str:
+    """Resolve WhatsApp reply language from explicit hint, session state, or Devanagari script."""
+    hint = (lang or "").strip().lower()
+    if hint.startswith("hi"):
+        return "hi"
+    if hint in ("", "auto"):
+        if isinstance(intake, dict) and str(intake.get("lang") or "").strip().lower().startswith("hi"):
+            return "hi"
+        if re.search(r"[\u0900-\u097F]", text or ""):
+            return "hi"
+    return "en"
+
+
 def handle_whatsapp_bot_message(
     phone_or_chat_id: str,
     incoming_text: str,
@@ -276,18 +289,18 @@ def handle_whatsapp_bot_message(
     if m_code:
         return reset_whatsapp_bot_session(
             phone_or_chat_id,
-            lang="hi" if lang.startswith("hi") else "en",
+            lang=_resolve_wa_lang(lang, msg),
             requested_code=m_code.group(1),
         )
 
     if not msg:
-        return reset_whatsapp_bot_session(phone_or_chat_id, lang="hi" if lang.startswith("hi") else "en")
+        return reset_whatsapp_bot_session(phone_or_chat_id, lang=_resolve_wa_lang(lang, msg))
 
     sid, reg_id = _resolve_active_wa_session(chat_key, force_new=False)
     before_intake = get_session_data(sid).get("intake") or {}
     before_stage = str(before_intake.get("stage") or "START")
     is_greet_or_start = is_welcome_or_start_message(msg)
-    resolved_lang = "hi" if lang.startswith("hi") else "en"
+    resolved_lang = _resolve_wa_lang(lang, msg, before_intake)
 
     if is_greet_or_start and (
         before_stage in ("START", "MAIN_MENU", "COMPLETED", "ASK_LANGUAGE")
@@ -349,7 +362,13 @@ def handle_whatsapp_bot_message(
         intake_stage=str(result.get("intake_stage") or ""),
     )
 
-    send_welcome_photo = bool(is_greet_or_start and str(result.get("intake_stage") or "") in ("MAIN_MENU", "START", "ASK_NAME"))
+    send_welcome_photo = bool(
+        is_greet_or_start
+        and result.get("backend") != "scripted:session-preserved"
+        and str(result.get("intake_stage") or "") in ("MAIN_MENU", "START", "ASK_NAME", "ASK_LANGUAGE")
+    )
+    post_intake = get_session_data(sid).get("intake") or {}
+    resolved_lang = _resolve_wa_lang(lang, msg, post_intake)
     avatar_path = get_ai_avatar_path() if send_welcome_photo else None
     if send_welcome_photo:
         formatted_reply = ensure_welcome_greeting_text(formatted_reply, lang=resolved_lang)

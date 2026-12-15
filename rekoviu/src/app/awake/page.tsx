@@ -15,6 +15,10 @@ interface PingTarget {
 }
 
 interface AwakeStats {
+  running?:       boolean;
+  interval_s?:    number;
+  render_url?:    string;
+  backup_url?:    string;
   uptime_seconds: number;
   uptime_human:   string;
   started_at:     string;
@@ -202,6 +206,9 @@ export default function AwakePage() {
     }
   };
 
+  const intervalMinutes = Math.max(1, Math.round((stats?.interval_s || 300) / 60));
+  const intervalLabel = `${intervalMinutes} ${intervalMinutes === 1 ? 'minute' : 'minutes'}`;
+
   return (
     <div
       className="min-h-screen text-white font-sans"
@@ -242,9 +249,21 @@ export default function AwakePage() {
             <span className="text-white/60 font-normal text-xl ml-3">Keep-Alive Monitor</span>
           </h1>
           <p className="text-white/40 text-sm max-w-md mx-auto">
-            Keeps Cloud DB active and Render from sleeping.
-            Sends keep-alive packets every 5 minutes, automatically.
+            Keeps Cloud DB active and Render alive 24/7 via /health.
+            Sends keep-alive packets every {intervalLabel}, automatically.
           </p>
+          {stats && (
+            <div
+              className={`mt-3 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${
+                stats.running
+                  ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-amber-400/30 bg-amber-500/10 text-amber-300'
+              }`}
+            >
+              <span className={`h-2 w-2 rounded-full ${stats.running ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+              {stats.running ? 'AWAKE DAEMON LIVE' : 'DAEMON STANDBY'} · FLARE PHEONIX RISER (v21.8)
+            </div>
+          )}
 
           {/* Credits */}
           <div className="mt-4 flex items-center justify-center gap-3 text-xs text-white/30">
@@ -377,8 +396,16 @@ export default function AwakePage() {
             </p>
             <p>
               <span style={{ color: '#7c3aed' }}>Render</span> free dynos sleep after 15 minutes of
-              inactivity. REKOV Awake pings the health endpoint every 5 minutes to keep the dyno warm.
+              inactivity. REKOV Awake pings <code className="text-white/70">/health</code> every{' '}
+              {intervalLabel} alongside external scheduled checks to keep the dyno warm.
             </p>
+            {(stats?.render_url || stats?.backup_url) && (
+              <p className="text-xs text-white/40">
+                Primary: <span className="text-white/70">{stats.render_url || '—'}</span>
+                {' · '}
+                Backup Wake URL: <span className="text-teal-300/80">{stats.backup_url || '—'}</span>
+              </p>
+            )}
             <p>
               Both loops run as daemon threads inside the REKOV backend — zero extra processes needed.
             </p>
@@ -399,7 +426,7 @@ export default function AwakePage() {
             </a>
             <span className="text-white/20 text-xs">·</span>
             <span className="text-white/30 text-xs">
-              Awake System v1.0.0  ·  by{' '}
+              Awake System v21.8 · FLARE PHEONIX RISER · by{' '}
               <a href={AUTHOR_URL} target="_blank" rel="noopener noreferrer"
                  className="text-white/50 hover:text-white transition-colors">pheonix14</a>
             </span>

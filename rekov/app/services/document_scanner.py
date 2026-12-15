@@ -18,8 +18,14 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-import cv2
-import numpy as np
+try:
+    import cv2
+except ImportError:
+    cv2 = None  # Optional in minimal headless deployments
+try:
+    import numpy as np
+except ImportError:
+    np = None  # Optional in minimal headless deployments
 import requests
 
 
@@ -27,7 +33,7 @@ import requests
 
 def _decode_qr_from_image(img_bgr: np.ndarray) -> str:
     """Try decoding QR codes across original, upscaled, and grayscale variants."""
-    if img_bgr is None or img_bgr.size == 0:
+    if cv2 is None or img_bgr is None or img_bgr.size == 0:
         return ""
     detector = cv2.QRCodeDetector()
     candidates = [img_bgr]
@@ -102,6 +108,8 @@ def _parse_qr_payload(qr_text: str) -> Dict[str, Any]:
 
 def _preprocess_for_ocr(img_bgr: np.ndarray) -> np.ndarray:
     """Upscale and enhance contrast for crisp OCR on camera captures."""
+    if cv2 is None:
+        return img_bgr
     h, w = img_bgr.shape[:2]
     if max(h, w) < 1600:
         scale = min(2.5, 1600.0 / max(1, max(h, w)))
@@ -193,6 +201,8 @@ def _run_ocr_on_path(tmp_path: str) -> Tuple[str, str]:
 
 def _ocr_image_bytes(img_bgr: np.ndarray) -> Tuple[str, str]:
     """Extract text via multi-pass OCR (CLAHE + top-half adaptive paper normalization)."""
+    if cv2 is None:
+        return "", "none"
     enhanced = _preprocess_for_ocr(img_bgr)
     tmp_files: List[str] = []
     try:
@@ -253,7 +263,7 @@ def _ocr_image_bytes(img_bgr: np.ndarray) -> Tuple[str, str]:
 
 def _extract_with_vision_vlm(img_bgr: np.ndarray, ocr_hint: str = "") -> Tuple[Optional[dict], str]:
     """Use Vision LLM (Ollama Vision, Gemini, OpenAI, Groq, OpenRouter, or HF VLM) if configured."""
-    if img_bgr is None or img_bgr.size == 0:
+    if cv2 is None or img_bgr is None or img_bgr.size == 0:
         return None, "none"
 
     h, w = img_bgr.shape[:2]
@@ -421,7 +431,7 @@ def _extract_from_pdf(file_bytes: bytes) -> Tuple[str, str, str]:
         qr_text = ""
 
         # If scanned PDF (no embedded text) or page 1 might have QR/card image
-        if len(combined) < 25 and len(doc) > 0:
+        if len(combined) < 25 and len(doc) > 0 and cv2 is not None and np is not None:
             pix = doc[0].get_pixmap(dpi=220)
             arr = np.frombuffer(pix.tobytes("png"), np.uint8)
             img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
@@ -984,11 +994,12 @@ def scan_document_bytes(
         raw_text = file_bytes.decode("utf-8", errors="ignore").strip()
         engine = "plain_text"
     else:
-        arr = np.frombuffer(file_bytes, np.uint8)
-        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        if img is not None:
-            qr_text = _decode_qr_from_image(img)
-            raw_text, engine = _ocr_image_bytes(img)
+        if np is not None and cv2 is not None:
+            arr = np.frombuffer(file_bytes, np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if img is not None:
+                qr_text = _decode_qr_from_image(img)
+                raw_text, engine = _ocr_image_bytes(img)
 
     qr_fields = _parse_qr_payload(qr_text)
     vlm_fields = None

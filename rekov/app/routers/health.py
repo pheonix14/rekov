@@ -70,14 +70,35 @@ def _detect_lan_ip() -> str:
     return "localhost"
 
 
-@router.get("/health")
+@router.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
     lan_ip = _detect_lan_ip()
     port = os.getenv("PORT", "3000").strip() or "3000"
+    awake_meta = {
+        "running": False,
+        "interval_s": 300,
+        "uptime_seconds": 0,
+        "total_packets": 0,
+    }
+    try:
+        from awake.stats import get_stats as _get_awake_stats
+
+        snap = _get_awake_stats()
+        awake_meta = {
+            "running": bool(snap.get("running", False)),
+            "interval_s": int(snap.get("interval_s", 300)),
+            "uptime_seconds": int(snap.get("uptime_seconds", 0)),
+            "total_packets": int(snap.get("total_packets", 0)),
+        }
+    except Exception:
+        pass
     return {
         "status": "online",
         "service": "rekov-backend",
-        "version": "1.0.0",
+        "version": "21.8.0",
+        "release": "FLARE PHEONIX RISER",
         "lan_ip": lan_ip,
         "network_origin": f"http://{lan_ip}:{port}",
+        "server_time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "awake": awake_meta,
     }
