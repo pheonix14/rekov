@@ -206,6 +206,9 @@ export default function AwakePage() {
     }
   };
 
+  const intervalMinutes = Math.max(1, Math.round((stats?.interval_s || 300) / 60));
+  const intervalLabel = `${intervalMinutes} ${intervalMinutes === 1 ? 'minute' : 'minutes'}`;
+
   return (
     <div
       className="min-h-screen text-white font-sans"
@@ -247,10 +250,16 @@ export default function AwakePage() {
           </h1>
           <p className="text-white/40 text-sm max-w-md mx-auto">
             Keeps Cloud DB active and Render alive 24/7 via /health.
-            Sends keep-alive packets every {Math.max(1, Math.round((stats?.interval_s || 300) / 60))} minutes, automatically.
+            Sends keep-alive packets every {intervalLabel}, automatically.
           </p>
           {stats && (
-            <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
+            <div
+              className={`mt-3 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${
+                stats.running
+                  ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-amber-400/30 bg-amber-500/10 text-amber-300'
+              }`}
+            >
               <span className={`h-2 w-2 rounded-full ${stats.running ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
               {stats.running ? 'AWAKE DAEMON LIVE' : 'DAEMON STANDBY'} · FLARE PHEONIX RISER (v21.8)
             </div>
@@ -388,7 +397,7 @@ export default function AwakePage() {
             <p>
               <span style={{ color: '#7c3aed' }}>Render</span> free dynos sleep after 15 minutes of
               inactivity. REKOV Awake pings <code className="text-white/70">/health</code> every{' '}
-              {Math.max(1, Math.round((stats?.interval_s || 300) / 60))} minutes alongside external scheduled checks to keep the dyno warm.
+              {intervalLabel} alongside external scheduled checks to keep the dyno warm.
             </p>
             {(stats?.render_url || stats?.backup_url) && (
               <p className="text-xs text-white/40">

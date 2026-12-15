@@ -4,6 +4,14 @@ import React, { createContext, useContext, useState, useEffect, useRef, useCallb
 import { usePathname } from 'next/navigation';
 import { speakBilingualText, cancelCurrentTTS } from '@/services/tts';
 import { useGesture } from '@/contexts/GestureContext';
+import {
+  MANUAL_MODE_OPTION,
+  ClientManualState,
+  buildLanguagePromptStep,
+  isManualModeTrigger,
+  stepClientManualFlow,
+  withManualFallbackOption,
+} from '@/services/manualFlowFallback';
 
 export type CallStatus =
   | 'IDLE'
@@ -105,6 +113,8 @@ interface VoiceCallContextType {
   dismissPhraseGate: () => void;
   listen247: boolean;
   aiMode: 'local' | 'huggingface' | 'simple';
+  manualMode: boolean;
+  startManualMode: () => Promise<void>;
   isRecordingNote: boolean;
   isDecodingNote: boolean;
   noteDurationSec: number;
@@ -269,6 +279,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [callStatus, setCallStatus] = useState<CallStatus>('IDLE');
   const [listen247, setListen247] = useState<boolean>(false);
   const [aiMode, setAiMode] = useState<'local' | 'huggingface' | 'simple'>('local');
+  const [manualMode, setManualMode] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [isHearingUser, setIsHearingUser] = useState<boolean>(false);
   const [micLevel, setMicLevel] = useState<number>(0);
@@ -319,6 +330,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     patient_phone: '',
   });
   const screenContextRef = useRef<ScreenContext>(screenContext);
+  const manualModeRef = useRef<boolean>(false);
+  const clientManualStateRef = useRef<ClientManualState | null>(null);
 
   const updateScreenContext = useCallback((ctx: Partial<ScreenContext>) => {
     // Update mutable ref directly without forcing root-tree re-renders on every keystroke
@@ -449,6 +462,10 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     sessionIdRef.current = sid;
     setLatestTicket(null);
     latestTicketRef.current = null;
+    manualModeRef.current = false;
+    clientManualStateRef.current = null;
+    setManualMode(false);
+    setActiveModel('Qwen (standby)');
     setSpeechLangState('en-IN');
     speechLangRef.current = 'en-IN';
 
@@ -578,7 +595,12 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const processUserMessage = useCallback(
     async (userText: string) => {
       const cleaned = (userText || '').trim();
-      if (!cleaned || isProcessingRef.current || isSpeakingRef.current) return;
+      if (!cleaned) return;
+      if (isManualModeTrigger(cleaned)) {
+        await startManualModeRef.current();
+        return;
+      }
+      if (isProcessingRef.current || isSpeakingRef.current) return;
 
       // Deduplicate identical transcripts within 1.2s
       const now = Date.now();
@@ -595,6 +617,42 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setLatestUserQuery(cleaned);
       setMessages(prev => [...prev, { role: 'user', content: cleaned, timestamp }]);
 
+      if (clientManualStateRef.current) {
+        try {
+          const stepRes = await stepClientManualFlow(clientManualStateRef.current, cleaned, sessionIdRef.current);
+          clientManualStateRef.current = stepRes.state;
+          updateIntakeStage(stepRes.intake_stage);
+          const replyTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          setLatestAssistantReply(stepRes.reply);
+          setMessages(prev => [
+            ...prev,
+            {
+              role: 'assistant',
+              content: stepRes.reply,
+              timestamp: replyTimestamp,
+              action: stepRes.action,
+              actionData: stepRes.action_data,
+              quickReplies: stepRes.quick_replies,
+            },
+          ]);
+          if (stepRes.action === 'BOOK_TICKET' && stepRes.action_data?.ticket) {
+            const ticket = stepRes.action_data.ticket;
+            setLatestTicket(ticket);
+            if (typeof window !== 'undefined') {
+              localStorage.setItem('current_ticket', JSON.stringify(ticket));
+            }
+          }
+          speakAIResponse(stepRes.reply);
+        } finally {
+          isProcessingRef.current = false;
+          setProcessingText('');
+          if (!isSpeakingRef.current) {
+            setCallStatus(isMutedRef.current ? 'MUTED' : isCallActiveRef.current ? 'STANDBY' : 'IDLE');
+          }
+        }
+        return;
+      }
+
       try {
         const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
         const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
@@ -607,6 +665,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             message: cleaned,
             screen_context: {
               ...(screenContextRef.current || {}),
+              manual_mode: manualModeRef.current,
               speech_lang: speechLangRef.current || 'en-IN',
               origin,
             },
@@ -618,7 +677,9 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (!res.ok) throw new Error('Voice API error');
 
         const data = await res.json();
-        if (data.model_used) {
+        if (manualModeRef.current || String(data.backend || '').startsWith('manual')) {
+          setActiveModel('Manual Mode (Telegram Flow)');
+        } else if (data.model_used) {
           setActiveModel(String(data.model_used));
         }
         if (data.intake_stage) {
@@ -626,6 +687,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         const reply = data.reply || 'I am here to help you. What department or service do you need?';
         const replyTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const rawQuick = Array.isArray(data.quick_replies) ? data.quick_replies : undefined;
+        const quickReplies = withManualFallbackOption(reply, rawQuick, data.backend, manualModeRef.current);
 
         setIsIvrMode(Boolean(data.is_ivr_mode));
         setLatestAssistantReply(reply);
@@ -637,7 +700,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             timestamp: replyTimestamp,
             action: data.action || undefined,
             actionData: data.action_data || undefined,
-            quickReplies: Array.isArray(data.quick_replies) ? data.quick_replies : undefined,
+            quickReplies,
           },
         ]);
 
@@ -701,7 +764,12 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const errMsg = "I'm having trouble connecting right now. Please try speaking again.";
         setMessages(prev => [
           ...prev,
-          { role: 'assistant', content: errMsg, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) },
+          {
+            role: 'assistant',
+            content: errMsg,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            quickReplies: manualModeRef.current ? undefined : [MANUAL_MODE_OPTION],
+          },
         ]);
         speakAIResponse(errMsg);
       } finally {
@@ -716,6 +784,107 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const startCallRef = useRef<(options?: { skipGreet?: boolean; afterGate?: boolean }) => void>(() => {});
+  const startManualModeRef = useRef<() => Promise<void>>(async () => {});
+
+  const startManualMode = useCallback(async () => {
+    if (isProcessingRef.current) return;
+    ++speakSeqRef.current;
+    cancelCurrentTTS();
+    isSpeakingRef.current = false;
+    if (!isCallActiveRef.current) {
+      startCallRef.current({ skipGreet: true });
+    }
+    manualModeRef.current = true;
+    clientManualStateRef.current = null;
+    setManualMode(true);
+    setActiveModel('Manual Mode (Telegram Flow)');
+    isProcessingRef.current = true;
+    setProcessingText('Manual Mode');
+    setCallStatus('AI_THINKING');
+
+    const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setMessages(prev => [...prev, { role: 'user', content: 'Try Manual Mode', timestamp: ts }]);
+
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;
+    let payload: any = null;
+
+    try {
+      const rChat = await fetch(`${apiUrl}/ai_voice/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: sessionIdRef.current,
+          message: '__MANUAL_MODE__',
+          screen_context: {
+            ...(screenContextRef.current || {}),
+            manual_mode: true,
+            speech_lang: speechLangRef.current || 'en-IN',
+            origin,
+          },
+        }),
+      });
+      if (rChat.ok) payload = await rChat.json();
+    } catch {}
+
+    if (!payload) {
+      try {
+        const rGreet = await fetch(`${apiUrl}/ai_voice/greet`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            session_id: sessionIdRef.current,
+            lang: speechLangRef.current || 'en-IN',
+            reset: true,
+            manual_mode: true,
+          }),
+        });
+        if (rGreet.ok) payload = await rGreet.json();
+      } catch {}
+    }
+
+    if (payload?.reply) {
+      clientManualStateRef.current = null;
+      if (payload.intake_stage) updateIntakeStage(String(payload.intake_stage));
+      const reply = String(payload.reply);
+      setLatestAssistantReply(reply);
+      setMessages(prev => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: reply,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          action: payload.action || undefined,
+          actionData: payload.action_data || undefined,
+          quickReplies: Array.isArray(payload.quick_replies) ? payload.quick_replies : undefined,
+        },
+      ]);
+      speakAIResponse(reply);
+    } else {
+      const localStep = buildLanguagePromptStep();
+      clientManualStateRef.current = localStep.state;
+      updateIntakeStage(localStep.intake_stage);
+      setLatestAssistantReply(localStep.reply);
+      setMessages(prev => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: localStep.reply,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          quickReplies: localStep.quick_replies,
+        },
+      ]);
+      speakAIResponse(localStep.reply);
+    }
+
+    isProcessingRef.current = false;
+    setProcessingText('');
+    if (!isSpeakingRef.current) {
+      setCallStatus(isMutedRef.current ? 'MUTED' : isCallActiveRef.current ? 'STANDBY' : 'IDLE');
+    }
+  }, [speakAIResponse, updateIntakeStage]);
+
+  startManualModeRef.current = startManualMode;
 
   const sendFileInChat = useCallback(
     async (file: File, purpose: string = 'auto') => {
@@ -1468,6 +1637,10 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     updateIntakeStage('MAIN_MENU');
     setLatestTicket(null);
     latestTicketRef.current = null;
+    manualModeRef.current = false;
+    clientManualStateRef.current = null;
+    setManualMode(false);
+    setActiveModel('Qwen (standby)');
     setSpeechLangState('en-IN');
     speechLangRef.current = 'en-IN';
     const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -1557,6 +1730,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         dismissPhraseGate,
         listen247,
         aiMode,
+        manualMode,
+        startManualMode,
         isRecordingNote,
         isDecodingNote,
         noteDurationSec,

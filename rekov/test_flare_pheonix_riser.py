@@ -74,26 +74,69 @@ class TestHealthAndUnifiedServer(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as fake_out:
             (Path(fake_out) / "index.html").write_text("<html>SPA</html>", encoding="utf-8")
-            with patch.object(srv, "NEXT_EXPORT", fake_out):
-                client = TestClient(srv.app)
-                for path in ("/health", "/api/v1/health"):
-                    r_get = client.get(path)
-                    self.assertEqual(r_get.status_code, 200, f"{path} returned {r_get.status_code}: {r_get.text[:120]}")
-                    body = r_get.json()
-                    self.assertEqual(body["status"], "online")
-                    self.assertEqual(body["release"], "FLARE PHEONIX RISER")
-                    self.assertIn("awake", body)
-                    self.assertTrue(body["network_origin"].startswith("http://"))
-                    r_head = client.head(path)
-                    self.assertEqual(r_head.status_code, 200)
+            with (
+                patch.object(srv, "NEXT_EXPORT", fake_out),
+                patch.object(srv, "start_sync_service", lambda: None),
+                patch.object(srv, "start_backup_verifier", lambda: None),
+                patch.object(srv, "start_rss_scheduler", lambda: None),
+                patch("app.services.ai_voice.stt_service.get_vosk_model", lambda: None),
+                patch("app.services.ai_voice.llm_brain.warm_llm_async", lambda delay_s=1.0: None),
+                patch("awake.keeper._ping_supabase", return_value=(True, 12, "HTTP 200 (12ms)")),
+                patch("awake.keeper._ping_render", return_value=(True, 18, "HTTP 200 /health (18ms)")),
+            ):
+                with TestClient(srv.app) as client:
+                    for path in ("/health", "/api/v1/health"):
+                        r_get = client.get(path)
+                        self.assertEqual(r_get.status_code, 200, f"{path} returned {r_get.status_code}: {r_get.text[:120]}")
+                        body = r_get.json()
+                        self.assertEqual(body["status"], "online")
+                        self.assertEqual(body["release"], "FLARE PHEONIX RISER")
+                        self.assertIn("awake", body)
+                        self.assertTrue(body["awake"]["running"], f"{path} expected awake.running=True inside lifespan")
+                        self.assertTrue(body["network_origin"].startswith("http://"))
+                        r_head = client.head(path)
+                        self.assertEqual(r_head.status_code, 200)
 
-                depts = client.get("/api/v1/kiosk/departments")
-                self.assertEqual(depts.status_code, 200)
-                self.assertGreaterEqual(len(depts.json()), 1)
+                    depts = client.get("/api/v1/kiosk/departments")
+                    self.assertEqual(depts.status_code, 200)
+                    self.assertGreaterEqual(len(depts.json()), 1)
 
-                # Mounted API validation (422), never StaticFiles 405 Method Not Allowed
-                bad_post = client.post("/api/v1/kiosk/ticket", json={})
-                self.assertEqual(bad_post.status_code, 422)
+                    doctors = client.get("/api/v1/kiosk/doctors")
+                    self.assertEqual(doctors.status_code, 200)
+                    self.assertGreaterEqual(len(doctors.json()), 1)
+
+                    # Mounted API validation (422), never StaticFiles 405 Method Not Allowed
+                    bad_post = client.post("/api/v1/kiosk/ticket", json={})
+                    self.assertEqual(bad_post.status_code, 422)
+
+                self.assertFalse(srv._awake_keeper.is_running())
+
+    def test_router_isolation_mounts_core_routes_when_optional_router_fails(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import connection.server as srv
+
+        real_import = importlib.import_module
+
+        def fake_import(name, package=None):
+            if name == "app.routers.rss":
+                raise ImportError("simulated optional dependency missing")
+            return real_import(name, package)
+
+        isolated = FastAPI()
+        mounted = 0
+        with patch.object(srv.importlib, "import_module", side_effect=fake_import):
+            self.assertIsNone(srv._import_attr("app.routers.rss", "router"))
+            for mod_name, attr_name, sub_prefix, tags in srv._ROUTER_SPECS:
+                rtr = srv._import_attr(mod_name, attr_name)
+                if rtr is not None:
+                    isolated.include_router(rtr, prefix=f"/api/v1{sub_prefix}", tags=tags)
+                    mounted += 1
+
+        self.assertEqual(mounted, len(srv._ROUTER_SPECS) - 1)
+        client = TestClient(isolated)
+        self.assertEqual(client.get("/api/v1/health").status_code, 200)
+        self.assertEqual(client.get("/api/v1/kiosk/departments").status_code, 200)
 
     def test_rekov_main_also_exposes_root_health_and_connection_server_has_awake_keeper(self):
         from fastapi.testclient import TestClient
@@ -176,15 +219,29 @@ class TestAwakeKeeperHardening(unittest.TestCase):
         import connection.server as srv
 
         client = TestClient(srv.app)
-        res = client.get("/api/v1/awake/stats")
-        self.assertEqual(res.status_code, 200)
-        data = res.json()
-        self.assertIn("interval_s", data)
-        self.assertIn("running", data)
-        self.assertIn("render_url", data)
-        self.assertIn("backup_url", data)
-        self.assertTrue(data["render_url"].startswith("http"))
-        self.assertEqual(data["backup_url"], "https://rekov-1yeg.onrender.com")
+        with patch.dict(
+            os.environ,
+            {"RENDER": "true", "RENDER_EXTERNAL_URL": "https://rekov-1yeg.onrender.com"},
+            clear=False,
+        ):
+            res = client.get("/api/v1/awake/stats")
+            self.assertEqual(res.status_code, 200)
+            data = res.json()
+            self.assertIn("interval_s", data)
+            self.assertIn("running", data)
+            self.assertEqual(data["render_url"], "https://rekov-1yeg.onrender.com")
+            self.assertEqual(data["backup_url"], "https://rekov-1yeg.onrender.com")
+
+        with (
+            patch("app.routers.awake._ping_supabase", return_value=(True, 15, "HTTP 200 (15ms)")),
+            patch("app.routers.awake._ping_render", return_value=(True, 22, "HTTP 200 /health (22ms)")),
+        ):
+            ping_res = client.get("/api/v1/awake/ping?check_backup=true")
+            self.assertEqual(ping_res.status_code, 200)
+            pdata = ping_res.json()
+            self.assertTrue(pdata["supabase"]["ok"])
+            self.assertTrue(pdata["render"]["ok"])
+            self.assertTrue(pdata["backup"]["ok"])
 
 
 class TestBotWelcomeBackupNotice(unittest.TestCase):
@@ -200,11 +257,12 @@ class TestBotWelcomeBackupNotice(unittest.TestCase):
         self.assertIn("https://rekov-1yeg.onrender.com", msg_hi)
         self.assertIn("2 मिनट", msg_hi)
 
-        # Reject unsafe backup URL overrides
-        with patch.dict(os.environ, {"REKOV_BACKUP_WAKE_URL": "javascript:alert(1)"}, clear=False):
-            safe_msg = append_backup_wake_notice("Welcome!", lang="en")
-            self.assertIn("https://rekov-1yeg.onrender.com", safe_msg)
-            self.assertNotIn("javascript:", safe_msg)
+        # Reject unsafe or non-HTTPS backup URL overrides
+        for bad_url in ("javascript:alert(1)", "http://insecure.example.com"):
+            with patch.dict(os.environ, {"REKOV_BACKUP_WAKE_URL": bad_url}, clear=False):
+                safe_msg = append_backup_wake_notice("Welcome!", lang="en")
+                self.assertIn("https://rekov-1yeg.onrender.com", safe_msg)
+                self.assertNotIn(bad_url, safe_msg)
 
     def test_telegram_and_whatsapp_welcome_replies_include_backup_url(self):
         from tgbot.handler import handle_telegram_update
@@ -224,11 +282,41 @@ class TestBotWelcomeBackupNotice(unittest.TestCase):
         )
         self.assertIn("If I don't reply in 2 minutes, click to awake me up: https://rekov-1yeg.onrender.com", tg_res["reply"])
 
+        # Choose English -> advance active session to ASK_NAME -> verify /start preserves session without re-greeting
+        for msg_id, txt in ((2, "English"), (3, "1")):
+            handle_telegram_update(
+                {
+                    "update_id": 9100 + msg_id,
+                    "message": {
+                        "message_id": msg_id,
+                        "chat": {"id": 555001},
+                        "from": {"id": 555001, "first_name": "Test"},
+                        "text": txt,
+                    },
+                },
+                send_reply=False,
+            )
+        tg_preserved = handle_telegram_update(
+            {
+                "update_id": 9104,
+                "message": {
+                    "message_id": 4,
+                    "chat": {"id": 555001},
+                    "from": {"id": 555001, "first_name": "Test"},
+                    "text": "/start",
+                },
+            },
+            send_reply=False,
+        )
+        self.assertEqual(tg_preserved.get("backend"), "scripted:session-preserved")
+        self.assertNotIn("Welcome to MediVERSE", tg_preserved["reply"])
+
         wa_reset = reset_whatsapp_bot_session("919999000011", lang="en")
         self.assertIn("If I don't reply in 2 minutes, click to awake me up: https://rekov-1yeg.onrender.com", wa_reset["reply"])
 
-        wa_hi = handle_whatsapp_bot_message("919999000022", "hi", sender_name="Test")
-        self.assertIn("https://rekov-1yeg.onrender.com", wa_hi["reply"])
+        wa_deva = handle_whatsapp_bot_message("919999000033", "नमस्ते", sender_name="Test")
+        self.assertIn("https://rekov-1yeg.onrender.com", wa_deva["reply"])
+        self.assertIn("2 मिनट", wa_deva["reply"])
 
 
 class TestKeepAwakeWorkflow(unittest.TestCase):
@@ -241,6 +329,69 @@ class TestKeepAwakeWorkflow(unittest.TestCase):
         self.assertIn("/health", text)
         self.assertIn("/api/v1/health", text)
         self.assertIn("https://rekov-6klc.onrender.com", text)
+        self.assertIn("v.strip()", text)
+
+
+class TestVoiceManualModeFallback(unittest.TestCase):
+    def test_offline_qwen_fallback_offers_try_manual_mode_and_manual_skips_qwen(self):
+        from fastapi.testclient import TestClient
+        import connection.server as srv
+
+        client = TestClient(srv.app)
+        sid = "test-manual-fallback-01"
+
+        # 1. When Qwen fails (llm returns empty -> offline fallback), response includes Try Manual Mode quick reply
+        with (
+            patch("app.services.ai_voice.voice_service.classify_speech_intent", return_value={"intent": "MEDICAL", "is_nonsense": False, "lang": "en"}),
+            patch("app.services.ai_voice.voice_service.generate_llm_reply", return_value=(None, "offline")),
+        ):
+            r_fail = client.post(
+                "/api/v1/ai_voice/chat",
+                json={"session_id": sid, "message": "I need help choosing a specialist"},
+            )
+            self.assertEqual(r_fail.status_code, 200)
+            body_fail = r_fail.json()
+            qrs = body_fail.get("quick_replies") or []
+            self.assertTrue(
+                any(q.get("value") == "__MANUAL_MODE__" and "manual" in str(q.get("label", "")).lower() for q in qrs),
+                f"Expected Try Manual Mode option in quick_replies, got: {qrs}",
+            )
+
+        # 2. Switching to Manual Mode starts exact Telegram guided process with ZERO Qwen calls
+        def _forbid_qwen(*args, **kwargs):
+            raise AssertionError("Qwen must not be called during Manual Mode")
+
+        with (
+            patch("app.services.ai_voice.voice_service.generate_llm_reply", side_effect=_forbid_qwen),
+            patch("app.services.ai_voice.intake_flow.generate_llm_reply", side_effect=_forbid_qwen),
+            patch("app.services.receipt_qr_service.generate_llm_reply", side_effect=_forbid_qwen),
+            patch("app.services.ai_voice.voice_service.classify_speech_intent", side_effect=_forbid_qwen),
+        ):
+            r_start = client.post(
+                "/api/v1/ai_voice/chat",
+                json={"session_id": sid, "message": "__MANUAL_MODE__"},
+            )
+            self.assertEqual(r_start.status_code, 200)
+            b_start = r_start.json()
+            self.assertEqual(b_start["intake_stage"], "ASK_LANGUAGE")
+            self.assertTrue(str(b_start.get("backend") or "").startswith("manual"))
+
+            r_lang = client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "English"})
+            self.assertEqual(r_lang.status_code, 200)
+            self.assertEqual(r_lang.json()["intake_stage"], "MAIN_MENU")
+
+            r_docs = client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "3"})
+            self.assertEqual(r_docs.status_code, 200)
+            self.assertEqual(r_docs.json()["intake_stage"], "CHECK_DOCTORS_AI")
+            self.assertNotIn("trouble connecting", r_docs.json()["reply"].lower())
+
+            # Greet endpoint also supports manual_mode=True
+            r_greet = client.post(
+                "/api/v1/ai_voice/greet",
+                json={"session_id": sid + "-greet", "lang": "en-IN", "reset": True, "manual_mode": True},
+            )
+            self.assertEqual(r_greet.status_code, 200)
+            self.assertEqual(r_greet.json()["backend"], "manual:ask-language")
 
 
 if __name__ == "__main__":

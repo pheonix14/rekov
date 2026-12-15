@@ -303,6 +303,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
     dismissPhraseGate,
     listen247,
     aiMode,
+    startManualMode,
     isRecordingNote,
     isDecodingNote,
     noteDurationSec,
@@ -1397,8 +1398,12 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                         <button
                           key={`${qr.value}-${qIdx}`}
                           type="button"
-                          disabled={isAiBusy}
+                          disabled={isAiBusy && qr.value !== '__MANUAL_MODE__'}
                           onClick={() => {
+                            if (qr.value === '__MANUAL_MODE__') {
+                              startManualMode();
+                              return;
+                            }
                             if (isAiBusy) return;
                             if (qr.value === '__UPLOAD_RECEIPT__' || qr.value === '__UPLOAD_DOC__') {
                               pendingUploadPurposeRef.current = qr.value === '__UPLOAD_RECEIPT__' ? 'status_receipt' : 'auto';
@@ -1415,8 +1420,8 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                             color: palette.color,
                             fontSize: 16,
                             fontWeight: 700,
-                            cursor: isAiBusy ? 'wait' : 'pointer',
-                            opacity: isAiBusy ? 0.55 : 1,
+                            cursor: isAiBusy && qr.value !== '__MANUAL_MODE__' ? 'wait' : 'pointer',
+                            opacity: isAiBusy && qr.value !== '__MANUAL_MODE__' ? 0.55 : 1,
                             fontFamily: "'Space Grotesk', sans-serif",
                           }}
                         >

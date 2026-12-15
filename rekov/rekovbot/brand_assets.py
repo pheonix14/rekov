@@ -129,17 +129,23 @@ def is_welcome_or_start_message(text: str) -> bool:
     return False
 
 
+def _safe_https_url(raw: Optional[str]) -> str:
+    """Validate an HTTPS wake URL with a non-empty network location."""
+    cand = str(raw or "").strip().rstrip("/")
+    if not cand:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(cand)
+        if parsed.scheme.lower() == "https" and parsed.netloc:
+            return cand
+    except Exception:
+        return ""
+    return ""
+
+
 def get_backup_wake_url() -> str:
     """Return validated HTTPS backup wake URL from REKOV_BACKUP_WAKE_URL or default."""
-    raw = os.getenv("REKOV_BACKUP_WAKE_URL", "").strip().rstrip("/")
-    if raw:
-        try:
-            parsed = urllib.parse.urlparse(raw)
-            if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
-                return raw
-        except Exception:
-            pass
-    return DEFAULT_BACKUP_WAKE_URL
+    return _safe_https_url(os.getenv("REKOV_BACKUP_WAKE_URL")) or DEFAULT_BACKUP_WAKE_URL
 
 
 def append_backup_wake_notice(
@@ -149,17 +155,7 @@ def append_backup_wake_notice(
 ) -> str:
     """Append the 2-minute backup wake link to bot welcome replies idempotently."""
     clean = (reply_text or "").strip()
-    url = ""
-    if backup_url:
-        cand = str(backup_url).strip().rstrip("/")
-        try:
-            parsed = urllib.parse.urlparse(cand)
-            if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
-                url = cand
-        except Exception:
-            url = ""
-    if not url:
-        url = get_backup_wake_url()
+    url = _safe_https_url(backup_url) or get_backup_wake_url()
     if url in clean:
         return clean
     notice = (

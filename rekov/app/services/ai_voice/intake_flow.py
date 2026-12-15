@@ -915,6 +915,7 @@ def _build_qwen_symptom_review(
     history: List[dict],
     lang: str,
     hf_api_token: str = "",
+    use_qwen: bool = True,
 ) -> Tuple[str, str, str, str, str]:
     """
     Interpret noisy/typo/colloquial patient symptom input (e.g. 'efever andgas', 'farts and burps'),
@@ -932,41 +933,42 @@ def _build_qwen_symptom_review(
         learn_symptom_mapping(normalized, dept_id, clinical_meaning=clinical_understood)
 
     llm_review = ""
-    backend_tag = "qwen+clinical_review"
-    try:
-        sys_p = (
-            f"You are Qwen at MediVERSE Hospital (Privacy-Safe Mode: never ask for names, phones, or IDs). "
-            f"A patient wrote symptoms: '{raw_symptoms}' (understood clinically as: '{clinical_understood}', recommended department: '{dept_name}'). "
-            f"Write 2 complete plain sentences: (1) explain what these symptoms indicate & why {dept_name} fits, "
-            f"and (2) give practical immediate self-care & precautions before seeing the doctor. Zero emojis."
-        )
-        ans, backend_tag = generate_llm_reply(
-            sys_p,
-            history[-2:],
-            f"Write a helpful 2-sentence clinical review for: {clinical_understood}",
-            hf_token=hf_api_token or os.getenv("HF_API_TOKEN", ""),
-            max_new_tokens=150,
-            max_history=1,
-            force_qwen=True,
-        )
-        cleaned_ans = clean_reply_text(ans or "", finish_sentence=True) if ans else ""
-        if cleaned_ans and cleaned_ans[-1] not in ".!?।":
-            last_dot = max(cleaned_ans.rfind("."), cleaned_ans.rfind("!"), cleaned_ans.rfind("?"), cleaned_ans.rfind("।"))
-            if last_dot >= 24:
-                cleaned_ans = cleaned_ans[: last_dot + 1].strip()
-        if cleaned_ans and len(cleaned_ans) >= 20:
-            llm_review = cleaned_ans
-            # If rule classifier fell back to General Medicine, let Qwen's clinical reply teach the right specialty
-            if dept_id == "dep_gen":
-                ans_low = cleaned_ans.lower()
-                for d_id_cand, (d_nm_cand, _code) in DEPT_META.items():
-                    if d_id_cand != "dep_gen" and d_nm_cand.lower() in ans_low:
-                        dept_id = d_id_cand
-                        dept_name = d_nm_cand
-                        learn_symptom_mapping(normalized, dept_id, clinical_meaning=clinical_understood)
-                        break
-    except Exception:
-        pass
+    backend_tag = "manual:clinical_review" if not use_qwen else "qwen+clinical_review"
+    if use_qwen:
+        try:
+            sys_p = (
+                f"You are Qwen at MediVERSE Hospital (Privacy-Safe Mode: never ask for names, phones, or IDs). "
+                f"A patient wrote symptoms: '{raw_symptoms}' (understood clinically as: '{clinical_understood}', recommended department: '{dept_name}'). "
+                f"Write 2 complete plain sentences: (1) explain what these symptoms indicate & why {dept_name} fits, "
+                f"and (2) give practical immediate self-care & precautions before seeing the doctor. Zero emojis."
+            )
+            ans, backend_tag = generate_llm_reply(
+                sys_p,
+                history[-2:],
+                f"Write a helpful 2-sentence clinical review for: {clinical_understood}",
+                hf_token=hf_api_token or os.getenv("HF_API_TOKEN", ""),
+                max_new_tokens=150,
+                max_history=1,
+                force_qwen=True,
+            )
+            cleaned_ans = clean_reply_text(ans or "", finish_sentence=True) if ans else ""
+            if cleaned_ans and cleaned_ans[-1] not in ".!?।":
+                last_dot = max(cleaned_ans.rfind("."), cleaned_ans.rfind("!"), cleaned_ans.rfind("?"), cleaned_ans.rfind("।"))
+                if last_dot >= 24:
+                    cleaned_ans = cleaned_ans[: last_dot + 1].strip()
+            if cleaned_ans and len(cleaned_ans) >= 20:
+                llm_review = cleaned_ans
+                # If rule classifier fell back to General Medicine, let Qwen's clinical reply teach the right specialty
+                if dept_id == "dep_gen":
+                    ans_low = cleaned_ans.lower()
+                    for d_id_cand, (d_nm_cand, _code) in DEPT_META.items():
+                        if d_id_cand != "dep_gen" and d_nm_cand.lower() in ans_low:
+                            dept_id = d_id_cand
+                            dept_name = d_nm_cand
+                            learn_symptom_mapping(normalized, dept_id, clinical_meaning=clinical_understood)
+                            break
+        except Exception:
+            pass
 
     advice = _QWEN_FIRST_AID_FALLBACK.get(dept_id, _QWEN_FIRST_AID_FALLBACK["dep_gen"])
     top_doc = next(
@@ -1757,6 +1759,7 @@ def handle_guided_intake(
     text = (user_message or "").strip()
     lower = text.lower()
     channel = str((screen_context or {}).get("channel") or "web").lower()
+    use_qwen = not bool((screen_context or {}).get("manual_mode") or sess_data.get("manual_mode"))
     cls = medical_classify(text)
     if not intake.get("lang_locked") and cls.get("lang") in ("hi", "hinglish"):
         intake["lang"] = cls["lang"]
@@ -1893,6 +1896,7 @@ def handle_guided_intake(
             history=history,
             lang=lang,
             hf_api_token=hf_api_token,
+            use_qwen=use_qwen,
         )
         intake["qwen_review_note"] = note_draft
         if not intake.get("selected_doctor"):
@@ -1957,6 +1961,7 @@ def handle_guided_intake(
             history=history,
             lang=lang,
             hf_api_token=hf_api_token,
+            use_qwen=use_qwen,
         )
         intake["qwen_review_note"] = note_draft
         if not intake.get("selected_doctor"):
@@ -2164,7 +2169,7 @@ def handle_guided_intake(
                     intake["stage"] = "STATUS_ACTIVE"
                     intake["status_ticket_id"] = tck.ticket_id
                     ans, btag = answer_status_with_qwen(
-                        ticket=tck, queue_info=qinfo, user_query=text, history=history, lang=lang, hf_api_token=hf_api_token
+                        ticket=tck, queue_info=qinfo, user_query=text, history=history, lang=lang, hf_api_token=hf_api_token, use_qwen=use_qwen
                     )
                     return reply_and_save_cb(
                         sid,
@@ -2219,6 +2224,7 @@ def handle_guided_intake(
                 history=history,
                 lang=lang,
                 hf_api_token=hf_api_token,
+                use_qwen=use_qwen,
             )
             return reply_and_save_cb(
                 sid,
@@ -2315,6 +2321,7 @@ def handle_guided_intake(
             history=history,
             lang=lang,
             hf_api_token=hf_api_token,
+            use_qwen=use_qwen,
         )
         return reply_and_save_cb(
             sid,
@@ -2389,6 +2396,7 @@ def handle_guided_intake(
             history=history,
             lang=lang,
             hf_api_token=hf_api_token,
+            use_qwen=use_qwen,
         )
         return reply_and_save_cb(
             sid,
@@ -2949,6 +2957,7 @@ def handle_guided_intake(
                 history=history,
                 lang=lang,
                 hf_api_token=hf_api_token,
+                use_qwen=use_qwen,
             )
             intake["qwen_review_note"] = note_draft
             intake["stage"] = "QWEN_SYMPTOM_REVIEW"

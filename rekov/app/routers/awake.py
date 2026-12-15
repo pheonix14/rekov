@@ -45,9 +45,10 @@ def awake_stats():
     """
     snap = get_stats()
     if _AWAKE_OK and isinstance(snap, dict):
-        cfg = _load_config()
-        snap.setdefault("render_url", _resolve_render(cfg))
-        snap.setdefault("backup_url", _resolve_backup_render(cfg))
+        if not snap.get("running"):
+            cfg = _load_config()
+            snap["render_url"] = _resolve_render(cfg)
+            snap["backup_url"] = _resolve_backup_render(cfg)
     return snap
 
 

@@ -90,13 +90,14 @@ class GreetRequest(BaseModel):
     session_id: Optional[str] = None
     lang: Optional[str] = "en"
     reset: bool = False
+    manual_mode: bool = False
 
 
 @router.get("/greet")
 @router.get("/greet/")
-def get_scripted_greeting(session_id: Optional[str] = None, lang: str = "en", reset: bool = False):
+def get_scripted_greeting(session_id: Optional[str] = None, lang: str = "en", reset: bool = False, manual_mode: bool = False):
     """Return a random warm scripted greeting without loading Qwen."""
-    return start_guided_greeting(session_id=session_id, lang=lang, reset=reset)
+    return start_guided_greeting(session_id=session_id, lang=lang, reset=reset, manual_mode=manual_mode)
 
 
 @router.post("/greet")
@@ -108,6 +109,20 @@ def post_scripted_greeting(req: Optional[GreetRequest] = None):
         session_id=body.session_id,
         lang=body.lang or "en",
         reset=bool(body.reset),
+        manual_mode=bool(body.manual_mode),
+    )
+
+
+@router.post("/manual")
+@router.post("/manual/")
+def post_manual_mode_greeting(req: Optional[GreetRequest] = None):
+    """Start the Telegram-equivalent guided Manual Mode cleanly without Qwen."""
+    body = req or GreetRequest()
+    return start_guided_greeting(
+        session_id=body.session_id,
+        lang=body.lang or "en",
+        reset=True,
+        manual_mode=True,
     )
 
 

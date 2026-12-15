@@ -21,7 +21,7 @@ permissions:
 jobs:
   ping-health:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     env:
       INPUT_URLS: ${{ github.event.inputs.urls }}
       VAR_URLS: ${{ vars.RENDER_WAKE_URLS }}
@@ -39,8 +39,11 @@ jobs:
           import urllib.parse
           import urllib.request
 
-          raw = os.environ.get("INPUT_URLS") or os.environ.get("VAR_URLS") or os.environ.get("DEFAULT_URLS")
-          candidates = [u.strip().rstrip("/") for u in re.split(r"[\s,]+", raw or "") if u.strip()]
+          raw = next(
+              (v.strip() for v in (os.environ.get("INPUT_URLS"), os.environ.get("VAR_URLS"), os.environ.get("DEFAULT_URLS")) if v and v.strip()),
+              "",
+          )
+          candidates = [u.strip().rstrip("/") for u in re.split(r"[\s,]+", raw) if u.strip()]
 
           urls = []
           for u in candidates:
@@ -54,9 +57,10 @@ jobs:
               print("::error::No valid HTTPS URLs configured to probe.")
               sys.exit(1)
 
-          def probe_json(url: str, require_online: bool = True):
+          def probe_json(url: str, require_online: bool = True, retries: int = 3):
               last_err = "unknown error"
-              for attempt in range(1, 4):
+              attempts = max(1, retries)
+              for attempt in range(1, attempts + 1):
                   t0 = time.monotonic()
                   try:
                       req = urllib.request.Request(
@@ -78,16 +82,16 @@ jobs:
                                   return True, ms, data
                   except Exception as exc:
                       last_err = str(exc)
-                  if attempt < 3:
+                  if attempt < attempts:
                       time.sleep(8)
               return False, 0, {"error": last_err}
 
           all_ok = True
           summary_lines = ["### FLARE PHEONIX RISER Keep-Awake Probe", ""]
           for base in urls:
-              ok_root, ms_root, d_root = probe_json(f"{base}/health", require_online=True)
-              ok_api, ms_api, d_api = probe_json(f"{base}/api/v1/health", require_online=True)
-              ok_awake, ms_awake, d_awake = probe_json(f"{base}/api/v1/awake/stats", require_online=False)
+              ok_root, ms_root, d_root = probe_json(f"{base}/health", require_online=True, retries=3)
+              ok_api, ms_api, d_api = probe_json(f"{base}/api/v1/health", require_online=True, retries=3)
+              ok_awake, ms_awake, d_awake = probe_json(f"{base}/api/v1/awake/stats", require_online=False, retries=1)
               print(f"[{base}] /health ok={ok_root} ({ms_root}ms) | /api/v1/health ok={ok_api} ({ms_api}ms) | /awake/stats ok={ok_awake} ({ms_awake}ms)")
               if not ok_root or not ok_api:
                   all_ok = False
