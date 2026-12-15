@@ -5,6 +5,7 @@ import uuid
 import re
 import threading
 import requests
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 from dotenv import load_dotenv
@@ -153,8 +154,10 @@ def _safe_sid(session_id: str) -> str:
 
 
 def _ai_sessions_csv_path() -> Path:
-    AI_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-    return AI_SESSIONS_DIR / "ai_sessions.csv"
+    data_env = os.getenv("DATA_DIR", "").strip()
+    target_dir = (Path(data_env) / "ai_sessions") if data_env else AI_SESSIONS_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    return target_dir / "ai_sessions.csv"
 
 
 def _load_session_disk(session_id: str) -> Optional[dict]:
@@ -225,7 +228,7 @@ def _save_session_disk(session_id: str) -> None:
                 "session_id",
                 {
                     "session_id": str(session_id),
-                    "updated_at": datetime.utcnow().isoformat() + "Z",
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
                     "state_json": payload,
                 },
             )
