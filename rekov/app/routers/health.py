@@ -30,11 +30,13 @@ def get_local_node():
     age = time.time() - float(_LOCAL_NODE_STATE["last_seen"] or 0.0)
     is_active = bool(_LOCAL_NODE_STATE["url"]) and age < 180.0
     url = _LOCAL_NODE_STATE["url"] if is_active else ""
-    if not url:
+    if not url and not os.getenv("RENDER"):
         try:
+            from urllib.parse import urlparse
             from app.services.tunnel_service import get_public_origin
             cand = get_public_origin(fallback="")
-            if cand.startswith("https://"):
+            host = (urlparse(cand).hostname or "").lower()
+            if cand.startswith("https://") and host and not host.endswith(".onrender.com"):
                 url = cand
                 is_active = True
         except Exception:

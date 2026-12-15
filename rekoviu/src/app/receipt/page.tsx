@@ -12,16 +12,21 @@ import {
   formatTicketReceiptMessage,
 } from '@/components/kiosk/DigitalTicketCard';
 import { useVoiceCall } from '@/contexts/VoiceCallContext';
+import { useCurrency } from '@/contexts/CurrencyContext';
 
 function ReceiptContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { isCallActive, startCall, addMessage } = useVoiceCall();
+  const { formatPrice } = useCurrency();
   const id = searchParams?.get('id') || searchParams?.get('token');
   const encodedData = searchParams?.get('d');
 
   const [ticket, setTicket] = useState<QueueTicket | null>(null);
   const [loading, setLoading] = useState(true);
+  const [savingPdf, setSavingPdf] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [actionNote, setActionNote] = useState('');
   const [qrUrl, setQrUrl] = useState('');
   const receiptRef = useRef<HTMLDivElement>(null);
 
@@ -78,8 +83,46 @@ function ReceiptContent() {
   }, [ticket]);
 
   const handleDownload = async () => {
-    if (!ticket) return;
-    await downloadReceiptAsPdf(receiptRef.current, ticket);
+    if (!ticket || savingPdf) return;
+    setSavingPdf(true);
+    setActionNote('');
+    try {
+      await downloadReceiptAsPdf(receiptRef.current, ticket);
+      setActionNote('Receipt PDF downloaded.');
+    } catch {
+      setActionNote('Could not generate PDF — try Download PDF button.');
+    } finally {
+      setSavingPdf(false);
+    }
+  };
+
+  const handleRefresh = async () => {
+    if (!ticket?.ticket_id || refreshing) return;
+    setRefreshing(true);
+    setActionNote('');
+    try {
+      const fresh = await getTicketStatus(ticket.ticket_id);
+      setTicket(fresh);
+      setActionNote(`Status synced: ${fresh.status}`);
+    } catch {
+      setActionNote('Showing latest saved ticket copy.');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleOpenVoiceAssistant = () => {
+    if (!ticket || typeof window === 'undefined') return;
+    localStorage.setItem('current_ticket', JSON.stringify(ticket));
+    addMessage({
+      role: 'assistant',
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      content: formatTicketReceiptMessage(ticket, qrUrl),
+    });
+    window.dispatchEvent(new CustomEvent('open-voice-overlay'));
+    if (!isCallActive) {
+      startCall();
+    }
   };
 
   if (loading) {
@@ -152,6 +195,8 @@ function ReceiptContent() {
     );
   }
 
+  const serverPdfUrl = ticket?.ticket_id ? getDoctorReceiptPdfUrl(ticket.ticket_id) : '';
+
   return (
     <div
       style={{
@@ -163,22 +208,39 @@ function ReceiptContent() {
         background: 'rgba(0,0,0,0.92)',
       }}
     >
+      <style>{`
+        .receipt-page-grid {
+          display: grid;
+          grid-template-columns: minmax(320px, 400px) 1fr;
+          align-items: stretch;
+        }
+        @media (max-width: 820px) {
+          .receipt-page-grid {
+            grid-template-columns: 1fr;
+          }
+          .receipt-card-col {
+            border-right: none !important;
+            border-bottom: 1px solid rgba(255,255,255,0.12);
+          }
+        }
+      `}</style>
       <div
         style={{
-          background: 'var(--bg-main)',
+          background: '#0b0c10',
           border: '1.5px solid rgba(255,255,255,0.18)',
-          borderRadius: 16,
-          width: '100%',
-          maxWidth: 430,
+          borderRadius: 18,
+          width: 'min(960px, 96vw)',
           overflow: 'hidden',
+          position: 'relative',
+          zIndex: 20,
           boxShadow: '0 24px 60px rgba(0,0,0,0.9), 0 0 30px rgba(217, 22, 54, 0.25)',
         }}
       >
-        {/* Top Dispenser Header — 100% identical to Kiosk Ticket */}
+        {/* Top Dispenser Header */}
         <div
           style={{
             background: '#090a0e',
-            padding: '10px 18px',
+            padding: '12px 20px',
             borderBottom: '1px solid rgba(255,255,255,0.12)',
             display: 'flex',
             alignItems: 'center',
@@ -199,9 +261,9 @@ function ReceiptContent() {
             <span
               style={{
                 fontFamily: "'Space Grotesk'",
-                fontSize: 11,
+                fontSize: 12,
                 fontWeight: 700,
-                color: 'rgba(255,255,255,0.7)',
+                color: 'rgba(255,255,255,0.82)',
                 letterSpacing: '.1em',
                 textTransform: 'uppercase',
               }}
@@ -213,182 +275,323 @@ function ReceiptContent() {
             style={{
               fontFamily: "'Space Grotesk'",
               fontSize: 11,
-              color: 'rgba(255,255,255,0.4)',
+              color: 'rgba(255,255,255,0.45)',
+              letterSpacing: '.08em',
             }}
           >
             REKOV-KIOSK
           </span>
         </div>
 
-        {/* 100% Exact Same Digital Ticket Card */}
-        <DigitalTicketCard
-          ticket={ticket}
-          qrUrl={qrUrl}
-          receiptRef={receiptRef}
-          qrCaption="MediVERSE Official Digital Ticket"
-        />
-
-        {/* Voice Assistant Prompt */}
-        <div
-          style={{
-            padding: '14px 16px',
-            background: 'rgba(217, 22, 54, 0.08)',
-            borderTop: '1px solid var(--border-color)',
-            textAlign: 'center',
-          }}
-        >
-          <p
+        {/* Two-Column Layout: Left = Digital Receipt Card, Right = Voice Assistant & Action Buttons */}
+        <div className="receipt-page-grid">
+          {/* LEFT COLUMN: Digital Ticket Card */}
+          <div
+            className="receipt-card-col"
             style={{
-              fontFamily: "'Space Grotesk'",
-              fontSize: 'clamp(12px, 1.2vw, 14px)',
-              fontWeight: 700,
-              color: 'var(--text-primary)',
-              marginBottom: 8,
+              padding: 20,
+              background: 'rgba(0,0,0,0.45)',
+              borderRight: '1px solid rgba(255,255,255,0.12)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
             }}
           >
-            Need help or directions? Proceed to AI Voice Assistant?
-          </p>
-          <div style={{ display: 'flex', gap: 10 }}>
-            <button
-              onClick={() => {
-                if (typeof window !== 'undefined') {
-                  localStorage.setItem('current_ticket', JSON.stringify(ticket));
-                  addMessage({
-                    role: 'assistant',
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                    content: formatTicketReceiptMessage(ticket, qrUrl),
-                  });
-                  window.dispatchEvent(new CustomEvent('open-voice-overlay'));
-                  if (!isCallActive) {
-                    startCall();
-                  }
-                }
-              }}
+            <div
               style={{
-                flex: 1,
-                padding: '10px 12px',
-                background: '#D91636',
-                color: '#fff',
-                border: 'none',
-                fontFamily: "'Space Grotesk'",
-                fontSize: 'clamp(12px, 1.2vw, 14px)',
-                fontWeight: 700,
-                letterSpacing: '.05em',
-                cursor: 'pointer',
-                borderRadius: 6,
+                width: '100%',
+                maxWidth: 360,
+                borderRadius: 12,
+                overflow: 'hidden',
+                boxShadow: '0 14px 34px rgba(0,0,0,0.65)',
               }}
             >
-              YES &#8594; VOICE ASSISTANT
-            </button>
-            <button
-              onClick={() => router.push('/')}
-              style={{
-                flex: 1,
-                padding: '10px 12px',
-                background: 'transparent',
-                color: 'var(--text-secondary)',
-                border: '1px solid var(--border-color)',
-                fontFamily: "'Space Grotesk'",
-                fontSize: 'clamp(12px, 1.2vw, 14px)',
-                fontWeight: 700,
-                letterSpacing: '.05em',
-                cursor: 'pointer',
-                borderRadius: 6,
-              }}
-            >
-              NO, FINISH
-            </button>
+              <DigitalTicketCard
+                ticket={ticket}
+                qrUrl={qrUrl}
+                receiptRef={receiptRef}
+                qrCaption="MediVERSE Official Digital Ticket"
+              />
+            </div>
           </div>
-        </div>
 
-        {/* Footer */}
-        <div
-          style={{
-            padding: 14,
-            borderTop: '1px solid var(--border-color)',
-            display: 'flex',
-            gap: 12,
-            background: 'var(--bg-main)',
-          }}
-        >
-          <button
-            onClick={handleDownload}
+          {/* RIGHT COLUMN: Summary, AI Voice Prompt & Clickable Actions */}
+          <div
             style={{
-              flex: 1,
-              padding: '12px',
-              background: 'transparent',
-              border: '1px solid var(--border-color)',
-              color: 'var(--text-primary)',
-              fontFamily: "'Space Grotesk'",
-              fontSize: 'clamp(13px, 1.3vw, 16px)',
-              fontWeight: 700,
-              letterSpacing: '.1em',
-              textTransform: 'uppercase',
-              cursor: 'pointer',
-              borderRadius: 8,
+              padding: '24px 28px',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: 18,
+              background: 'var(--bg-main)',
+              position: 'relative',
+              zIndex: 10,
             }}
           >
-            SAVE RECEIPT PDF
-          </button>
-          {ticket?.ticket_id && (
-            <>
-              <button
-                onClick={() => {
-                  window.open(getDoctorReceiptPdfUrl(ticket.ticket_id), '_blank');
-                }}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              {/* Summary Strip */}
+              <div
                 style={{
-                  padding: '12px 16px',
-                  borderRadius: '10px',
-                  border: '1px solid rgba(16, 185, 129, 0.45)',
-                  background: 'rgba(16, 185, 129, 0.14)',
-                  color: '#34d399',
-                  fontWeight: 700,
-                  fontSize: '12px',
-                  letterSpacing: '0.06em',
-                  cursor: 'pointer',
+                  padding: '16px 20px',
+                  borderRadius: 12,
+                  background: 'rgba(255,255,255,0.03)',
+                  border: '1px solid rgba(255,255,255,0.1)',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
                 }}
               >
-                {ticket.receipt_version && ticket.receipt_version > 1 ? `DOWNLOAD UPGRADED PDF (v${ticket.receipt_version})` : 'DOWNLOAD PDF'}
-              </button>
-              <button
-                onClick={() => {
-                  getTicketStatus(ticket.ticket_id).then((fresh) => setTicket(fresh)).catch(() => {});
-                }}
+                <div>
+                  <span
+                    style={{
+                      fontFamily: "'Space Grotesk'",
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: '#34c759',
+                      letterSpacing: '.12em',
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    {ticket.status || 'REGISTERED IN LIVE QUEUE'}
+                  </span>
+                  <h3
+                    style={{
+                      fontFamily: "'Bebas Neue'",
+                      fontSize: 32,
+                      color: '#fff',
+                      letterSpacing: '.05em',
+                      margin: '2px 0 0',
+                      lineHeight: 1,
+                    }}
+                  >
+                    {ticket.token_number} · {ticket.patient_name}
+                  </h3>
+                  <p
+                    style={{
+                      fontFamily: "'Space Grotesk'",
+                      fontSize: 13,
+                      color: 'rgba(255,255,255,0.68)',
+                      margin: '4px 0 0',
+                    }}
+                  >
+                    {ticket.department_name} • {ticket.doctor_name || 'Duty Specialist'} • {ticket.room_number}
+                  </p>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <span
+                    style={{
+                      fontFamily: "'Space Grotesk'",
+                      fontSize: 11,
+                      color: 'rgba(255,255,255,0.5)',
+                      letterSpacing: '.08em',
+                      textTransform: 'uppercase',
+                      display: 'block',
+                    }}
+                  >
+                    TOTAL BILL
+                  </span>
+                  <span style={{ fontFamily: "'Bebas Neue'", fontSize: 30, color: '#fff', letterSpacing: '.04em' }}>
+                    {formatPrice(ticket.total_fee || 0)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Voice Assistant Prompt on Right */}
+              <div
                 style={{
-                  padding: '12px 14px',
-                  borderRadius: '10px',
-                  border: '1px solid rgba(255, 255, 255, 0.18)',
-                  background: 'rgba(255, 255, 255, 0.06)',
-                  color: '#e5e7eb',
-                  fontWeight: 700,
-                  fontSize: '12px',
-                  letterSpacing: '0.06em',
-                  cursor: 'pointer',
+                  padding: '18px 20px',
+                  borderRadius: 12,
+                  background: 'linear-gradient(135deg, rgba(217, 22, 54, 0.14) 0%, rgba(217, 22, 54, 0.04) 100%)',
+                  border: '1px solid rgba(217, 22, 54, 0.35)',
                 }}
               >
-                REFRESH
-              </button>
-            </>
-          )}
-          <button
-            onClick={() => router.push('/queue-board')}
-            style={{
-              flex: 1,
-              padding: '12px',
-              background: '#D91636',
-              border: 'none',
-              color: '#fff',
-              fontFamily: "'Space Grotesk'",
-              fontSize: 'clamp(13px, 1.3vw, 16px)',
-              fontWeight: 700,
-              letterSpacing: '.1em',
-              textTransform: 'uppercase',
-              cursor: 'pointer',
-              borderRadius: 8,
-            }}
-          >
-            LIVE QUEUE
-          </button>
+                <p
+                  style={{
+                    fontFamily: "'Space Grotesk'",
+                    fontSize: 15,
+                    fontWeight: 700,
+                    color: 'var(--text-primary)',
+                    margin: '0 0 4px',
+                  }}
+                >
+                  Need help or directions? Proceed to AI Voice Assistant?
+                </p>
+                <p
+                  style={{
+                    fontFamily: "'Space Grotesk'",
+                    fontSize: 12,
+                    color: 'rgba(255,255,255,0.65)',
+                    margin: '0 0 14px',
+                  }}
+                >
+                  Get live directions to {ticket.room_number || 'your room'} or manual step-by-step guidance.
+                </p>
+                <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={handleOpenVoiceAssistant}
+                    style={{
+                      flex: 1.4,
+                      minWidth: 190,
+                      padding: '13px 16px',
+                      background: '#D91636',
+                      color: '#fff',
+                      border: 'none',
+                      fontFamily: "'Space Grotesk'",
+                      fontSize: 14,
+                      fontWeight: 700,
+                      letterSpacing: '.05em',
+                      cursor: 'pointer',
+                      borderRadius: 8,
+                      boxShadow: '0 6px 18px rgba(217, 22, 54, 0.35)',
+                    }}
+                  >
+                    YES &#8594; VOICE ASSISTANT
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => router.push('/')}
+                    style={{
+                      flex: 1,
+                      minWidth: 130,
+                      padding: '13px 16px',
+                      background: 'rgba(255,255,255,0.04)',
+                      color: 'rgba(255,255,255,0.88)',
+                      border: '1px solid rgba(255,255,255,0.22)',
+                      fontFamily: "'Space Grotesk'",
+                      fontSize: 14,
+                      fontWeight: 700,
+                      letterSpacing: '.05em',
+                      cursor: 'pointer',
+                      borderRadius: 8,
+                    }}
+                  >
+                    NO, FINISH
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom Action Grid on Right — Generous Clickable Targets */}
+            <div
+              style={{
+                paddingTop: 14,
+                borderTop: '1px solid rgba(255,255,255,0.1)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              {actionNote && (
+                <div
+                  style={{
+                    fontFamily: "'Space Grotesk'",
+                    fontSize: 12,
+                    color: '#34d399',
+                    textAlign: 'center',
+                  }}
+                >
+                  {actionNote}
+                </div>
+              )}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+                <button
+                  type="button"
+                  disabled={savingPdf}
+                  onClick={handleDownload}
+                  style={{
+                    padding: '13px 16px',
+                    background: 'rgba(255,255,255,0.06)',
+                    border: '1px solid rgba(255,255,255,0.24)',
+                    color: '#fff',
+                    fontFamily: "'Space Grotesk'",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    letterSpacing: '.08em',
+                    textTransform: 'uppercase',
+                    cursor: savingPdf ? 'wait' : 'pointer',
+                    borderRadius: 8,
+                  }}
+                >
+                  {savingPdf ? 'SAVING PDF...' : 'SAVE RECEIPT PDF'}
+                </button>
+                {serverPdfUrl && (
+                  <a
+                    href={serverPdfUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    download={`REKOV_Receipt_${ticket.token_number || ticket.ticket_id}.pdf`}
+                    style={{
+                      padding: '13px 16px',
+                      borderRadius: 8,
+                      border: '1px solid rgba(16, 185, 129, 0.5)',
+                      background: 'rgba(16, 185, 129, 0.16)',
+                      color: '#34d399',
+                      fontFamily: "'Space Grotesk'",
+                      fontWeight: 700,
+                      fontSize: 13,
+                      letterSpacing: '0.07em',
+                      textTransform: 'uppercase',
+                      cursor: 'pointer',
+                      textDecoration: 'none',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      textAlign: 'center',
+                    }}
+                  >
+                    {ticket.receipt_version && ticket.receipt_version > 1
+                      ? `DOWNLOAD UPGRADED PDF (v${ticket.receipt_version})`
+                      : 'DOWNLOAD PDF'}
+                  </a>
+                )}
+                {ticket?.ticket_id && (
+                  <button
+                    type="button"
+                    disabled={refreshing}
+                    onClick={handleRefresh}
+                    style={{
+                      padding: '13px 16px',
+                      borderRadius: 8,
+                      border: '1px solid rgba(255, 255, 255, 0.22)',
+                      background: 'rgba(255, 255, 255, 0.06)',
+                      color: '#e5e7eb',
+                      fontFamily: "'Space Grotesk'",
+                      fontWeight: 700,
+                      fontSize: 13,
+                      letterSpacing: '0.08em',
+                      textTransform: 'uppercase',
+                      cursor: refreshing ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {refreshing ? 'REFRESHING...' : 'REFRESH'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => router.push('/queue-board')}
+                  style={{
+                    padding: '13px 16px',
+                    background: '#D91636',
+                    border: 'none',
+                    color: '#fff',
+                    fontFamily: "'Space Grotesk'",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    letterSpacing: '.08em',
+                    textTransform: 'uppercase',
+                    cursor: 'pointer',
+                    borderRadius: 8,
+                    boxShadow: '0 6px 18px rgba(217, 22, 54, 0.35)',
+                  }}
+                >
+                  LIVE QUEUE
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

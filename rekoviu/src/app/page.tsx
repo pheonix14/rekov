@@ -46,7 +46,17 @@ export default function Home() {
     fetch(`${window.location.origin}/api/v1/local-node`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d?.active && d?.url) setLocalNodeUrl(d.url);
+        if (!d?.active || typeof d?.url !== 'string') return;
+        const clean = d.url.trim().replace(/\/+$/, '');
+        if (!clean.startsWith('https://')) return;
+        try {
+          const parsed = new URL(clean);
+          const selfOrigin = window.location.origin.replace(/\/+$/, '');
+          if (clean === selfOrigin || parsed.hostname.toLowerCase().endsWith('.onrender.com')) {
+            return;
+          }
+          setLocalNodeUrl(clean);
+        } catch {}
       })
       .catch(() => {});
   }, []);
@@ -114,7 +124,7 @@ export default function Home() {
       {localNodeUrl && (
         <div
           style={{
-            margin: '10px 24px 0',
+            margin: '76px 24px 0',
             padding: '12px 18px',
             borderRadius: 12,
             background: 'rgba(16, 185, 129, 0.14)',
@@ -125,6 +135,8 @@ export default function Home() {
             gap: 12,
             flexWrap: 'wrap',
             fontFamily: "'Space Grotesk', sans-serif",
+            position: 'relative',
+            zIndex: 20,
           }}
         >
           <div style={{ color: '#a7f3d0', fontSize: 13, fontWeight: 700 }}>
@@ -167,7 +179,7 @@ export default function Home() {
           </div>
         </div>
       )}
-      <div className="home-viewport">
+      <div className="home-viewport" style={localNodeUrl ? { paddingTop: 14, height: 'auto', minHeight: 'calc(100vh - 130px)' } : undefined}>
       
       {/* 3-Segment Layout */}
       <div

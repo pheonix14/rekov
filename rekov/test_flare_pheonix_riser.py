@@ -138,6 +138,32 @@ class TestHealthAndUnifiedServer(unittest.TestCase):
         self.assertEqual(client.get("/api/v1/health").status_code, 200)
         self.assertEqual(client.get("/api/v1/kiosk/departments").status_code, 200)
 
+    def test_local_node_ignores_render_self_origin_and_accepts_tunnel_heartbeat(self):
+        from fastapi.testclient import TestClient
+        import app.routers.health as health_mod
+        import connection.server as srv
+
+        health_mod._LOCAL_NODE_STATE["url"] = ""
+        health_mod._LOCAL_NODE_STATE["last_seen"] = 0.0
+        client = TestClient(srv.app)
+
+        with patch.dict(
+            os.environ,
+            {"RENDER": "true", "WHATSAPP_PUBLIC_URL": "https://rekov-6klc.onrender.com"},
+            clear=False,
+        ):
+            r_self = client.get("/api/v1/local-node")
+            self.assertEqual(r_self.status_code, 200)
+            self.assertFalse(r_self.json()["active"])
+            self.assertEqual(r_self.json()["url"], "")
+
+        client.post("/api/v1/local-node", json={"url": "https://demo-kiosk.trycloudflare.com", "active": True})
+        r_live = client.get("/api/v1/local-node")
+        self.assertEqual(r_live.status_code, 200)
+        self.assertTrue(r_live.json()["active"])
+        self.assertEqual(r_live.json()["url"], "https://demo-kiosk.trycloudflare.com")
+        client.post("/api/v1/local-node", json={"url": "", "active": False})
+
     def test_rekov_main_also_exposes_root_health_and_connection_server_has_awake_keeper(self):
         from fastapi.testclient import TestClient
         import importlib.util
