@@ -59,6 +59,14 @@ export const ReceptionistMiniQwenChat: React.FC<ReceptionistMiniQwenChatProps> =
     return () => window.removeEventListener('open-qwen-mini-chat', onOpen);
   }, []);
 
+  useEffect(() => {
+    if (inline || typeof document === 'undefined') return;
+    document.body.classList.toggle('ai-mini-chat-open', isOpen);
+    return () => {
+      document.body.classList.remove('ai-mini-chat-open');
+    };
+  }, [isOpen, inline]);
+
   const handleSignOutClick = () => {
     if (onSignOut) {
       onSignOut();
@@ -70,7 +78,7 @@ export const ReceptionistMiniQwenChat: React.FC<ReceptionistMiniQwenChatProps> =
       localStorage.removeItem('user_id');
       localStorage.removeItem('user_name');
     } catch {}
-    window.dispatchEvent(new Event('mediverse-role-change'));
+    window.dispatchEvent(new Event('rekov-role-change'));
     window.location.href = '/';
   };
 

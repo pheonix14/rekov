@@ -1,7 +1,7 @@
 """
 tgbot
 =====
-Full MediVERSE Telegram Bot package supporting guided patient check-in,
+Full REKOV Telegram Bot package supporting guided patient check-in,
 clinical triage & Qwen advice, voice transcription, medical document photo/PDF
 uploads, interactive inline keyboards, and live QR/PDF receipt delivery.
 """

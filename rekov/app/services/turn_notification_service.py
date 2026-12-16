@@ -1,7 +1,7 @@
 """
 rekov/app/services/turn_notification_service.py
 ===============================================
-Unified omnichannel turn alert dispatcher for MediVERSE Queue.
+Unified omnichannel turn alert dispatcher for REKOV Queue.
 Sends notifications over BOTH WhatsApp and Telegram whenever a patient's
 turn arrives (NOW_CALLING), is upcoming (~5 mins), or steps back to #2.
 """

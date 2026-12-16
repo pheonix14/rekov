@@ -1,7 +1,7 @@
 """
 rekov/app/core/database.py
 ==========================
-Pure-CSV Database Layer for MediVERSE / Rekov.
+Pure-CSV Database Layer for REKOV / Rekov.
 All structured runtime tables live as atomic UTF-8 `.csv` files inside DATA_DIR
 (`tickets.csv`, `mobile_sessions.csv`, `bot_sessions.csv`, `whatsapp_sessions.csv`,
 `doctor_credentials.csv`) alongside catalog CSVs (`doctors.csv`, `departments.csv`,

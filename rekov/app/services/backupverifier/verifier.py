@@ -51,10 +51,10 @@ BACKUP_DIR = str(get_backup_dir())
 STATE_CSV_FILE = str(get_workspace_root() / "data" / "backupverifier_state.csv")
 
 CSV_TABLE_MAP: Dict[str, str] = {
-    "doctors.csv": "doctors",
-    "departments.csv": "departments",
-    "patients.csv": "patients",
-    "schedules.csv": "schedules",
+    "doctors.csv": "rekov_doctors",
+    "departments.csv": "rekov_departments",
+    "patients.csv": "rekov_patients",
+    "schedules.csv": "rekov_schedules",
 }
 
 load_dotenv()
@@ -156,8 +156,9 @@ class BackupVerifier:
         headers, rows = read_csv_rows(csv_path)
         if not rows:
             return
+        from app.services.storage_service import sb_table
         try:
-            result = client.table(table).select("id", count="exact").limit(1).execute()
+            result = sb_table(client, table).select("id", count="exact").limit(1).execute()
             count = result.count if result.count is not None else len(result.data or [])
         except Exception as e:
             logger.warning(f"[{table}] Could not check row count: {e}")
@@ -167,11 +168,12 @@ class BackupVerifier:
             logger.info(f"[{table}] Supabase is empty — seeding {len(rows)} rows from {csv_file}")
             try:
                 for i in range(0, len(rows), 100):
-                    client.table(table).upsert(rows[i : i + 100], on_conflict="id").execute()
+                    sb_table(client, table).upsert(rows[i : i + 100], on_conflict="id").execute()
             except Exception as e:
                 logger.error(f"[{table}] Seed failed: {e}")
 
     def _push_csv_to_supabase(self, client, csv_file: str, table: str) -> str:
+        from app.services.storage_service import sb_table
         csv_path = _resolve_catalog_csv_path(csv_file)
         current_hash = md5_file(csv_path)
         if not current_hash or current_hash == self.state.get(f"hash_{csv_file}", ""):
@@ -184,7 +186,7 @@ class BackupVerifier:
         logger.info(f"[{table}] CSV edited offline — pushing {len(rows)} rows to Supabase")
         try:
             for i in range(0, len(rows), 100):
-                client.table(table).upsert(rows[i : i + 100], on_conflict="id").execute()
+                sb_table(client, table).upsert(rows[i : i + 100], on_conflict="id").execute()
             self.state[f"hash_{csv_file}"] = current_hash
             return f"pushed_{len(rows)}"
         except Exception as e:
@@ -192,12 +194,13 @@ class BackupVerifier:
             return "push_error"
 
     def _pull_supabase_to_csv(self, client, csv_file: str, table: str) -> str:
+        from app.services.storage_service import sb_table
         csv_path = _resolve_catalog_csv_path(csv_file)
         headers, local_rows = read_csv_rows(csv_path)
         local_ids = {row.get("id") for row in local_rows if row.get("id")}
 
         try:
-            remote_rows = (client.table(table).select("*").execute()).data or []
+            remote_rows = (sb_table(client, table).select("*").execute()).data or []
         except Exception as e:
             logger.warning(f"[{table}] Could not pull from Supabase: {e}")
             return "pull_error"

@@ -189,7 +189,7 @@ function ReceiptContent() {
             cursor: 'pointer',
           }}
         >
-          GO TO MEDIVERSE HOME
+          GO TO REKOV HOME
         </button>
       </div>
     );
@@ -199,13 +199,16 @@ function ReceiptContent() {
 
   return (
     <div
+      className="receipt-page-wrapper"
       style={{
         minHeight: '100vh',
         display: 'flex',
+        flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '24px 16px',
+        padding: '84px 16px 28px',
         background: 'rgba(0,0,0,0.92)',
+        position: 'relative',
       }}
     >
       <style>{`
@@ -213,6 +216,28 @@ function ReceiptContent() {
           display: grid;
           grid-template-columns: minmax(320px, 400px) 1fr;
           align-items: stretch;
+        }
+        .receipt-back-home-wrap {
+          position: fixed;
+          top: 80px;
+          left: 24px;
+          z-index: 40;
+        }
+        @media (max-width: 1320px) {
+          .receipt-back-home-wrap {
+            position: static;
+            width: min(960px, 96vw);
+            display: flex;
+            justify-content: flex-start;
+            margin-bottom: 14px;
+          }
+        }
+        body.ai-chat-open .receipt-back-home-wrap {
+          position: static;
+          width: 100%;
+          display: flex;
+          justify-content: flex-start;
+          margin-bottom: 12px;
         }
         @media (max-width: 820px) {
           .receipt-page-grid {
@@ -224,6 +249,33 @@ function ReceiptContent() {
           }
         }
       `}</style>
+      <div className="receipt-back-home-wrap">
+        <button
+          type="button"
+          onClick={() => router.push('/')}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '11px 18px',
+            borderRadius: 12,
+            border: '1px solid rgba(255,255,255,0.22)',
+            background: 'rgba(18, 20, 26, 0.92)',
+            color: '#fff',
+            fontFamily: "'Space Grotesk'",
+            fontSize: 13,
+            fontWeight: 700,
+            letterSpacing: '.08em',
+            textTransform: 'uppercase',
+            cursor: 'pointer',
+            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.55)',
+            backdropFilter: 'blur(14px)',
+          }}
+        >
+          <span>&#8592;</span>
+          <span>BACK TO HOME</span>
+        </button>
+      </div>
       <div
         style={{
           background: '#0b0c10',
@@ -310,7 +362,7 @@ function ReceiptContent() {
                 ticket={ticket}
                 qrUrl={qrUrl}
                 receiptRef={receiptRef}
-                qrCaption="MediVERSE Official Digital Ticket"
+                qrCaption="REKOV Official Digital Ticket"
               />
             </div>
           </div>
@@ -321,7 +373,7 @@ function ReceiptContent() {
               padding: '24px 28px',
               display: 'flex',
               flexDirection: 'column',
-              justifyContent: 'space-between',
+              justifyContent: 'flex-start',
               gap: 18,
               background: 'var(--bg-main)',
               position: 'relative',

@@ -156,10 +156,10 @@ def _ping_supabase(url: str, key: str) -> tuple[bool, int, str]:
     if not url or not key:
         return False, 0, "Supabase URL or key not configured"
 
-    # Probe Supabase REST root first, then public table endpoint for sb_publishable_* keys
+    # Probe Supabase REST root first, then public rekov_departments table endpoint for sb_publishable_* keys
     for ping_url, ok_codes in (
         (f"{url}/rest/v1/", (200, 204, 406)),
-        (f"{url}/rest/v1/departments?select=id&limit=1", (200, 204)),
+        (f"{url}/rest/v1/rekov_departments?select=id&limit=1", (200, 204)),
     ):
         try:
             req = urllib.request.Request(

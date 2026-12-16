@@ -1508,7 +1508,7 @@ def generate_voice_response(
         "hy", "yo", "sup", "namaste", "namaskar", "namaskaram", "pranam", "salam", "salaam",
         "assalamualaikum", "adaab", "vanakkam", "hola", "bonjour", "greetings", "welcome",
         "good", "morning", "afternoon", "evening", "night", "day", "there", "assistant",
-        "ritmo", "mediverse", "ji", "sir", "madam", "bro",
+        "ritmo", "rekov", "ji", "sir", "madam", "bro",
         "नमस्ते", "नमस्कार", "हेलो", "हाय", "प्रणाम",
     }
     if pending_stage != "COLLECT_NAME" and (
@@ -1886,7 +1886,7 @@ def generate_voice_response(
             return _reply_and_save(
                 sid,
                 history,
-                f"MediVERSE Hospital has {len(departments)} departments: {dept_names}. Click Ask to Qwen anytime if you need AI help comparing options.",
+                f"REKOV Hospital has {len(departments)} departments: {dept_names}. Click Ask to Qwen anytime if you need AI help comparing options.",
                 backend="simple:catalog-departments",
             )
         if matched_dept or any(k in raw_user_lower for k in ("doctor", "doctors", "fee", "fees", "cost", "wait")):

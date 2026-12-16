@@ -47,10 +47,10 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
     const syncRole = () => setStaffRole(readStaffRole(pathname));
     syncRole();
     window.addEventListener('storage', syncRole);
-    window.addEventListener('mediverse-role-change', syncRole);
+    window.addEventListener('rekov-role-change', syncRole);
     return () => {
       window.removeEventListener('storage', syncRole);
-      window.removeEventListener('mediverse-role-change', syncRole);
+      window.removeEventListener('rekov-role-change', syncRole);
     };
   }, [pathname]);
 
@@ -73,7 +73,7 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
     if (savedCurrency) setCurrency(savedCurrency);
 
     const apiUrl = getApiUrl();
-    const savedMode = localStorage.getItem('MediVERSE_ai_mode') as 'local' | 'huggingface' | 'simple' | null;
+    const savedMode = localStorage.getItem('REKOV_ai_mode') as 'local' | 'huggingface' | 'simple' | null;
     if (savedMode && ['local', 'huggingface', 'simple'].includes(savedMode)) {
       setAiMode(savedMode);
     }
@@ -83,12 +83,12 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
       .then(d => {
         if (d?.mode && ['local', 'huggingface', 'simple'].includes(d.mode)) {
           setAiMode(d.mode);
-          localStorage.setItem('MediVERSE_ai_mode', d.mode);
+          localStorage.setItem('REKOV_ai_mode', d.mode);
         }
       })
       .catch(() => {});
 
-    const savedListen = localStorage.getItem('MediVERSE_listen_24_7');
+    const savedListen = localStorage.getItem('REKOV_listen_24_7');
     if (savedListen !== null) {
       setListen247(savedListen === 'true');
     }
@@ -97,8 +97,8 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
       .then(d => {
         if (typeof d?.enabled === 'boolean') {
           setListen247(d.enabled);
-          localStorage.setItem('MediVERSE_listen_24_7', String(d.enabled));
-          window.dispatchEvent(new CustomEvent('mediverse-listen-247-change', { detail: { enabled: d.enabled } }));
+          localStorage.setItem('REKOV_listen_24_7', String(d.enabled));
+          window.dispatchEvent(new CustomEvent('rekov-listen-247-change', { detail: { enabled: d.enabled } }));
         }
       })
       .catch(() => {});
@@ -167,8 +167,8 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
 
   const handleAiModeChange = (mode: 'local' | 'huggingface' | 'simple') => {
     setAiMode(mode);
-    localStorage.setItem('MediVERSE_ai_mode', mode);
-    window.dispatchEvent(new CustomEvent('mediverse-ai-mode-change', { detail: { mode } }));
+    localStorage.setItem('REKOV_ai_mode', mode);
+    window.dispatchEvent(new CustomEvent('rekov-ai-mode-change', { detail: { mode } }));
     const apiUrl = getApiUrl();
     fetch(`${apiUrl}/settings/ai_mode`, {
       method: 'PUT',
@@ -180,8 +180,8 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
   const handleListen247Toggle = () => {
     const next = !listen247;
     setListen247(next);
-    localStorage.setItem('MediVERSE_listen_24_7', String(next));
-    window.dispatchEvent(new CustomEvent('mediverse-listen-247-change', { detail: { enabled: next } }));
+    localStorage.setItem('REKOV_listen_24_7', String(next));
+    window.dispatchEvent(new CustomEvent('rekov-listen-247-change', { detail: { enabled: next } }));
     const apiUrl = getApiUrl();
     fetch(`${apiUrl}/settings/listen_247`, {
       method: 'PUT',

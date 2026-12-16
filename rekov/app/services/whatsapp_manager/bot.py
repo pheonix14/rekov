@@ -3,7 +3,7 @@ rekov/app/services/whatsapp_manager/bot.py
 ==========================================
 Reusable Omnichannel / WhatsApp Chatbot Bridge.
 
-Preserves and wraps the exact core MediVERSE chatbot state machine
+Preserves and wraps the exact core REKOV chatbot state machine
 (`voice_service.generate_voice_response` + `intake_flow.handle_guided_intake`)
 so incoming WAHA / WhatsApp webhook messages can reuse the full registration,
 multi-word name & surname extraction, phone collection, symptom triage, doctor
@@ -218,7 +218,7 @@ def reset_whatsapp_bot_session(phone_or_chat_id: str, lang: str = "en", requeste
         quick_replies=res.get("quick_replies") if isinstance(res.get("quick_replies"), list) else None,
         intake_stage=str(res.get("intake_stage") or "MAIN_MENU"),
     )
-    greeting = f"Chat Reg ID: *{reg_id}*\n\n{base_reply}" if base_reply else f"Chat Reg ID: *{reg_id}*\nHello! Welcome to MediVERSE Hospital!"
+    greeting = f"Chat Reg ID: *{reg_id}*\n\n{base_reply}" if base_reply else f"Chat Reg ID: *{reg_id}*\nHello! Welcome to REKOV Hospital!"
     greeting = ensure_welcome_greeting_text(greeting, lang=lang)
     avatar_path = get_ai_avatar_path()
     return {
@@ -277,7 +277,7 @@ def handle_whatsapp_bot_message(
     lang: str = "auto",
 ) -> Dict[str, Any]:
     """
-    Process an incoming WhatsApp text message through the shared MediVERSE chatbot engine,
+    Process an incoming WhatsApp text message through the shared REKOV chatbot engine,
     generating and tracking a managed WhatsApp Registration ID per registration session.
     """
     chat_key = _extract_wa_digits(phone_or_chat_id) or re.sub(r"[^a-zA-Z0-9_-]", "", str(phone_or_chat_id or "guest"))

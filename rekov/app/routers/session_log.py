@@ -47,6 +47,7 @@ def _try_supabase(row: dict) -> bool:
             get_supabase_client,
             is_supabase_reachable,
             resolve_supabase_credentials,
+            sb_table,
         )
         url, key = resolve_supabase_credentials()
         if not (url and key and is_supabase_reachable(url)):
@@ -54,7 +55,7 @@ def _try_supabase(row: dict) -> bool:
         client = get_supabase_client()
         if client is None:
             return False
-        client.table("session_events").insert({
+        sb_table(client, "session_events").insert({
             "ts":         row["ts"],
             "session_id": row["session_id"],
             "event_type": row["event_type"],
@@ -136,12 +137,13 @@ def get_session_history(session_id: str):
             get_supabase_client,
             is_supabase_reachable,
             resolve_supabase_credentials,
+            sb_table,
         )
         url, key = resolve_supabase_credentials()
         if url and key and is_supabase_reachable(url):
             client = get_supabase_client()
             if client is not None:
-                res = client.table("session_events").select("*").eq("session_id", session_id).order("ts").execute()
+                res = sb_table(client, "session_events").select("*").eq("session_id", session_id).order("ts").execute()
                 if res.data:
                     return SessionHistoryResponse(
                         session_id=session_id,

@@ -723,7 +723,7 @@ def _generate_staff_desk_pdf(ticket: QueueTicket, title: str, filepath: str) -> 
     pdf.set_xy(10, 6)
     pdf.cell(0, 8, _latin_safe(heading), align="C", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("helvetica", "", 11)
-    pdf.cell(0, 7, "MediVERSE Hospital Desk & Kiosk Copy", align="C", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 7, "REKOV Hospital Desk & Kiosk Copy", align="C", new_x="LMARGIN", new_y="NEXT")
     pdf.set_y(34)
 
     qr_path = ensure_ticket_qr_png(ticket)
@@ -794,7 +794,7 @@ def generate_receipts(ticket: QueueTicket) -> tuple[str, str]:
 
     _generate_customer_card_pdf(ticket, user_path)
     render_receipt_card_png(ticket, card_path)
-    _generate_staff_desk_pdf(ticket, "MediVERSE Receipt - Staff / Desk Copy", our_path)
+    _generate_staff_desk_pdf(ticket, "REKOV Receipt - Staff / Desk Copy", our_path)
 
     return user_path, our_path
 
@@ -810,7 +810,7 @@ def ensure_receipt_card_png(ticket: QueueTicket | dict, *, force_refresh: bool =
     tid = str(t_schema.ticket_id or "").strip()
     token = str(t_schema.token_number or tid).strip()
     safe_token = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in (token or tid))
-    filename = f"MediVERSE_Receipt_{safe_token}.png"
+    filename = f"REKOV_Receipt_{safe_token}.png"
     card_path = os.path.join(USER_DIR, f"{tid}_card.png")
 
     if not force_refresh and os.path.isfile(card_path) and os.path.getsize(card_path) > 0:
@@ -837,7 +837,7 @@ def ensure_user_receipt_pdf(ticket: QueueTicket | dict, *, force_refresh: bool =
     token = str(t_schema.token_number or tid).strip()
     user_path = os.path.join(USER_DIR, f"{tid}_user.pdf")
     safe_token = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in (token or tid))
-    filename = f"MediVERSE_Receipt_{safe_token}.pdf"
+    filename = f"REKOV_Receipt_{safe_token}.pdf"
 
     if not force_refresh and os.path.isfile(user_path) and os.path.getsize(user_path) > 0:
         return user_path, filename

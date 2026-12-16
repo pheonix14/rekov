@@ -23,11 +23,11 @@ export const VoiceAIOverlay: React.FC = () => {
 
     checkRole();
     window.addEventListener('storage', checkRole);
-    window.addEventListener('mediverse-role-change', checkRole);
+    window.addEventListener('rekov-role-change', checkRole);
     window.addEventListener('focus', checkRole);
     return () => {
       window.removeEventListener('storage', checkRole);
-      window.removeEventListener('mediverse-role-change', checkRole);
+      window.removeEventListener('rekov-role-change', checkRole);
       window.removeEventListener('focus', checkRole);
     };
   }, [pathname]);
@@ -52,6 +52,15 @@ export const VoiceAIOverlay: React.FC = () => {
       window.removeEventListener('toggle-voice-overlay', handleToggle);
     };
   }, [isReceptionist, isDoctor]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const panelOpen = !isReceptionist && !isDoctor && isExpanded;
+    document.body.classList.toggle('ai-chat-open', panelOpen);
+    return () => {
+      document.body.classList.remove('ai-chat-open');
+    };
+  }, [isExpanded, isReceptionist, isDoctor]);
 
   if (isDoctor) {
     return null;

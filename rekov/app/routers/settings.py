@@ -61,7 +61,7 @@ def _verify_hf_token_direct(token: str) -> dict:
         url,
         headers={
             "Authorization": f"Bearer {token}",
-            "User-Agent": "MediVERSE-System/1.0"
+            "User-Agent": "REKOV-System/1.0"
         }
     )
     try:
@@ -296,7 +296,7 @@ class WahaConfigUpdate(BaseModel):
 
 class WahaTestRequest(BaseModel):
     phone_number: str
-    message: str = "Hello from Rekov MediVERSE! WAHA WhatsApp integration is working."
+    message: str = "Hello from REKOV! WAHA WhatsApp integration is working."
 
 
 @router.get("/waha")
@@ -339,26 +339,31 @@ def test_waha_dm(body: WahaTestRequest):
     return send_whatsapp_dm(body.phone_number, body.message)
 
 
-# ── Unified Cloud & API Keys Vault (no external provider brand exposed) ──────
+# ── Unified Cloud & API Keys Vault (Supabase creds live in Render Secrets; all other keys live in Supabase `rekov_keys`) ──
 _VAULT_KEY_DEFS = [
-    # Cloud Database Project Endpoints & Keys
-    ("cloud_url", "SUPABASE_URL", "Cloud Project URL", "cloud_db", False),
-    ("cloud_anon_key", "SUPABASE_KEY", "Publishable / Client Key", "cloud_db", True),
-    ("cloud_service_key", "SUPABASE_SERVICE_KEY", "Service Role Secret Key", "cloud_db", True),
-    # AI / LLM Providers
+    # Cloud Database Project Endpoints & Keys (Render Secrets ONLY)
+    ("cloud_url", "SUPABASE_URL", "Cloud Project URL (Render Secret)", "cloud_db", False),
+    ("cloud_anon_key", "SUPABASE_KEY", "Publishable / Client Key (Render Secret)", "cloud_db", True),
+    ("cloud_service_key", "SUPABASE_SERVICE_KEY", "Service Role Secret Key (Render Secret)", "cloud_db", True),
+    # AI / LLM Providers (Stored in Supabase `rekov_keys`)
     ("ai_mode", "ai_mode", "Active AI Mode", "ai", False),
     ("hf_token", "hf_token", "Hugging Face Inference Token", "ai", True),
     ("openai_api_key", "OPENAI_API_KEY", "OpenAI API Key", "ai", True),
     ("openai_model", "OPENAI_MODEL", "OpenAI Model", "ai", False),
     ("groq_api_key", "GROQ_API_KEY", "Groq Cloud API Key", "ai", True),
     ("groq_model", "GROQ_MODEL", "Groq Model", "ai", False),
+    ("gemini_api_key", "GEMINI_API_KEY", "Google Gemini API Key", "ai", True),
     ("openrouter_api_key", "OPENROUTER_API_KEY", "OpenRouter API Key", "ai", True),
     ("openrouter_model", "OPENROUTER_MODEL", "OpenRouter Model", "ai", False),
     ("ollama_url", "OLLAMA_URL", "Local Ollama URL", "ai", False),
     ("ollama_model", "OLLAMA_MODEL", "Local Ollama Model", "ai", False),
-    # Voice & Messaging
+    # Voice & Messaging (Stored in Supabase `rekov_keys`)
     ("elevenlabs_api_key", "ELEVENLABS_API_KEY", "ElevenLabs Voice Key", "voice", True),
     ("elevenlabs_voice_id", "ELEVENLABS_VOICE_ID", "ElevenLabs Voice ID", "voice", False),
+    ("telegram_bot_token", "TELEGRAM_BOT_TOKEN", "Telegram Bot Token", "messaging", True),
+    ("wasender_api_key", "WASENDERAPI_KEY", "WaSender API Key (Primary / Comma-Separated Backups)", "messaging", True),
+    ("wasender_api_key_backup", "WASENDER_API_KEY_BACKUP", "WaSender API Key (Backup)", "messaging", True),
+    ("whatsapp_bot_phone", "WHATSAPP_BOT_PHONE", "WhatsApp Bot Phone", "messaging", False),
     ("waha_enabled", "WAHA_ENABLED", "WhatsApp Gateway Enabled", "messaging", False),
     ("waha_base_url", "WAHA_BASE_URL", "WhatsApp Gateway URL", "messaging", False),
     ("waha_api_key", "WAHA_API_KEY", "WhatsApp Gateway Key", "messaging", True),
@@ -412,9 +417,13 @@ def _is_real_configured(val: str) -> bool:
 
 @router.get("/api-vault")
 def get_api_vault(request: Request):
-    """Return Cloud/AI configuration for Receptionist Settings UI, keeping non-HF secrets masked."""
+    """Return Cloud/AI configuration for Receptionist Settings UI (non-Supabase keys backed by `rekov_keys`)."""
     _require_receptionist(request)
+    from app.services.keys_vault import is_supabase_secret_name, load_keys_from_supabase
     from app.services.sync_service import _is_supabase_reachable
+
+    # Pull latest keys from Supabase `rekov_keys` if connected
+    vault_loaded = load_keys_from_supabase(force=False)
 
     entries = {}
     for ui_id, cfg_key, label, group, is_secret in _VAULT_KEY_DEFS:
@@ -429,12 +438,16 @@ def get_api_vault(request: Request):
             "can_reveal": ui_id == "hf_token",
             "value": val if can_reveal else "",
             "configured": _is_real_configured(val),
+            "storage": "render_secrets" if is_supabase_secret_name(cfg_key) else "supabase:rekov_keys",
         }
 
     cloud_url = entries["cloud_url"]["value"]
     return {
         "project_ref": cloud_url.split("//")[-1].split(".")[0] if cloud_url else "local-node",
         "config_path": getattr(settings, "CONFIG_PATH", None) or "config.json",
+        "vault_table": "rekov_keys",
+        "secrets_mode": "supabase_only_in_env",
+        "rekov_keys_loaded": len(vault_loaded),
         "cloud_reachable": _is_supabase_reachable(cloud_url),
         "entries": entries,
     }
@@ -468,10 +481,16 @@ def update_api_vault(body: ApiVaultUpdateRequest, request: Request):
             save_config_key(cfg_key, val_str)
         if cfg_key in ("SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_KEY"):
             cloud_changed = True
-        if cfg_key in ("hf_token", "ai_mode", "OPENAI_API_KEY", "OPENAI_MODEL", "GROQ_API_KEY", "GROQ_MODEL", "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OLLAMA_URL", "OLLAMA_MODEL"):
+        if cfg_key in ("hf_token", "ai_mode", "OPENAI_API_KEY", "OPENAI_MODEL", "GROQ_API_KEY", "GROQ_MODEL", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OLLAMA_URL", "OLLAMA_MODEL"):
             ai_changed = True
         if cfg_key in ("ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID"):
             tts_changed = True
+        if cfg_key == "TELEGRAM_BOT_TOKEN" and val_str:
+            try:
+                from tgbot import start_telegram_bot_if_configured
+                start_telegram_bot_if_configured()
+            except Exception:
+                pass
 
     if cloud_changed:
         try:
@@ -512,7 +531,7 @@ def test_api_vault_provider(body: ApiVaultTestRequest, request: Request):
 
     if prov == "cloud_db":
         target_url = (body.url or _read_vault_value("SUPABASE_URL")).strip().rstrip("/")
-        target_key = token or _read_vault_value("SUPABASE_KEY")
+        target_key = token or _read_vault_value("SUPABASE_SERVICE_KEY") or _read_vault_value("SUPABASE_KEY")
         if not _is_real_configured(target_url) or not _is_real_configured(target_key):
             return {"ok": False, "status": "empty", "detail": "Cloud URL or Client Key missing"}
         try:
@@ -521,8 +540,18 @@ def test_api_vault_provider(body: ApiVaultTestRequest, request: Request):
                 headers={"apikey": target_key, "Authorization": f"Bearer {target_key}"},
             )
             with urllib.request.urlopen(req, timeout=5) as resp:
-                return {"ok": 200 <= resp.status < 300, "status": "valid", "detail": f"Cloud REST gateway active (HTTP {resp.status})"}
+                return {"ok": 200 <= resp.status < 300, "status": "valid", "detail": f"Cloud REST gateway active (HTTP {resp.status}, prefix rekov_*)"}
         except urllib.error.HTTPError as he:
+            if he.code == 401:
+                try:
+                    probe = urllib.request.Request(
+                        f"{target_url}/rest/v1/rekov_departments?select=id&limit=1",
+                        headers={"apikey": target_key, "Authorization": f"Bearer {target_key}"},
+                    )
+                    with urllib.request.urlopen(probe, timeout=5) as pr:
+                        return {"ok": 200 <= pr.status < 300, "status": "valid", "detail": f"Cloud REST active (rekov_departments HTTP {pr.status})"}
+                except Exception:
+                    pass
             return {"ok": False, "status": "invalid" if he.code in (401, 403) else "error", "detail": f"HTTP {he.code} from cloud gateway"}
         except Exception as exc:
             return {"ok": False, "status": "error", "detail": f"Unreachable: {exc}"}
@@ -543,7 +572,7 @@ def test_api_vault_provider(body: ApiVaultTestRequest, request: Request):
         if not key_val:
             return {"ok": False, "status": "empty", "detail": f"No {prov.upper()} key configured"}
         try:
-            req = urllib.request.Request(models_url, headers={"Authorization": f"Bearer {key_val}", "User-Agent": "MediVERSE/1.0"})
+            req = urllib.request.Request(models_url, headers={"Authorization": f"Bearer {key_val}", "User-Agent": "REKOV/1.0"})
             with urllib.request.urlopen(req, timeout=6) as resp:
                 return {"ok": resp.status == 200, "status": "valid", "detail": f"Verified active ({prov.upper()} HTTP {resp.status})"}
         except urllib.error.HTTPError as he:

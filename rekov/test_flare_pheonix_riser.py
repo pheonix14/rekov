@@ -55,8 +55,18 @@ class TestOptionalImportsAndPackaging(unittest.TestCase):
             for m, v in saved.items():
                 if v is None:
                     sys.modules.pop(m, None)
+                    if "." in m:
+                        parent_name, child_attr = m.rsplit(".", 1)
+                        parent_mod = sys.modules.get(parent_name)
+                        if parent_mod is not None and hasattr(parent_mod, child_attr):
+                            delattr(parent_mod, child_attr)
                 else:
                     sys.modules[m] = v
+                    if "." in m:
+                        parent_name, child_attr = m.rsplit(".", 1)
+                        parent_mod = sys.modules.get(parent_name)
+                        if parent_mod is not None:
+                            setattr(parent_mod, child_attr, v)
 
     def test_dockerfile_copies_awake_and_requirements_has_runtime_deps(self):
         df = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
@@ -80,6 +90,7 @@ class TestHealthAndUnifiedServer(unittest.TestCase):
                 patch.object(srv, "start_backup_verifier", lambda: None),
                 patch.object(srv, "start_rss_scheduler", lambda: None),
                 patch("app.services.ai_voice.stt_service.get_vosk_model", lambda: None),
+                patch("app.services.ai_voice.stt_service._mark_vosk_shutdown", lambda: None),
                 patch("app.services.ai_voice.llm_brain.warm_llm_async", lambda delay_s=1.0: None),
                 patch("awake.keeper._ping_supabase", return_value=(True, 12, "HTTP 200 (12ms)")),
                 patch("awake.keeper._ping_render", return_value=(True, 18, "HTTP 200 /health (18ms)")),
@@ -274,12 +285,12 @@ class TestBotWelcomeBackupNotice(unittest.TestCase):
     def test_append_backup_wake_notice_en_hi_and_idempotent(self):
         from rekovbot.brand_assets import append_backup_wake_notice, ensure_welcome_greeting_text
 
-        msg = ensure_welcome_greeting_text("Welcome to MediVERSE", lang="en")
+        msg = ensure_welcome_greeting_text("Welcome to REKOV", lang="en")
         self.assertIn("If I don't reply in 2 minutes, click to awake me up: https://rekov-1yeg.onrender.com", msg)
         msg_twice = append_backup_wake_notice(msg, lang="en")
         self.assertEqual(msg_twice.count("https://rekov-1yeg.onrender.com"), 1)
 
-        msg_hi = ensure_welcome_greeting_text("MediVERSE में आपका स्वागत है", lang="hi")
+        msg_hi = ensure_welcome_greeting_text("REKOV में आपका स्वागत है", lang="hi")
         self.assertIn("https://rekov-1yeg.onrender.com", msg_hi)
         self.assertIn("2 मिनट", msg_hi)
 
@@ -335,7 +346,7 @@ class TestBotWelcomeBackupNotice(unittest.TestCase):
             send_reply=False,
         )
         self.assertEqual(tg_preserved.get("backend"), "scripted:session-preserved")
-        self.assertNotIn("Welcome to MediVERSE", tg_preserved["reply"])
+        self.assertNotIn("Welcome to REKOV", tg_preserved["reply"])
 
         wa_reset = reset_whatsapp_bot_session("919999000011", lang="en")
         self.assertIn("If I don't reply in 2 minutes, click to awake me up: https://rekov-1yeg.onrender.com", wa_reset["reply"])

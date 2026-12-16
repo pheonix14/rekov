@@ -1,7 +1,7 @@
 """
 rekov/app/services/ai_voice/llm_brain.py
 ========================================
-Real Hybrid Neural AI Engine for RITMO (MediVERSE Hospital Assistant).
+Real Hybrid Neural AI Engine for RITMO (REKOV Hospital Assistant).
 
 Inference Priority Cascade:
   1. Local Ollama server (`http://localhost:11434`) if running
@@ -350,7 +350,7 @@ def build_rag_system_prompt(
     dept_lookup = {d.get("id"): d.get("name") for d in departments}
 
     lines = [
-        "You are RITMO, MediVERSE Hospital's AI Receptionist.",
+        "You are RITMO, REKOV Hospital's AI Receptionist.",
         "Live on-duty doctors, rooms, wait times, and fees are listed below. Answer in 1-2 short complete sentences naming the real doctor, room, wait time, and Rs fee, and ask if they want to book.",
     ]
 

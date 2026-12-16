@@ -209,7 +209,7 @@ export const VoiceAIMicButton: React.FC<VoiceAIMicButtonProps> = ({ onExpand }) 
         >
           <img
             src="/ai-avatar.jpg"
-            alt="MediVERSE AI"
+            alt="REKOV AI"
             style={{
               width: '100%',
               height: '100%',

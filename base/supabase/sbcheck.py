@@ -263,8 +263,8 @@ def check_reachability(creds: dict, log: SBLogger) -> dict:
             print(ok(f"REST endpoint alive  (HTTP {e.code} = normal Supabase response)"))
         elif e.code == 401:
             # New/hardened Supabase projects restrict root OpenAPI schema listing (/rest/v1/) for anon/publishable keys;
-            # probe an actual public table endpoint before concluding the key is rejected.
-            probe_url = base_url + "/rest/v1/departments?select=id&limit=1"
+            # probe an actual public REKOV table endpoint before concluding the key is rejected.
+            probe_url = base_url + "/rest/v1/rekov_departments?select=id&limit=1"
             try:
                 t1 = time.time()
                 with urllib.request.urlopen(urllib.request.Request(probe_url, headers=headers), timeout=12) as p_resp:
@@ -317,7 +317,7 @@ def check_table_read(creds: dict, log: SBLogger) -> dict:
         "User-Agent":    "REKOV-SBCheck/1.0",
     }
     # Core REKOV tables to probe
-    TABLES = ["tickets", "departments", "doctors", "queue_state", "receipts"]
+    TABLES = ["rekov_tickets", "rekov_departments", "rekov_doctors", "rekov_receipts", "rekov_ai_sessions"]
     for table in TABLES:
         url = f"{base_url}/{table}?limit=1&select=*"
         try:
@@ -380,14 +380,14 @@ def check_table_write(creds: dict, log: SBLogger) -> dict:
     }).encode()
 
     # INSERT
-    insert_url = f"{base_url}/tickets"
+    insert_url = f"{base_url}/rekov_tickets"
     try:
         req = urllib.request.Request(
             insert_url, data=payload, headers={**headers, "Content-Type": "application/json"},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
-            log.ok("Write probe INSERT succeeded", table="tickets", ticket=canary_id)
+            log.ok("Write probe INSERT succeeded", table="rekov_tickets", ticket=canary_id)
             print(ok(f"Write test INSERT succeeded (canary row: {canary_id})"))
             r["insert"] = "ok"
     except urllib.error.HTTPError as e:
@@ -395,8 +395,8 @@ def check_table_write(creds: dict, log: SBLogger) -> dict:
         try: body = e.read().decode()[:200]
         except Exception: pass
         if e.code in (404,):
-            log.warn("Write probe skipped — tickets table not found", code=e.code)
-            print(warn("Write probe skipped — 'tickets' table not found (run schema migrations)"))
+            log.warn("Write probe skipped — rekov_tickets table not found", code=e.code)
+            print(warn("Write probe skipped — 'rekov_tickets' table not found (run base/migrations/003_rekov_prefix_tables.sql)"))
             r["insert"] = "table_missing"
             return r
         elif e.code in (401, 403):
@@ -418,7 +418,7 @@ def check_table_write(creds: dict, log: SBLogger) -> dict:
         return r
 
     # DELETE canary row
-    del_url = f"{base_url}/tickets?ticket_id=eq.{canary_id}"
+    del_url = f"{base_url}/rekov_tickets?ticket_id=eq.{canary_id}"
     try:
         req = urllib.request.Request(del_url, headers=headers, method="DELETE")
         with urllib.request.urlopen(req, timeout=10):

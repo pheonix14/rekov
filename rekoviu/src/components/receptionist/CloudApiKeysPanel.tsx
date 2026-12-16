@@ -24,20 +24,25 @@ type ApiSection = 'all' | 'cloud_db' | 'ai' | 'messaging';
 const KEY_DESCRIPTIONS: Record<string, string> = {
   cloud_url: 'Primary REST & realtime gateway endpoint used for multi-desk queue synchronization and cloud storage.',
   cloud_anon_key: 'Client-side publishable token safe to pass from kiosk & browser sessions when row-level policies are active.',
-  cloud_service_key: 'Elevated backend admin credential for privileged cloud writes. Never share outside trusted desk servers.',
-  ai_mode: 'Select primary runtime for patient voice & kiosk assistant: Local On-Device model, Cloud Inference, or Simple mode.',
-  hf_token: 'Inference API bearer token for hosted Qwen cloud models when Cloud Inference mode is selected.',
-  openai_api_key: 'Optional OpenAI API key used in the cloud LLM fallback cascade.',
-  openai_model: 'Default OpenAI chat completion model identifier (e.g. gpt-4o-mini).',
-  groq_api_key: 'High-speed Groq LPU cloud inference key for ultra-low-latency voice turns.',
-  groq_model: 'Groq model identifier (e.g. llama-3.1-8b-instant).',
-  openrouter_api_key: 'OpenRouter API key supporting multi-model Qwen cloud routing.',
-  openrouter_model: 'OpenRouter model slug (e.g. qwen/qwen-2.5-7b-instruct).',
-  ollama_url: 'Local Ollama HTTP endpoint if running local GGUF/quantized models via daemon.',
-  ollama_model: 'Installed Ollama model tag (e.g. qwen2.5:3b).',
-  elevenlabs_api_key: 'Neural speech synthesis API key for studio-grade multilingual voice output.',
-  elevenlabs_voice_id: 'Voice profile ID used for spoken assistant announcements.',
-  waha_enabled: 'Enable automated WhatsApp receipt QR and turn alerts via messaging gateway.',
+  cloud_service_key: 'Elevated backend admin credential for privileged cloud writes & reading rekov_keys. Keep in Render Secrets only.',
+  ai_mode: 'Select primary runtime for patient voice & kiosk assistant (stored in Supabase rekov_keys).',
+  hf_token: 'Inference API bearer token for hosted Qwen cloud models (stored in Supabase rekov_keys).',
+  openai_api_key: 'Optional OpenAI API key used in the cloud LLM fallback cascade (stored in Supabase rekov_keys).',
+  openai_model: 'Default OpenAI chat completion model identifier (stored in Supabase rekov_keys).',
+  groq_api_key: 'High-speed Groq LPU cloud inference key (stored in Supabase rekov_keys).',
+  groq_model: 'Groq model identifier (stored in Supabase rekov_keys).',
+  gemini_api_key: 'Google Gemini API key for cloud LLM cascade (stored in Supabase rekov_keys).',
+  openrouter_api_key: 'OpenRouter API key supporting multi-model Qwen routing (stored in Supabase rekov_keys).',
+  openrouter_model: 'OpenRouter model slug (stored in Supabase rekov_keys).',
+  ollama_url: 'Local Ollama HTTP endpoint if running local GGUF/quantized models (stored in Supabase rekov_keys).',
+  ollama_model: 'Installed Ollama model tag (stored in Supabase rekov_keys).',
+  elevenlabs_api_key: 'Neural speech synthesis API key (stored in Supabase rekov_keys).',
+  elevenlabs_voice_id: 'Voice profile ID used for spoken assistant announcements (stored in Supabase rekov_keys).',
+  telegram_bot_token: 'Telegram BotFather token (stored in Supabase rekov_keys — no need for Render Secrets).',
+  wasender_api_key: 'WaSender primary WhatsApp API key (stored in Supabase rekov_keys).',
+  wasender_api_key_backup: 'Optional backup WaSender API key (stored in Supabase rekov_keys).',
+  whatsapp_bot_phone: 'Business WhatsApp number shown in Home QR links (stored in Supabase rekov_keys).',
+  waha_enabled: 'Enable automated WhatsApp receipt QR and turn alerts via messaging gateway (stored in Supabase rekov_keys).',
   waha_base_url: 'Self-hosted WhatsApp HTTP gateway base URL.',
   waha_api_key: 'Authentication key protecting the WhatsApp HTTP gateway.',
   waha_session: 'Active WhatsApp session name configured in the gateway container.',
@@ -86,7 +91,7 @@ const PLACEHOLDER_HINTS: Record<string, string> = {
   openai_api_key: 'sk-proj-xxxxxxxxxxxxxxxxxxxxxxxxxxxx',
   telegram_bot_token: '123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxx',
   wasender_api_key: 'wasender_primary_key (or comma-separated backup keys)',
-  wasender_api_key_backup: 'b8bd874248834118aefd474a51af40c7ffe72e33c61e6e77b1f9164594de668c',
+  wasender_api_key_backup: 'Enter optional backup WaSender key...',
   whatsapp_token: 'EAAGxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
   whatsapp_phone_id: '109876543210987',
 };
@@ -99,8 +104,9 @@ const DEFAULT_VAULT_PLACEHOLDERS: Record<string, VaultEntry> = {
   gemini_api_key: { id: 'gemini_api_key', label: 'Google Gemini API Key', env_name: 'GEMINI_API_KEY', group: 'ai', is_secret: true, value: '', configured: false },
   openai_api_key: { id: 'openai_api_key', label: 'OpenAI API Key', env_name: 'OPENAI_API_KEY', group: 'ai', is_secret: true, value: '', configured: false },
   telegram_bot_token: { id: 'telegram_bot_token', label: 'Telegram Bot Token', env_name: 'TELEGRAM_BOT_TOKEN', group: 'messaging', is_secret: true, value: '', configured: false },
-  wasender_api_key: { id: 'wasender_api_key', label: 'WaSender API Key (Primary / Comma-Separated Backups)', env_name: 'WASENDER_API_KEY', group: 'messaging', is_secret: true, value: '', configured: false },
-  wasender_api_key_backup: { id: 'wasender_api_key_backup', label: 'WaSender API Key (2nd Backup)', env_name: 'WASENDER_API_KEY_BACKUP', group: 'messaging', is_secret: true, value: 'b8bd874248834118aefd474a51af40c7ffe72e33c61e6e77b1f9164594de668c', configured: true },
+  wasender_api_key: { id: 'wasender_api_key', label: 'WaSender API Key (Primary / Comma-Separated Backups)', env_name: 'WASENDERAPI_KEY', group: 'messaging', is_secret: true, value: '', configured: false },
+  wasender_api_key_backup: { id: 'wasender_api_key_backup', label: 'WaSender API Key (2nd Backup)', env_name: 'WASENDER_API_KEY_BACKUP', group: 'messaging', is_secret: true, value: '', configured: false },
+  whatsapp_bot_phone: { id: 'whatsapp_bot_phone', label: 'WhatsApp Bot Phone', env_name: 'WHATSAPP_BOT_PHONE', group: 'messaging', is_secret: false, value: '', configured: false },
   whatsapp_token: { id: 'whatsapp_token', label: 'WhatsApp Cloud / WAHA Token', env_name: 'WHATSAPP_TOKEN', group: 'messaging', is_secret: true, value: '', configured: false },
   whatsapp_phone_id: { id: 'whatsapp_phone_id', label: 'WhatsApp Phone Number ID', env_name: 'WHATSAPP_PHONE_ID', group: 'messaging', is_secret: false, value: '', configured: false },
 };
@@ -162,10 +168,10 @@ const DEFAULT_VAULT_PLACEHOLDERS: Record<string, VaultEntry> = {
       }
       if (updates.ai_mode) {
         try {
-          localStorage.setItem('MediVERSE_ai_mode', updates.ai_mode);
+          localStorage.setItem('REKOV_ai_mode', updates.ai_mode);
         } catch {}
       }
-      showBanner('ok', `Saved ${keysToSave.length} credential setting${keysToSave.length > 1 ? 's' : ''} live to server & config.json`);
+      showBanner('ok', `Saved ${keysToSave.length} setting${keysToSave.length > 1 ? 's' : ''} to Supabase rekov_keys`);
       window.dispatchEvent(new CustomEvent('receptionist-db-mutated'));
     } catch (err: any) {
       showBanner('err', err?.message || 'Failed to save API credentials');
@@ -618,8 +624,9 @@ const DEFAULT_VAULT_PLACEHOLDERS: Record<string, VaultEntry> = {
             REKOV CLOUD API &amp; SECRET VAULT
           </h2>
           <p style={{ margin: 0, fontSize: 13, color: '#9ca3af' }}>
-            Project Node: <code style={{ color: '#e5e7eb' }}>{projectRef}</code> • Persisted to{' '}
-            <code style={{ color: '#3ecf8e' }}>{configPath}</code> • {configuredCount} credentials configured
+            Project Node: <code style={{ color: '#e5e7eb' }}>{projectRef}</code> • Supabase creds in{' '}
+            <code style={{ color: '#38bdf8' }}>Render Secrets</code> • API keys stored in Supabase{' '}
+            <code style={{ color: '#3ecf8e' }}>rekov_keys</code> ({configuredCount} active)
           </p>
         </div>
 

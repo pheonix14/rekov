@@ -560,10 +560,7 @@ class QueueService:
                     except Exception as qr_err:
                         print(f"[RECEIPT]  QR WARN    {qr_err}")
 
-                    # Send WhatsApp "Registered OK!" + User PDF immediately before cloud uploads
-                    _dispatch_whatsapp_now()
-
-                    # Upload PDF receipt & assets to Supabase bucket
+                    # Upload PDF receipt & assets to Supabase bucket before sending WhatsApp so receipt_pdf_url exists
                     pub_url = upload_receipt(user_path, "receipts", f"user/{tck.ticket_id}_user.pdf")
                     upload_receipt(our_path, "receipts", f"our/{tck.ticket_id}_our.pdf")
                     if qr_path and os.path.isfile(qr_path):
@@ -934,13 +931,13 @@ class QueueService:
         # Erase from Supabase so cloud pull never resurrects the cancelled ticket
         supabase_deleted = False
         try:
-            from app.services.storage_service import get_supabase_client
+            from app.services.storage_service import get_supabase_client, sb_table
             client = get_supabase_client()
             if client:
-                client.table("tickets").delete().eq("ticket_id", meta["ticket_id"]).execute()
+                sb_table(client, "tickets").delete().eq("ticket_id", meta["ticket_id"]).execute()
                 supabase_deleted = True
                 try:
-                    client.table("receipts").delete().eq("ticket_id", meta["ticket_id"]).execute()
+                    sb_table(client, "receipts").delete().eq("ticket_id", meta["ticket_id"]).execute()
                 except Exception:
                     pass
                 print(f"[PURGE] Deleted {meta['token_number']} ({meta['ticket_id']}) from Supabase + local CSVs")

@@ -280,7 +280,7 @@ def answer_status_with_qwen(
     )
     lang_rule = "Reply warmly in concise Hindi/Hinglish (2 sentences)." if lang in ("hi", "hinglish") else "Reply warmly in concise English (2 sentences)."
     sys_prompt = (
-        f"You are MediVERSE Hospital Status Assistant powered by Qwen.\n"
+        f"You are REKOV Hospital Status Assistant powered by Qwen.\n"
         f"Help the patient understand ONLY their verified live ticket facts below and tell them what to do next.\n"
         f"Never invent numbers or medical prescriptions.\n{lang_rule}\n\n{safe_facts}"
     )
@@ -355,7 +355,7 @@ def answer_doctors_with_qwen(
 
     lang_rule = "Respond concisely in warm Hindi/Hinglish (2-4 sentences)." if lang in ("hi", "hinglish") else "Respond concisely in warm English (2-4 sentences)."
     sys_prompt = (
-        f"You are MediVERSE Hospital Doctor Directory Assistant powered by Qwen.\n"
+        f"You are REKOV Hospital Doctor Directory Assistant powered by Qwen.\n"
         f"Answer the user's question accurately using ONLY the live hospital doctor catalog below.\n"
         f"Recommend matching available doctors with their room, fee, and wait time. Never invent doctors.\n"
         f"{lang_rule}\n\nLIVE DOCTORS:\n" + "\n".join(doc_lines)

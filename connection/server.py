@@ -239,8 +239,18 @@ async def _lifespan(app_instance: FastAPI):
     global _server_lifecycle_logged
     _server_lifecycle_logged = True
     _write_fault_marker("SERVER START")
+    try:
+        init_db()
+    except Exception as exc:
+        print(f"[WRN] Database startup skipped: {exc}")
+    try:
+        from app.services.keys_vault import load_keys_from_supabase
+
+        loaded_keys = load_keys_from_supabase(force=True)
+        print(f"[OK]  Loaded {len(loaded_keys)} runtime key(s) from Supabase rekov_keys.")
+    except Exception as exc:
+        print(f"[WRN] Supabase rekov_keys vault load skipped: {exc}")
     for label, fn in (
-        ("Database", init_db),
         ("Sync service", start_sync_service),
         ("BackupVerifier", start_backup_verifier),
         ("RSS scheduler", start_rss_scheduler),
@@ -295,7 +305,7 @@ async def _lifespan(app_instance: FastAPI):
         pass
 
 
-app = FastAPI(title="REKOV", version="21.8.0", docs_url="/api/docs", lifespan=_lifespan)
+app = FastAPI(title="REKOV", version="21.9.0", docs_url="/api/docs", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,

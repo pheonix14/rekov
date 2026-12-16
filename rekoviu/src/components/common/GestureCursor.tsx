@@ -30,11 +30,11 @@ export function GestureCursor() {
     const syncRole = () => setStaffRole(readStaffRole(pathname));
     syncRole();
     window.addEventListener('storage', syncRole);
-    window.addEventListener('mediverse-role-change', syncRole);
+    window.addEventListener('rekov-role-change', syncRole);
     window.addEventListener('focus', syncRole);
     return () => {
       window.removeEventListener('storage', syncRole);
-      window.removeEventListener('mediverse-role-change', syncRole);
+      window.removeEventListener('rekov-role-change', syncRole);
       window.removeEventListener('focus', syncRole);
     };
   }, [pathname]);

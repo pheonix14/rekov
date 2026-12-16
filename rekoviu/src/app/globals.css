@@ -3,7 +3,7 @@
 @tailwind utilities;
 
 /* ================================================================
-   MediVERSE DESIGN SYSTEM -- 3 COLORS: RED / BLACK / WHITE
+   REKOV DESIGN SYSTEM -- 3 COLORS: RED / BLACK / WHITE
    No cursor animations. No mouse-movement animations.
    ================================================================ */
 
@@ -43,6 +43,18 @@
 @keyframes fadeInOut {
   from { opacity: 0; }
   to   { opacity: 1; }
+}
+@keyframes aiPanelReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(34px, 0, 0) scale(0.965);
+    filter: blur(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
 }
 
 *,
@@ -122,7 +134,7 @@ select option {
   pointer-events: none;
 }
 
-/* ---- MediVERSE WATERMARK ---- */
+/* ---- REKOV WATERMARK ---- */
 #wm {
   position: fixed;
   top: 50%;
@@ -139,7 +151,7 @@ select option {
 }
 
 /* ---- NAV ---- */
-.MediVERSE-nav {
+.REKOV-nav {
   position: fixed;
   top: 0;
   left: 0;
@@ -155,7 +167,7 @@ select option {
   border-bottom: 1px solid var(--border-color);
 }
 
-.MediVERSE-logo {
+.REKOV-logo {
   font-family: var(--font-display);
   font-size: clamp(24px, 3vw, 32px);
   letter-spacing: .12em;
@@ -163,14 +175,14 @@ select option {
   text-decoration: none;
 }
 
-.MediVERSE-nav-links {
+.REKOV-nav-links {
   display: flex;
   align-items: center;
   gap: 36px;
   list-style: none;
 }
 
-.MediVERSE-nav-links a {
+.REKOV-nav-links a {
   color: var(--text-secondary);
   text-decoration: none;
   font-family: var(--font-body);
@@ -180,10 +192,10 @@ select option {
   transition: color .2s;
 }
 
-.MediVERSE-nav-links a:hover { color: var(--text-primary) }
+.REKOV-nav-links a:hover { color: var(--text-primary) }
 
 /* ---- SECTION COMMON ---- */
-.MediVERSE-section {
+.REKOV-section {
   position: relative;
   z-index: 10;
   min-height: 100vh;
@@ -266,7 +278,7 @@ select option {
 .btn-ghost:hover { color: var(--text-primary) }
 
 /* ---- CARDS (home page) ---- */
-.MediVERSE-cards {
+.REKOV-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 1px;
@@ -275,7 +287,7 @@ select option {
   margin-top: 40px;
 }
 
-.MediVERSE-card {
+.REKOV-card {
   background: var(--bg-main);
   padding: 40px 32px;
   position: relative;
@@ -286,7 +298,7 @@ select option {
   display: block;
 }
 
-.MediVERSE-card:hover { background: var(--bg-hover) }
+.REKOV-card:hover { background: var(--bg-hover) }
 
 .card-num {
   font-family: var(--font-display);
@@ -434,7 +446,7 @@ select option {
 }
 
 /* ---- FOOTER ---- */
-.MediVERSE-footer {
+.REKOV-footer {
   position: relative;
   z-index: 10;
   padding: 40px;
@@ -475,21 +487,21 @@ select option {
 ::-webkit-scrollbar-thumb:hover { background: var(--c1); }
 
 /* ---- RESPONSIVE ---- */
-.MediVERSE-responsive-grid {
+.REKOV-responsive-grid {
   display: flex;
   flex-wrap: wrap;
   gap: 32px;
 }
 
 @media(max-width:768px) {
-  .MediVERSE-nav { padding: 0 20px }
-  .MediVERSE-nav-links { display: none !important }
+  .REKOV-nav { padding: 0 20px }
+  .REKOV-nav-links { display: none !important }
   .mobile-menu-toggle { display: flex !important }
-  .MediVERSE-section { padding: 80px 20px }
-  .MediVERSE-cards { grid-template-columns: 1fr }
-  .MediVERSE-footer { padding: 30px 20px }
+  .REKOV-section { padding: 80px 20px }
+  .REKOV-cards { grid-template-columns: 1fr }
+  .REKOV-footer { padding: 30px 20px }
   
-  .MediVERSE-responsive-grid {
+  .REKOV-responsive-grid {
     flex-direction: column;
   }
 }
@@ -536,7 +548,7 @@ body.light-mode #wm {
 }
 
 /* Nav */
-body.light-mode .MediVERSE-nav {
+body.light-mode .REKOV-nav {
   background: rgba(245, 245, 247, 0.9);
   border-bottom-color: var(--border-color);
 }
@@ -547,11 +559,11 @@ body.light-mode #loader {
 }
 
 /* Cards */
-body.light-mode .MediVERSE-card {
+body.light-mode .REKOV-card {
   background: #fff;
 }
 
-body.light-mode .MediVERSE-card:hover {
+body.light-mode .REKOV-card:hover {
   background: #fff;
   box-shadow: 0 2px 12px rgba(0,0,0,0.06);
 }
@@ -633,4 +645,103 @@ body.light-mode select option {
 
 @media(max-width:768px) {
   .mobile-hidden { display: none !important; }
+}
+
+/* ================================================================
+   AI CHAT PANEL — PUSH-LEFT MOBILE REFLOW, SHADOWS & ANIMATIONS
+   ================================================================ */
+.rekov-page-shell {
+  width: 100%;
+  max-width: 100vw;
+  min-height: 100vh;
+  transition:
+    width 0.36s cubic-bezier(0.16, 1, 0.3, 1),
+    max-width 0.36s cubic-bezier(0.16, 1, 0.3, 1),
+    padding 0.36s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.36s ease;
+}
+
+.REKOV-nav {
+  transition:
+    width 0.36s cubic-bezier(0.16, 1, 0.3, 1),
+    padding 0.36s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.voice-ai-chat-card {
+  width: min(516px, calc(100vw - 114px));
+  height: min(760px, calc(100vh - 114px));
+  max-height: calc(100vh - 114px);
+}
+
+@media (min-width: 769px) {
+  .voice-ai-chat-card {
+    width: min(516px, calc(50vw - 110px), calc(100vw - 114px));
+  }
+
+  body.ai-chat-open {
+    --ai-drawer-reserve: min(638px, 50vw);
+  }
+
+  body.ai-mini-chat-open {
+    --ai-drawer-reserve: min(432px, 42vw);
+  }
+
+  body.ai-chat-open .rekov-page-shell,
+  body.ai-mini-chat-open .rekov-page-shell {
+    width: calc(100vw - var(--ai-drawer-reserve));
+    max-width: calc(100vw - var(--ai-drawer-reserve));
+    overflow-x: hidden;
+    box-shadow: 24px 0 64px rgba(0, 0, 0, 0.72);
+  }
+
+  body.ai-chat-open .REKOV-nav,
+  body.ai-mini-chat-open .REKOV-nav {
+    width: calc(100vw - var(--ai-drawer-reserve));
+    right: auto;
+    left: 0;
+  }
+
+  body.ai-chat-open .home-viewport {
+    height: auto !important;
+    max-height: none !important;
+    min-height: 100vh !important;
+    overflow-y: auto !important;
+    padding: 84px 16px 32px 16px !important;
+  }
+
+  body.ai-chat-open .home-three-col {
+    flex-direction: column !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    gap: 18px !important;
+    max-width: 520px !important;
+    margin: 0 auto !important;
+  }
+
+  body.ai-chat-open .home-three-col > div {
+    width: 100% !important;
+    max-width: 480px !important;
+    flex: 0 0 auto !important;
+  }
+
+  body.ai-chat-open .receipt-page-grid,
+  body.ai-chat-open .ticket-modal-grid,
+  body.ai-chat-open .REKOV-cards {
+    grid-template-columns: 1fr !important;
+  }
+
+  body.ai-chat-open .receipt-card-col,
+  body.ai-chat-open .ticket-bill-col {
+    border-right: none !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  body.ai-chat-open .REKOV-section {
+    padding: 84px 18px;
+  }
+
+  body.ai-chat-open .REKOV-responsive-grid {
+    flex-direction: column;
+  }
 }

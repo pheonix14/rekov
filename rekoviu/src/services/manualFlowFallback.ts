@@ -111,7 +111,7 @@ export function createClientManualState(): ClientManualState {
 export function buildLanguagePromptStep(): ClientManualStepResult {
   return {
     reply:
-      'Welcome to MediVERSE — Manual Mode (Guided Telegram Flow, no AI required)\n\nPlease choose your language / कृपया अपनी भाषा चुनें:\n1. English\n2. हिंदी (Hindi)',
+      'Welcome to REKOV — Manual Mode (Guided Telegram Flow, no AI required)\n\nPlease choose your language / कृपया अपनी भाषा चुनें:\n1. English\n2. हिंदी (Hindi)',
     intake_stage: 'ASK_LANGUAGE',
     quick_replies: [
       { label: '1. English', value: 'English', variant: 'primary' },
@@ -125,7 +125,7 @@ function menuReply(lang: 'en' | 'hi'): { reply: string; quick_replies: ManualQui
   if (lang === 'hi') {
     return {
       reply:
-        'MediVERSE में आपका स्वागत है — मैनुअल गाइडेड मोड\n\n1. बुकिंग (Booking)\n2. मौजूदा स्टेटस देखें (See Existing Status)\n3. डॉक्टर देखें (Check Doctors)',
+        'REKOV में आपका स्वागत है — मैनुअल गाइडेड मोड\n\n1. बुकिंग (Booking)\n2. मौजूदा स्टेटस देखें (See Existing Status)\n3. डॉक्टर देखें (Check Doctors)',
       quick_replies: [
         { label: '1. बुकिंग', value: '1', variant: 'primary' },
         { label: '2. स्टेटस देखें', value: '2', variant: 'accent' },
@@ -135,7 +135,7 @@ function menuReply(lang: 'en' | 'hi'): { reply: string; quick_replies: ManualQui
   }
   return {
     reply:
-      'Welcome to MediVERSE — Manual Guided Mode\n\n1. Booking\n2. See Existing Status\n3. Check Doctors',
+      'Welcome to REKOV — Manual Guided Mode\n\n1. Booking\n2. See Existing Status\n3. Check Doctors',
     quick_replies: [
       { label: '1. Booking', value: '1', variant: 'primary' },
       { label: '2. See Existing Status', value: '2', variant: 'accent' },
@@ -203,7 +203,17 @@ export async function stepClientManualFlow(
     state.lang = wantsHindi ? 'hi' : 'en';
     state.stage = 'MAIN_MENU';
     const m = menuReply(state.lang);
-    return { ...m, intake_stage: 'MAIN_MENU', state };
+    return {
+      ...m,
+      action: 'SET_LANGUAGE',
+      action_data: {
+        speech_lang: wantsHindi ? 'hi-IN' : 'en-IN',
+        lang: state.lang,
+        label: wantsHindi ? 'Hindi (हिंदी)' : 'English',
+      },
+      intake_stage: 'MAIN_MENU',
+      state,
+    };
   }
 
   const hi = state.lang === 'hi';

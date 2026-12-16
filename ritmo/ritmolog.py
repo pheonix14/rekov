@@ -122,17 +122,22 @@ class RitmoLogger:
         except Exception as e:
             self._log_flat(f"JSONL WRITE ERROR  {e}")
 
-        # Push to Supabase 'ritmohis' table
+        # Push to Supabase 'rekov_ritmohis' table
         try:
             import urllib.request
             cfg_path = ROOT_DIR / "config.json"
             if cfg_path.exists():
                 cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
                 sb_url = cfg.get("SUPABASE_URL") or cfg.get("supabase", {}).get("url")
-                sb_key = cfg.get("SUPABASE_KEY") or cfg.get("supabase", {}).get("key")
+                sb_key = (
+                    cfg.get("SUPABASE_SERVICE_KEY")
+                    or cfg.get("supabase", {}).get("service_key")
+                    or cfg.get("SUPABASE_KEY")
+                    or cfg.get("supabase", {}).get("key")
+                )
                 if sb_url and sb_key:
                     req = urllib.request.Request(
-                        f"{sb_url.rstrip('/')}/rest/v1/ritmohis",
+                        f"{sb_url.rstrip('/')}/rest/v1/rekov_ritmohis",
                         data=json.dumps(record).encode("utf-8"),
                         headers={
                             "apikey": sb_key,

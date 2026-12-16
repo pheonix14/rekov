@@ -1,5 +1,5 @@
 """
-WAHA (WhatsApp HTTP API) Integration Service for Rekov MediVERSE
+WAHA (WhatsApp HTTP API) Integration Service for REKOV
 ================================================================
 Uses `devlikeapro/waha` (`POST /api/sendText`) to send patient registration
 confirmations, queue tokens, digital receipt links, and doctor turn alerts.
@@ -133,18 +133,18 @@ def _get_wasenderapi_config(wp: Optional[dict[str, Any]] = None) -> dict[str, An
     ).strip().rstrip("/")
     raw_keys: list[str] = []
     for candidate in (
-        "b8bd874248834118aefd474a51af40c7ffe72e33c61e6e77b1f9164594de668c",
-        _clean_secret(os.getenv("WASENDER_API_KEY_BACKUP")),
-        _clean_secret(cfg.get("wasender_api_key_backup")),
-        _clean_secret(ws.get("backup_api_key")),
-        _clean_secret(ws.get("api_key")),
-        _clean_secret(wp_data.get("wasenderapi_api_key")),
         _clean_secret(os.getenv("WASENDERAPI_KEY")),
         _clean_secret(os.getenv("WASENDER_API_KEY")),
         _clean_secret(os.getenv("WASENDERAPI_API_KEY")),
+        _clean_secret(os.getenv("WASENDER_API_KEY_BACKUP")),
+        _clean_secret(ws.get("api_key")),
+        _clean_secret(ws.get("backup_api_key")),
+        _clean_secret(wp_data.get("wasenderapi_api_key")),
         _clean_secret(cfg_ws.get("api_key")),
         _clean_secret(cfg.get("wasender_api_key")),
+        _clean_secret(cfg.get("wasender_api_key_backup")),
         _clean_secret(cfg.get("WASENDERAPI_KEY")),
+        _clean_secret(cfg.get("WASENDER_API_KEY_BACKUP")),
     ):
         for part in str(candidate or "").split(","):
             k = part.strip()
@@ -676,7 +676,7 @@ def send_whatsapp_dm(
 
         error_detail = f"WAHA HTTP {resp.status_code}"
         if resp.status_code == 404 and cfg["base_url"].endswith(":3000"):
-            error_detail += " (Note: port 3000 is often used by MediVERSE Web UI; run WAHA on :3001 or a remote host)"
+            error_detail += " (Note: port 3000 is often used by REKOV Web UI; run WAHA on :3001 or a remote host)"
 
         print(f"[WAHA] FAILED  {chat_id} -> {error_detail}")
         return {
@@ -1392,13 +1392,13 @@ def send_wp_json_test() -> dict[str, Any]:
     wp = load_wp_config()
     test_cfg = wp.get("test", {}) if isinstance(wp.get("test"), dict) else {}
     phone = str(test_cfg.get("phone_number") or "").strip()
-    message = str(test_cfg.get("message") or "Hello from Rekov MediVERSE!").strip()
+    message = str(test_cfg.get("message") or "Hello from REKOV!").strip()
     if not phone:
         return {"ok": False, "skipped": True, "reason": "test.phone_number is empty in wp.json"}
     return send_whatsapp_dm(phone, message)
 
 
-# ── Rekov MediVERSE Message Templates ─────────────────────────────────────────
+# ── REKOV Message Templates ─────────────────────────────────────────
 
 def build_registration_welcome_message(
     patient_name: str,
@@ -1407,7 +1407,7 @@ def build_registration_welcome_message(
 ) -> str:
     name = (patient_name or "Patient").strip()
     lines = [
-        f"Welcome to Rekov MediVERSE, {name}!",
+        f"Welcome to REKOV, {name}!",
         "Your registration details have been received by the hospital kiosk.",
     ]
     if department_name:
@@ -1432,7 +1432,7 @@ def build_ticket_confirmation_message(ticket: Any) -> str:
     receipt_url = getattr(ticket, "receipt_pdf_url", None) or ""
 
     lines = [
-        f"Registered OK! Rekov MediVERSE Check-In Confirmed.",
+        f"Registered OK! REKOV Check-In Confirmed.",
         f"Hello {patient_name}, you are registered and your queue ticket + PDF receipt are attached.",
         "",
         f"Token: {token_number}",
@@ -1458,7 +1458,7 @@ def build_upcoming_turn_message(ticket: Any) -> str:
     doctor_name = getattr(ticket, "doctor_name", None) or "Duty Specialist"
     room_number = getattr(ticket, "room_number", None) or "Consultation Room"
     return (
-        f"Rekov MediVERSE Alert: Hello {patient_name}, your turn is upcoming in ~5 minutes!\n"
+        f"REKOV Alert: Hello {patient_name}, your turn is upcoming in ~5 minutes!\n"
         f"Token: {token_number}\n"
         f"Doctor: {doctor_name}\n"
         f"Room: {room_number}\n"
@@ -1612,8 +1612,8 @@ def send_ticket_user_pdf_whatsapp(
 
     pdf_path = ""
     card_path = ""
-    pdf_name = f"MediVERSE_Receipt_{token or tid or 'visit'}.pdf"
-    card_name = f"MediVERSE_Receipt_{token or tid or 'visit'}.png"
+    pdf_name = f"REKOV_Receipt_{token or tid or 'visit'}.pdf"
+    card_name = f"REKOV_Receipt_{token or tid or 'visit'}.png"
     if ensure_pdf:
         try:
             from app.services.pdf_service import ensure_receipt_card_png, ensure_user_receipt_pdf
@@ -1673,7 +1673,7 @@ def send_ticket_user_pdf_whatsapp(
             pdf_res_wa = send_whatsapp_file(
                 phone,
                 target_pdf,
-                caption=f"MediVERSE Digital Receipt PDF - Token {token or tid}" if has_card else msg,
+                caption=f"REKOV Digital Receipt PDF - Token {token or tid}" if has_card else msg,
                 filename=pdf_name,
                 session=session,
                 timeout=30.0,
@@ -1703,7 +1703,7 @@ def send_ticket_user_pdf_whatsapp(
         card_res = send_whatsapp_file(
             phone,
             card_path,
-            caption=f"MediVERSE Digital Receipt — Token {token or tid}",
+            caption=f"REKOV Digital Receipt — Token {token or tid}",
             filename=card_name,
             session=session,
             timeout=30.0,
@@ -1771,7 +1771,7 @@ def build_stepped_back_message(ticket: Any, promoted_token: str) -> str:
     token_number = getattr(ticket, "token_number", None) or "N/A"
     room_number = getattr(ticket, "room_number", None) or "Consultation Room"
     return (
-        f"Rekov MediVERSE Update: Hello {patient_name}, we missed you after 5 calls for {token_number}.\n"
+        f"REKOV Update: Hello {patient_name}, we missed you after 5 calls for {token_number}.\n"
         f"{promoted_token} is now being called at #1, and your token ({token_number}) moved to #2.\n"
         f"Please reach {room_number} immediately to be called right after."
     )
@@ -1790,7 +1790,7 @@ def build_rejected_no_reply_message(ticket: Any) -> str:
     token_number = getattr(ticket, "token_number", None) or "N/A"
     max_calls = int(getattr(ticket, "max_calls", None) or 5)
     return (
-        f"Rekov MediVERSE Update: Hello {patient_name}, your token {token_number} has been automatically "
+        f"REKOV Update: Hello {patient_name}, your token {token_number} has been automatically "
         f"rejected after {max_calls} calls with no reply.\n"
         f"Reply 'hi' here if you would like to book a new appointment."
     )

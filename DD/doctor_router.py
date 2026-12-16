@@ -564,5 +564,5 @@ def download_upgraded_receipt_pdf(ticket_id: str, refresh: bool = False):
     return FileResponse(
         str(pdf_path),
         media_type="application/pdf",
-        filename=f"MediVERSE_Receipt_{ticket.token_number}.pdf",
+        filename=f"REKOV_Receipt_{ticket.token_number}.pdf",
     )

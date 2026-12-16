@@ -24,7 +24,7 @@ export default function VoiceSplashScreen() {
           <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 22 }}>
             <img
               src="/ai-avatar.jpg"
-              alt="MediVERSE AI"
+              alt="REKOV AI"
               style={{
                 width: 104, height: 104, borderRadius: '50%', objectFit: 'cover',
                 border: '2.5px solid rgba(100, 210, 255, 0.7)',

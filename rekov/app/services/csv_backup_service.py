@@ -225,20 +225,20 @@ def _discover_backup_sources() -> List[Tuple[str, Path, Optional[str]]]:
         return p1
 
     sources: List[Tuple[str, Path, Optional[str]]] = [
-        ("tickets", _pick("tickets.csv"), "tickets"),
-        ("mobile_sessions", _pick("mobile_sessions.csv"), "mobile_sessions"),
-        ("bot_sessions", _pick("bot_sessions.csv"), "bot_sessions"),
-        ("whatsapp_sessions", _pick("whatsapp_sessions.csv"), "whatsapp_sessions"),
-        ("ai_sessions", _pick("ai_sessions.csv", get_rekov_dir() / "data" / "ai_sessions" / "ai_sessions.csv"), "ai_sessions"),
-        ("upgraded_receipts", _pick("upgraded_receipts.csv"), None),
-        ("receipts", _pick("receipts.csv"), None),
-        ("session_events", _pick("session_events.csv"), "session_events"),
-        ("doctors", _pick("doctors.csv", root_db / "doctors.csv"), "doctors"),
-        ("departments", _pick("departments.csv", root_db / "departments.csv"), "departments"),
-        ("combos", _pick("combos.csv", root_db / "combos.csv"), None),
-        ("patients", root_db / "patients.csv" if not is_temp_sandbox() else data_dir / "patients.csv", "patients"),
-        ("schedules", root_db / "schedules.csv" if not is_temp_sandbox() else data_dir / "schedules.csv", "schedules"),
-        ("receptionists", _pick("receptionists.csv", root_db / "receptionists.csv"), None),
+        ("tickets", _pick("tickets.csv"), "rekov_tickets"),
+        ("mobile_sessions", _pick("mobile_sessions.csv"), "rekov_mobile_sessions"),
+        ("bot_sessions", _pick("bot_sessions.csv"), "rekov_bot_sessions"),
+        ("whatsapp_sessions", _pick("whatsapp_sessions.csv"), "rekov_whatsapp_sessions"),
+        ("ai_sessions", _pick("ai_sessions.csv", get_rekov_dir() / "data" / "ai_sessions" / "ai_sessions.csv"), "rekov_ai_sessions"),
+        ("upgraded_receipts", _pick("upgraded_receipts.csv"), "rekov_upgraded_receipts"),
+        ("receipts", _pick("receipts.csv"), "rekov_receipts"),
+        ("session_events", _pick("session_events.csv"), "rekov_session_events"),
+        ("doctors", _pick("doctors.csv", root_db / "doctors.csv"), "rekov_doctors"),
+        ("departments", _pick("departments.csv", root_db / "departments.csv"), "rekov_departments"),
+        ("combos", _pick("combos.csv", root_db / "combos.csv"), "rekov_combos"),
+        ("patients", root_db / "patients.csv" if not is_temp_sandbox() else data_dir / "patients.csv", "rekov_patients"),
+        ("schedules", root_db / "schedules.csv" if not is_temp_sandbox() else data_dir / "schedules.csv", "rekov_schedules"),
+        ("receptionists", _pick("receptionists.csv", root_db / "receptionists.csv"), "rekov_receptionists"),
     ]
     return sources
 
@@ -319,12 +319,13 @@ def pull_remote_tickets_into_csv(client) -> int:
         return 0
     from app.core.csv_store import _parse_dt
     from app.core.database import SessionLocal, TicketModel
+    from app.services.storage_service import sb_table
 
     db = SessionLocal()
     try:
         local_ids = {r[0] for r in db.query(TicketModel.ticket_id).all() if r and r[0]}
         try:
-            id_res = client.table("tickets").select("ticket_id").order("created_at", desc=True).limit(500).execute()
+            id_res = sb_table(client, "tickets").select("ticket_id").order("created_at", desc=True).limit(500).execute()
             remote_ids = [str(r.get("ticket_id") or "").strip() for r in (id_res.data or []) if r.get("ticket_id")]
         except Exception as exc:
             print(f"[SUPABASE] Ticket pull skipped: {exc}")
@@ -337,7 +338,7 @@ def pull_remote_tickets_into_csv(client) -> int:
         remote_rows: List[Dict[str, Any]] = []
         for i in range(0, len(missing_ids), 50):
             batch_ids = missing_ids[i : i + 50]
-            res = client.table("tickets").select("*").in_("ticket_id", batch_ids).execute()
+            res = sb_table(client, "tickets").select("*").in_("ticket_id", batch_ids).execute()
             remote_rows.extend(res.data or [])
     except Exception as exc:
         print(f"[SUPABASE] Ticket pull skipped: {exc}")

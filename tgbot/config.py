@@ -2,9 +2,9 @@
 tgbot/config.py
 ===============
 Unified path setup, configuration loader/saver, and environment bridge for the
-MediVERSE Telegram Bot (`tgbot`) package.
+REKOV Telegram Bot (`tgbot`) package.
 
-Works both inside the MediVERSE FastAPI backend (`connection/server.py` or
+Works both inside the REKOV FastAPI backend (`connection/server.py` or
 `rekov/main.py`) and when launched standalone via `python -m tgbot`.
 """
 
@@ -115,6 +115,13 @@ def get_telegram_config() -> Dict[str, Any]:
     tg_block = merged_cfg.get("telegram", {})
     if not isinstance(tg_block, dict):
         tg_block = {}
+
+    if not os.environ.get("TELEGRAM_BOT_TOKEN"):
+        try:
+            from app.services.keys_vault import load_keys_from_supabase
+            load_keys_from_supabase(force=False)
+        except Exception:
+            pass
 
     token = next(
         (

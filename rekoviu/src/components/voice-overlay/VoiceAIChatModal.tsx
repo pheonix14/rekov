@@ -574,25 +574,23 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         </button>
       </div>
 
-      {/* ── Main Glassmorphic Voice Modal Card (+50% width/height/chat scale) ── */}
+      {/* ── Main Glassmorphic Voice Modal Card (+push-left focus & elevated shadows) ── */}
       <div
         data-testid="voice-ai-chat-card"
+        className="voice-ai-chat-card"
         style={{
-          width: 'min(558px, calc(100vw - 114px))',
-          height: 'min(786px, calc(100vh - 114px))',
-          maxHeight: 'calc(100vh - 114px)',
-          background: 'rgba(13, 14, 18, 0.78)',
+          background: 'rgba(13, 14, 18, 0.86)',
           border: `1.5px solid ${modalBorder}`,
           borderRadius: 28,
-          boxShadow: modalGlow,
-          backdropFilter: 'blur(24px)',
-          WebkitBackdropFilter: 'blur(24px)',
+          boxShadow: `${modalGlow}, 0 28px 80px rgba(0, 0, 0, 0.92), -16px 0 46px rgba(0, 0, 0, 0.68)`,
+          backdropFilter: 'blur(26px)',
+          WebkitBackdropFilter: 'blur(26px)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
-          animation: 'slideInDown 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
+          animation: 'aiPanelReveal 0.36s cubic-bezier(0.16, 1, 0.3, 1)',
           position: 'relative',
-          transition: 'border 0.3s ease, box-shadow 0.3s ease',
+          transition: 'border 0.3s ease, box-shadow 0.35s ease, width 0.32s cubic-bezier(0.16, 1, 0.3, 1)',
         }}
       >
       {/* ── Header ── */}
@@ -610,7 +608,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, overflow: 'hidden' }}>
           <img
             src="/ai-avatar.jpg"
-            alt="MediVERSE AI"
+            alt="REKOV AI"
             data-testid="voice-modal-ai-avatar"
             style={{
               width: 44,
@@ -778,7 +776,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                 type="button"
                 data-testid="voice-notes-send-btn"
                 onClick={() => { void handleStopNote(true); }}
-                title="Stop recording, decode full audio, and send directly to MediVERSE AI"
+                title="Stop recording, decode full audio, and send directly to REKOV AI"
                 style={{
                   flex: 1,
                   minWidth: 130,
@@ -1095,7 +1093,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           >
             <img
               src="/ai-avatar.jpg"
-              alt="MediVERSE AI"
+              alt="REKOV AI"
               style={{
                 width: 92,
                 height: 92,
@@ -1106,7 +1104,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
               }}
             />
             <div style={{ color: '#e2e8f0', fontWeight: 700, fontSize: 20 }}>
-              Hello! Welcome to MediVERSE Hospital.
+              Hello! Welcome to REKOV Hospital.
             </div>
             <div>
               Ask about symptoms, doctors, fees, or tap <span style={{ color: '#7dd3fc' }}>Notes</span> to record your voice.
@@ -1409,6 +1407,14 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                               pendingUploadPurposeRef.current = qr.value === '__UPLOAD_RECEIPT__' ? 'status_receipt' : 'auto';
                               chatFileInputRef.current?.click();
                               return;
+                            }
+                            const valLow = (qr.value || '').trim().toLowerCase();
+                            if (valLow === 'hindi' || /हिंदी|हिन्दी/.test(qr.label || '')) {
+                              window.dispatchEvent(new CustomEvent('rekov-request-lang', { detail: 'HI' }));
+                              setSpeechLang('hi-IN');
+                            } else if (valLow === 'english' && (qr.label || '').toLowerCase().includes('english')) {
+                              window.dispatchEvent(new CustomEvent('rekov-request-lang', { detail: 'EN' }));
+                              setSpeechLang('en-IN');
                             }
                             sendTextMessage(qr.value);
                           }}
@@ -1733,8 +1739,8 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
       <button
         type="button"
         data-testid="voice-modal-corner-avatar"
-        aria-label="MediVERSE AI Bot Profile"
-        title={isCallActive ? 'MediVERSE AI Assistant active' : 'Tap to start Voice AI Assistant'}
+        aria-label="REKOV AI Bot Profile"
+        title={isCallActive ? 'REKOV AI Assistant active' : 'Tap to start Voice AI Assistant'}
         onClick={() => {
           if (!isCallActive && !isMuted) startCall();
           inputRef.current?.focus();
@@ -1763,7 +1769,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
       >
         <img
           src="/ai-avatar.jpg"
-          alt="MediVERSE AI Bot"
+          alt="REKOV AI Bot"
           style={{
             width: '100%',
             height: '100%',

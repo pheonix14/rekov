@@ -199,7 +199,7 @@ export default function Home() {
         {/* SEGMENT 1 (LEFT): Language Selection */}
         <div style={{ flex: '1 1 360px', maxWidth: 460, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: 6 }}>
-            <h2 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 'clamp(34px, 4.2vw, 52px)', lineHeight: 0.95, margin: 0, letterSpacing: '.1em', color: 'var(--text-primary)', textShadow: '0 4px 12px rgba(0,0,0,0.3)' }}>MediVERSE</h2>
+            <h2 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 'clamp(34px, 4.2vw, 52px)', lineHeight: 0.95, margin: 0, letterSpacing: '.1em', color: 'var(--text-primary)', textShadow: '0 4px 12px rgba(0,0,0,0.3)' }}>REKOV</h2>
           </div>
           
           <h1 style={{

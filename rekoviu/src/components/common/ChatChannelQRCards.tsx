@@ -16,11 +16,11 @@ const FALLBACK_CHANNELS: BotChannelsResponse = {
   },
   telegram: {
     enabled: true,
-    bot_username: 'MediVERSE_Robot',
+    bot_username: 'REKOV_Robot',
     invite_id: 'TG-READY',
     start_param: 'reg_tg',
-    bot_link: 'https://t.me/MediVERSE_Robot',
-    qr_url: 'https://t.me/MediVERSE_Robot',
+    bot_link: 'https://t.me/REKOV_Robot',
+    qr_url: 'https://t.me/REKOV_Robot',
   },
 };
 

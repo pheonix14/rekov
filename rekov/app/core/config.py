@@ -244,7 +244,27 @@ def _load_config():
     if elevenlabs_key:
         os.environ["ELEVENLABS_API_KEY"] = elevenlabs_key
     os.environ.setdefault("ELEVENLABS_VOICE_ID", str(elevenlabs_voice_id))
-    for _opt_env in ("OPENAI_API_KEY", "OPENAI_MODEL", "GROQ_API_KEY", "GROQ_MODEL", "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OLLAMA_URL", "OLLAMA_MODEL"):
+    for _opt_env in (
+        "OPENAI_API_KEY",
+        "OPENAI_MODEL",
+        "GROQ_API_KEY",
+        "GROQ_MODEL",
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_MODEL",
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "OLLAMA_URL",
+        "OLLAMA_MODEL",
+        "WASENDERAPI_BASE_URL",
+        "WASENDERAPI_KEY",
+        "WASENDERAPI_API_KEY",
+        "WASENDER_API_KEY",
+        "WASENDER_API_KEY_BACKUP",
+        "WHATSAPP_BOT_PHONE",
+        "WHATSAPP_PUBLIC_URL",
+        "WHATSAPP_TOKEN",
+        "WHATSAPP_PHONE_ID",
+    ):
         _val = os.environ.get(_opt_env) or data.get(_opt_env)
         if _val and not _is_placeholder(str(_val)):
             os.environ[_opt_env] = str(_val).strip()
@@ -448,6 +468,22 @@ def save_config_key(key: str, value: Any) -> bool:
         settings.LISTEN_24_7 = bool(value) if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
         os.environ["LISTEN_24_7"] = "true" if settings.LISTEN_24_7 else "false"
         settings.CONFIG["LISTEN_24_7"] = settings.LISTEN_24_7
+    elif key not in ("SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_KEY"):
+        clean_misc = str(value or "").strip()
+        if clean_misc:
+            os.environ[key] = clean_misc
+        else:
+            os.environ.pop(key, None)
+
+    # Persist all non-Supabase API keys/config directly into Supabase `rekov_keys`
+    if key not in ("SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ACCESS_TOKEN"):
+        try:
+            from app.services.keys_vault import upsert_key_in_supabase
+
+            if upsert_key_in_supabase(key, value):
+                written = True
+        except Exception:
+            pass
 
     return written
 

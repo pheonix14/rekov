@@ -28,7 +28,7 @@ export function clearStaffSession(
       window.localStorage.removeItem('user_role');
       window.localStorage.removeItem('user_id');
       window.localStorage.removeItem('user_name');
-      window.dispatchEvent(new Event('mediverse-role-change'));
+      window.dispatchEvent(new Event('rekov-role-change'));
     }
   } catch {}
   if (pathname && pathname.startsWith('/receptionist')) return '/';

@@ -277,6 +277,45 @@ def _compute_db_metrics(tickets: List[dict], doctors: List[dict], departments: L
     }
 
 
+def _parse_attached_docs(raw_docs: Any) -> List[Any]:
+    """Normalize ticket attached_docs values whether stored as list, JSON string, or plain string."""
+    if not raw_docs:
+        return []
+    if isinstance(raw_docs, str):
+        stripped = raw_docs.strip()
+        if not stripped:
+            return []
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, list):
+                return parsed
+            return [parsed] if parsed else []
+        except Exception:
+            return [stripped]
+    if isinstance(raw_docs, list):
+        return raw_docs
+    return [raw_docs]
+
+
+def _format_doc_snippets(raw_docs: Any, include_type: bool = True, ocr_limit: int = 120) -> Tuple[int, List[str]]:
+    """Build safe display snippets for attached ticket documents."""
+    docs_list = _parse_attached_docs(raw_docs)
+    snippets: List[str] = []
+    for d in docs_list[:4]:
+        if isinstance(d, dict):
+            sm = d.get("scan_meta") if isinstance(d.get("scan_meta"), dict) else {}
+            ex = str(sm.get("ocr_excerpt") or d.get("extracted_text") or "").strip()
+            name = str(d.get("name") or "file")
+            if include_type:
+                dt = str(sm.get("document_type") or d.get("type") or "Document")
+                snippets.append(f"{name} [{dt}]" + (f" OCR='{ex[:ocr_limit]}'" if ex else ""))
+            else:
+                snippets.append(name + (f" (OCR: \"{ex[:ocr_limit]}\")" if ex else ""))
+        elif d is not None:
+            snippets.append(str(d))
+    return len(docs_list), snippets
+
+
 def _build_full_db_context(
     tickets: List[dict],
     doctors: List[dict],
@@ -343,13 +382,7 @@ def _build_full_db_context(
         demo_txt = f" ({demo})" if demo else ""
         room_txt = t.get("room_number") or "TBD"
         prio_txt = f"{t.get('priority_level', 'STANDARD')} ({t.get('triage_score', 1)}/10)"
-        docs_list = t.get("attached_docs") or []
-        doc_snippets = []
-        for d in docs_list[:4]:
-            sm = d.get("scan_meta") or {}
-            ex = str(sm.get("ocr_excerpt") or d.get("extracted_text") or "").strip()
-            dt = str(sm.get("document_type") or d.get("type") or "Document")
-            doc_snippets.append(f"{d.get('name', 'file')} [{dt}]" + (f" OCR='{ex[:120]}'" if ex else ""))
+        doc_count, doc_snippets = _format_doc_snippets(t.get("attached_docs"), include_type=True, ocr_limit=120)
         clinical_parts = []
         if t.get("extra_notes"):
             clinical_parts.append(f"Notes/Complaint: {t.get('extra_notes')}")
@@ -362,7 +395,7 @@ def _build_full_db_context(
         if t.get("combos_selected"):
             clinical_parts.append(f"Tests/Combos: {', '.join(str(c) for c in t.get('combos_selected') or [])}")
         if doc_snippets:
-            clinical_parts.append(f"Attached Docs ({len(docs_list)}): {'; '.join(doc_snippets)}")
+            clinical_parts.append(f"Attached Docs ({doc_count}): {'; '.join(doc_snippets)}")
         lines.append(
             f"- PATIENT Ticket {t.get('token_number', '?')} | Patient: {t.get('patient_name', 'Walk-in')}{demo_txt} | "
             f"{t.get('department_name', t.get('department_id', '?'))} | Attending Doctor: {t.get('doctor_name', '?')} ({room_txt}) | "
@@ -528,7 +561,7 @@ def handle_doctor_db_copilot_query(
         extra_blocks.append("WAITING QUEUE:\n" + "\n".join(waiting_lines))
 
     sys_p = (
-        "You are Qwen, the shared MediVERSE hospital AI assistant for Receptionist & Doctor Desk. "
+        "You are Qwen, the shared REKOV hospital AI assistant for Receptionist & Doctor Desk. "
         "Answer accurately in 1-3 short sentences using ONLY the records below (zero emojis, never invent records).\n\n"
         + "\n\n".join(extra_blocks)
     )
@@ -736,7 +769,7 @@ def _lookup_internet_clinical_context(topic: str) -> str:
         slug = requests.utils.quote(clean.replace(" ", "_"))
         r = requests.get(
             f"https://en.wikipedia.org/api/rest_v1/page/summary/{slug}",
-            headers={"User-Agent": "MediVERSE-Qwen/1.0"},
+            headers={"User-Agent": "REKOV-Qwen/1.0"},
             timeout=2.5,
         )
         if r.status_code == 200:
@@ -753,7 +786,7 @@ def _lookup_internet_clinical_context(topic: str) -> str:
         r = requests.get(
             "https://api.duckduckgo.com/",
             params={"q": clean, "format": "json", "no_html": "1", "skip_disambig": "1"},
-            headers={"User-Agent": "MediVERSE-Qwen/1.0"},
+            headers={"User-Agent": "REKOV-Qwen/1.0"},
             timeout=2.5,
         )
         if r.status_code == 200:
@@ -799,14 +832,9 @@ def _build_patient_clinical_profile(t: dict, internet_note: str = "") -> str:
     if t.get("combos_selected"):
         lines.append(f"• Ordered Tests / Combos: {', '.join(str(c) for c in t.get('combos_selected') or [])}")
 
-    docs = t.get("attached_docs") or []
-    if docs:
-        doc_desc = []
-        for d in docs[:4]:
-            sm = d.get("scan_meta") or {}
-            ex = str(sm.get("ocr_excerpt") or d.get("extracted_text") or "").strip()
-            doc_desc.append(f"{d.get('name', 'file')}" + (f" (OCR: \"{ex[:90]}\")" if ex else ""))
-        lines.append(f"• Attached Files ({len(docs)}): {', '.join(doc_desc)}")
+    doc_count, doc_desc = _format_doc_snippets(t.get("attached_docs"), include_type=False, ocr_limit=90)
+    if doc_count and doc_desc:
+        lines.append(f"• Attached Files ({doc_count}): {', '.join(doc_desc)}")
     else:
         lines.append("• Attached Files: None")
 
@@ -868,11 +896,11 @@ def _fast_factual_db_answer(
 
     # 2. Patients with attached documents / files / reports
     if any(k in q for k in ("document", "docs", "file", "upload", "attach", "report", "pdf", "xray", "scan", "photo")):
-        with_docs = [t for t in tickets if (t.get("attached_docs") or [])]
+        with_docs = [t for t in tickets if _parse_attached_docs(t.get("attached_docs"))]
         if not with_docs:
             return ("No patients have attached documents/files right now.", [], [])
         lines = [
-            f"- {t.get('token_number')}: {t.get('patient_name')} ({len(t.get('attached_docs') or [])} file(s), {t.get('status')})"
+            f"- {t.get('token_number')}: {t.get('patient_name')} ({len(_parse_attached_docs(t.get('attached_docs')))} file(s), {t.get('status')})"
             for t in with_docs[:12]
         ]
         return (f"Patients with attached documents ({len(with_docs)}):\n" + "\n".join(lines), with_docs[:10], [])

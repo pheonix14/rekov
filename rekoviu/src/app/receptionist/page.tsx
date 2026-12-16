@@ -516,7 +516,7 @@ export default function ReceptionistPage() {
                   localStorage.removeItem('user_id');
                   localStorage.removeItem('user_name');
                 } catch {}
-                window.dispatchEvent(new Event('mediverse-role-change'));
+                window.dispatchEvent(new Event('rekov-role-change'));
                 router.push('/');
               }}
               title="Sign out Receptionist and restore normal user AI voice chat"

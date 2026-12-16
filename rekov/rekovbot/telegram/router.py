@@ -1,7 +1,7 @@
 """
 rekov/rekovbot/telegram/router.py
 =================================
-FastAPI endpoints under `/api/v1/bot/telegram/...` exposing MediVERSE's
+FastAPI endpoints under `/api/v1/bot/telegram/...` exposing REKOV's
 `tgbot` package for webhook delivery, long-polling lifecycle control, token
 configuration, QR/PDF ticket dispatch, session telemetry, and a local setup UI.
 """
@@ -218,13 +218,13 @@ async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
 
 @router.get("/connect", response_class=HTMLResponse)
 def telegram_connect_page():
-    """Browser control desk for configuring, verifying, and testing the MediVERSE Telegram Bot."""
+    """Browser control desk for configuring, verifying, and testing the REKOV Telegram Bot."""
     return """<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MediVERSE Telegram Bot Desk</title>
+  <title>REKOV Telegram Bot Desk</title>
   <style>
     body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#090d16; color:#f1f5f9; padding:28px; display:flex; justify-content:center; }
     .wrap { width:100%; max-width:760px; display:grid; gap:16px; }
@@ -247,7 +247,7 @@ def telegram_connect_page():
 <body>
   <div class="wrap">
     <div class="card">
-      <h1>MediVERSE Telegram Bot Control Desk</h1>
+      <h1>REKOV Telegram Bot Control Desk</h1>
       <p class="muted">Configure your BotFather token for live localhost long-polling or HTTPS webhooks.</p>
       <div id="badges"></div>
       <div id="botlink" style="margin-top:10px;font-size:14px;"></div>
@@ -281,7 +281,7 @@ def telegram_connect_page():
 
     <div class="card">
       <h1 style="font-size:17px;">Backend Dry-Run Tester</h1>
-      <p class="muted">Test a message or command against the live MediVERSE Telegram handler.</p>
+      <p class="muted">Test a message or command against the live REKOV Telegram handler.</p>
       <div class="row">
         <input id="simChat" style="max-width:180px;" value="999000111" placeholder="chat_id" />
         <input id="simText" style="flex:1;" value="/start" placeholder="Type /start, symptoms, yes..." />
@@ -301,7 +301,7 @@ def telegram_connect_page():
         `<span class="badge ${d.running ? 'ok' : 'warn'}">${d.running ? 'POLLING ACTIVE' : 'MODE: ' + d.effective_mode.toUpperCase()}</span>` +
         `<span class="badge">USERS: ${d.active_users_count || 0}</span>`;
       document.getElementById('botlink').innerHTML = d.bot_link
-        ? `Connected Bot: <a href="${d.bot_link}" target="_blank">@${d.bot_username}</a> (${d.bot_first_name || 'MediVERSE'})`
+        ? `Connected Bot: <a href="${d.bot_link}" target="_blank">@${d.bot_username}</a> (${d.bot_first_name || 'REKOV'})`
         : (d.last_error ? `Last Error: <span style="color:#f87171">${d.last_error}</span>` : 'Paste a BotFather token above to connect live.');
       document.getElementById('out').textContent = JSON.stringify(d, null, 2);
     }

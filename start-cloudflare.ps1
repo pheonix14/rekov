@@ -1,4 +1,4 @@
-﻿# MediVERSE Cloudflare Quick-Tunnel Launcher
+﻿# REKOV Cloudflare Quick-Tunnel Launcher
 # Exposes your local frontend (port 3000) to a public HTTPS *.trycloudflare.com URL
 # and automatically registers the regenerated URL with Render (https://rekov-6klc.onrender.com)
 # so Render switches to User Management mode while localhost runs the live kiosk.
@@ -18,7 +18,7 @@ $RenderEndpoint = "https://rekov-6klc.onrender.com/api/v1/local-node"
 $LocalEndpoint = "http://localhost:8000/api/v1/local-node"
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host " MediVERSE Cloudflare Tunnel (localhost:3000 -> Public HTTPS)" -ForegroundColor Cyan
+Write-Host " REKOV Cloudflare Tunnel (localhost:3000 -> Public HTTPS)" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "Starting tunnel and auto-syncing URL to Render..." -ForegroundColor Yellow
 

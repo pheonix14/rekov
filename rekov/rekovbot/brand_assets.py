@@ -1,5 +1,5 @@
 """
-Shared MediVERSE AI assistant brand avatar & welcome-trigger helpers
+Shared REKOV AI assistant brand avatar & welcome-trigger helpers
 for Telegram, WhatsApp, and Web UI channels.
 """
 
@@ -173,9 +173,9 @@ def ensure_welcome_greeting_text(reply_text: str, lang: str = "en") -> str:
     if "welcome" in low or "swagat" in low or "स्वागत" in clean:
         return append_backup_wake_notice(clean, lang=lang)
     hello_line = (
-        "Namaste! Welcome to MediVERSE Hospital!"
+        "Namaste! Welcome to REKOV Hospital!"
         if (lang or "").lower().startswith("hi")
-        else "Hello! Welcome to MediVERSE Hospital!"
+        else "Hello! Welcome to REKOV Hospital!"
     )
     with_header = f"{hello_line}\n\n{clean}" if clean else hello_line
     return append_backup_wake_notice(with_header, lang=lang)
