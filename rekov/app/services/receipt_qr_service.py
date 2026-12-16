@@ -353,12 +353,24 @@ def answer_doctors_with_qwen(
                 f"- {d.get('name')} | Dept: {d.get('department_name')} | Off-Duty ({d.get('shift') or 'Unavailable'})"
             )
 
+    from app.services.ai_voice.db_qa_engine import answer_public_db_question, compute_catalog_aggregates
+    from app.services.queue_service import queue_service
+
+    live_combos = [c.model_dump() if hasattr(c, "model_dump") else vars(c) for c in getattr(queue_service, "health_combos", {}).values()]
+    live_tickets = queue_service.get_all_tickets() if hasattr(queue_service, "get_all_tickets") else []
+    det_fact = answer_public_db_question(
+        user_query, depts, docs, live_combos, queue_tickets=live_tickets, lang=lang
+    )
+    agg_hint = compute_catalog_aggregates(depts, docs, live_combos, matched_dept_id=focus_dept_id)
+
     lang_rule = "Respond concisely in warm Hindi/Hinglish (2-4 sentences)." if lang in ("hi", "hinglish") else "Respond concisely in warm English (2-4 sentences)."
     sys_prompt = (
         f"You are REKOV Hospital Doctor Directory Assistant powered by Qwen.\n"
-        f"Answer the user's question accurately using ONLY the live hospital doctor catalog below.\n"
+        f"Answer the user's question accurately using ONLY the live hospital doctor & catalog facts below.\n"
         f"Recommend matching available doctors with their room, fee, and wait time. Never invent doctors.\n"
-        f"{lang_rule}\n\nLIVE DOCTORS:\n" + "\n".join(doc_lines)
+        f"Verified Summary: {agg_hint}\n"
+        + (f"Direct DB Fact: {det_fact}\n" if det_fact else "")
+        + f"{lang_rule}\n\nLIVE DOCTORS:\n" + "\n".join(doc_lines)
     )
     bare_doctor_queries = {
         "", "3", "option 3", "doctor", "doctors", "check doctor", "check doctors",
@@ -377,10 +389,18 @@ def answer_doctors_with_qwen(
             force_qwen=True,
         )
 
-    list_header = qwen_txt.strip() if qwen_txt and len(qwen_txt.strip()) >= 10 else "Here are our live doctors and consultation details:"
-    full_reply = _format_roster_reply(roster, list_header)
-    if not qwen_txt:
-        backend = "doctors:deterministic"
-    else:
+    if qwen_txt and len(qwen_txt.strip()) >= 10:
+        list_header = qwen_txt.strip()
         backend = f"qwen-doctors:{backend}"
+    elif det_fact:
+        list_header = det_fact
+        backend = "db-rag:deterministic"
+    else:
+        list_header = (
+            "यहाँ हमारे लाइव डॉक्टर और परामर्श विवरण हैं:"
+            if lang in ("hi", "hinglish")
+            else "Here are our live doctors and consultation details:"
+        )
+        backend = "doctors:deterministic"
+    full_reply = _format_roster_reply(roster, list_header)
     return full_reply, roster, backend

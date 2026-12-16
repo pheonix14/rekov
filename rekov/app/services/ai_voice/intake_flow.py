@@ -2415,26 +2415,56 @@ def handle_guided_intake(
                 backend="scripted:status-prompt",
                 intake_stage="STATUS_WAIT_RECEIPT",
             )
-        # Check if user picked a doctor right from the doctor cards ("1", "Dr. Amit Sharma")
-        all_roster = build_doctor_roster(depts, docs, show_all=True)
-        picked_from_ai = _match_doctor_selection(text, all_roster)
-        if picked_from_ai and picked_from_ai.get("is_available", True):
-            sess_data["intake"] = {
-                "stage": "ASK_NAME",
-                "lang": lang,
-                "selected_doctor": picked_from_ai,
-                "dept_id": picked_from_ai["department_id"],
-                "department": picked_from_ai["department_name"],
-            }
-            return reply_and_save_cb(
-                sid,
-                history,
-                f"Got it — we'll book you with **{picked_from_ai['name']}** ({picked_from_ai['department_name']}).\n"
-                f"First, please share your **full name** (first and last name).",
-                quick_replies=_nav_quick_replies(),
-                backend="scripted:ask-name",
-                intake_stage="ASK_NAME",
+        from app.services.ai_voice.db_qa_engine import answer_public_db_question, looks_like_informational_question
+        from app.services.queue_service import queue_service
+
+        is_info_q = looks_like_informational_question(text)
+        # Check if user picked a doctor right from the doctor cards ("1", "Dr. Amit Sharma", "book Dr. Priya")
+        # Never hijack informational questions ("What is the room and wait time of Dr. Priya Patel?") into ASK_NAME
+        if not is_info_q:
+            all_roster = build_doctor_roster(depts, docs, show_all=True)
+            picked_from_ai = _match_doctor_selection(text, all_roster)
+            if picked_from_ai and picked_from_ai.get("is_available", True):
+                sess_data["intake"] = {
+                    "stage": "ASK_NAME",
+                    "lang": lang,
+                    "selected_doctor": picked_from_ai,
+                    "dept_id": picked_from_ai["department_id"],
+                    "department": picked_from_ai["department_name"],
+                }
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    f"Got it — we'll book you with **{picked_from_ai['name']}** ({picked_from_ai['department_name']}).\n"
+                    f"First, please share your **full name** (first and last name).",
+                    quick_replies=_nav_quick_replies(),
+                    backend="scripted:ask-name",
+                    intake_stage="ASK_NAME",
+                )
+
+        # Direct answers for health packages/combos or live queue questions while browsing doctors
+        if (
+            is_info_q
+            and (
+                any(k in lower for k in ("combo", "combos", "package", "packages", "wellness", "queue", "waiting", "how many patient"))
+                or any(w in text for w in ("पैकेज", "कॉम्बो", "कतार", "मरीज"))
             )
+        ):
+            live_combos = [c.model_dump() if hasattr(c, "model_dump") else vars(c) for c in getattr(queue_service, "health_combos", {}).values()]
+            live_tickets = queue_service.get_all_tickets() if hasattr(queue_service, "get_all_tickets") else []
+            direct_ans = answer_public_db_question(text, depts, docs, live_combos, queue_tickets=live_tickets, lang=lang)
+            if direct_ans:
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    direct_ans,
+                    quick_replies=[
+                        {"label": "Book Appointment" if not hi else "अपॉइंटमेंट बुक करें", "value": "book", "variant": "primary"},
+                        {"label": "Main Menu" if not hi else "मुख्य मेनू", "value": "main menu", "variant": "secondary"},
+                    ],
+                    backend="db-rag:deterministic",
+                    intake_stage="CHECK_DOCTORS_AI",
+                )
 
         from app.services.receipt_qr_service import answer_doctors_with_qwen
         doc_reply, roster, btag = answer_doctors_with_qwen(
@@ -2513,6 +2543,29 @@ def handle_guided_intake(
                     history=history,
                     name_val=final_nm,
                     reply_and_save_cb=reply_and_save_cb,
+                )
+
+        from app.services.ai_voice.db_qa_engine import answer_public_db_question, looks_like_informational_question
+        from app.services.queue_service import queue_service
+
+        if looks_like_informational_question(text):
+            live_combos = [c.model_dump() if hasattr(c, "model_dump") else vars(c) for c in getattr(queue_service, "health_combos", {}).values()]
+            live_tickets = queue_service.get_all_tickets() if hasattr(queue_service, "get_all_tickets") else []
+            db_ans = answer_public_db_question(text, depts, docs, live_combos, queue_tickets=live_tickets, lang=lang)
+            if db_ans or "?" in text:
+                prompt_tail = (
+                    "बुकिंग जारी रखने के लिए कृपया अपना **पूरा नाम** (पहला और अंतिम नाम) लिखें।"
+                    if hi
+                    else "Whenever you're ready to continue booking, please share your **full name** (first and last name)."
+                )
+                reply_msg = f"{db_ans}\n\n{prompt_tail}" if db_ans else prompt_tail
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    reply_msg,
+                    quick_replies=_nav_quick_replies(intake),
+                    backend="db-rag:ask-name-question-guard",
+                    intake_stage="ASK_NAME",
                 )
 
         cand = _clean_candidate_name(text, allow_hindi_script=(lang == "hi"))

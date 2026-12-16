@@ -472,8 +472,10 @@ def save_config_key(key: str, value: Any) -> bool:
         clean_misc = str(value or "").strip()
         if clean_misc:
             os.environ[key] = clean_misc
+            settings.CONFIG[key] = clean_misc
         else:
             os.environ.pop(key, None)
+            settings.CONFIG.pop(key, None)
 
     # Persist all non-Supabase API keys/config directly into Supabase `rekov_keys`
     if key not in ("SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ACCESS_TOKEN"):

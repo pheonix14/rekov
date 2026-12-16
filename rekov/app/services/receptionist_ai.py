@@ -636,6 +636,11 @@ def _deterministic_db_answer(
     matched_tickets: List[dict],
     matched_doctors: List[dict],
 ) -> str:
+    if any(k in q for k in ("lowest", "cheapest", "fastest", "shortest")) and any(k in q for k in ("doc", "dr", "fee", "wait")):
+        from app.services.ai_voice.db_qa_engine import answer_public_db_question
+        ans_agg = answer_public_db_question(raw, departments, doctors, combos, queue_tickets=tickets, lang="en")
+        if ans_agg:
+            return ans_agg
     if any(k in q for k in ("revenue", "earning", "income", "collection", "billed", "amount")):
         return (
             f"Total billed across {metrics['total_tickets']} tickets is Rs.{metrics['total_revenue']:.2f} "
@@ -1078,6 +1083,20 @@ def handle_receptionist_ai_query(
             "metrics": metrics,
             "mutated": False,
         }
+    if any(k in q for k in ("lowest", "cheapest", "fastest", "shortest")) and any(k in q for k in ("doc", "dr", "fee", "wait")):
+        from app.services.ai_voice.db_qa_engine import answer_public_db_question
+        agg_ans = answer_public_db_question(raw, departments, doctors, combos, queue_tickets=tickets, lang="en")
+        if agg_ans:
+            return {
+                "reply": agg_ans,
+                "intent": "VERIFIED_DB_QA",
+                "source": "db-rag:verified",
+                "fallback_used": False,
+                "tickets": [],
+                "doctors": matched_doctors[:8],
+                "metrics": metrics,
+                "mutated": False,
+            }
 
     # If user is asking about a matched patient's clinical issues / symptoms / notes / attached docs,
     # return full verified clinical dossier + optional live internet clinical reference (and smart Qwen summary).
@@ -1105,13 +1124,7 @@ def handle_receptionist_ai_query(
         try:
             from app.services.ai_voice import llm_brain
             hf_tok = resolve_hf_token()
-            has_fast_cloud = bool(
-                (hf_tok and not llm_brain._in_cooldown("hf"))
-                or os.getenv("GROQ_API_KEY")
-                or os.getenv("GEMINI_API_KEY")
-                or os.getenv("OPENAI_API_KEY")
-            )
-            has_warm_or_cloud = bool(llm_brain._local_model is not None or has_fast_cloud)
+            has_warm_or_cloud = llm_brain.has_configured_cloud_or_remote_llm(hf_token=hf_tok)
             if has_warm_or_cloud:
                 llm_sys = (
                     "You are Qwen, a clinical hospital assistant. Using ONLY the verified patient clinical profile below "

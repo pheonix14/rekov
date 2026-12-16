@@ -256,13 +256,58 @@ def warm_llm_async(delay_s: float = 2.0) -> None:
     threading.Thread(target=_warm, name="QwenWarm", daemon=True).start()
 
 
+def get_configured_cloud_providers(hf_token: str = "") -> List[str]:
+    """Return ordered list of non-empty cloud/remote LLM provider identifiers currently active & off cooldown."""
+    providers: List[str] = []
+    if _resolve_cfg_or_env("remote_llm_url", "REMOTE_LLM_URL", "REKOV_REMOTE_LLM_URL") and not _in_cooldown("remote_llm"):
+        providers.append("remote_llm")
+    if _resolve_cfg_or_env("groq_api_key", "GROQ_API_KEY") and not _in_cooldown("groq"):
+        providers.append("groq")
+    if _resolve_cfg_or_env("gemini_api_key", "GEMINI_API_KEY") and not _in_cooldown("gemini"):
+        providers.append("gemini")
+    if _resolve_cfg_or_env("nvidia_api_key", "NVIDIA_API_KEY") and not _in_cooldown("nvidia"):
+        providers.append("nvidia")
+    if _resolve_cfg_or_env("sambanova_api_key", "SAMBANOVA_API_KEY") and not _in_cooldown("sambanova"):
+        providers.append("sambanova")
+    if (
+        _resolve_cfg_or_env("cloudflare_api_token", "CLOUDFLARE_API_TOKEN")
+        and _resolve_cfg_or_env("cloudflare_account_id", "CLOUDFLARE_ACCOUNT_ID")
+        and not _in_cooldown("cloudflare")
+    ):
+        providers.append("cloudflare")
+    if _resolve_cfg_or_env("cohere_api_key", "COHERE_API_KEY") and not _in_cooldown("cohere"):
+        providers.append("cohere")
+    if _resolve_cfg_or_env("openrouter_api_key", "OPENROUTER_API_KEY") and not _in_cooldown("openrouter"):
+        providers.append("openrouter")
+    if _resolve_cfg_or_env("openai_api_key", "OPENAI_API_KEY") and not _in_cooldown("openai"):
+        providers.append("openai")
+    eff_hf = (hf_token or _resolve_cfg_or_env("hf_token", "HF_TOKEN", "HF_API_TOKEN", "HUGGINGFACE_API_KEY")).strip()
+    if eff_hf and len(eff_hf) > 10 and not eff_hf.startswith("YOUR_") and not _in_cooldown("hf"):
+        providers.append("hf")
+    return providers
+
+
+def has_configured_cloud_or_remote_llm(hf_token: str = "") -> bool:
+    """Return True if at least one zero-RAM remote or free-tier cloud LLM provider is ready."""
+    return bool(get_configured_cloud_providers(hf_token=hf_token) or _local_model is not None)
+
+
 def get_llm_status() -> dict:
+    configured_cloud = get_configured_cloud_providers()
+    remote_url = _resolve_cfg_or_env("remote_llm_url", "REMOTE_LLM_URL", "REKOV_REMOTE_LLM_URL")
     return {
         "local_model_id": _LOCAL_MODEL_ID,
         "local_ready": _local_model is not None,
         "local_warming": _warm_in_progress,
         "local_error": _local_load_error,
-        "active_backend": _active_backend_name if _local_model is not None else ("warming" if _warm_in_progress else "fallback"),
+        "cloud_ready": bool(configured_cloud),
+        "cloud_providers_configured": configured_cloud,
+        "remote_llm_configured": bool(remote_url),
+        "active_backend": (
+            _active_backend_name
+            if (_local_model is not None or configured_cloud)
+            else ("warming" if _warm_in_progress else "db-rag:deterministic")
+        ),
     }
 
 
@@ -392,7 +437,7 @@ def build_rag_system_prompt(
 
     doc_entries = [
         f"{doc.get('name', '?')} ({dept_lookup.get(doc.get('department_id'), 'Specialist')}, {clean_room_label(doc.get('room_number'))}, Fee: Rs {clean_fee_value(doc.get('consultation_fee'))}, Wait: {doc.get('estimated_wait_minutes', '?')}m)"
-        for doc in top_docs[:2]
+        for doc in top_docs[:4]
     ]
     if matched_dept_id and doc_entries:
         b_dept = dept_lookup.get(matched_dept_id, "Specialist Care")
@@ -400,15 +445,22 @@ def build_rag_system_prompt(
     elif doc_entries:
         lines.append("On-Duty Doctors Right Now: " + "; ".join(doc_entries))
 
+    try:
+        from app.services.ai_voice.db_qa_engine import compute_catalog_aggregates
+        agg = compute_catalog_aggregates(departments, doctors, combos, matched_dept_id=matched_dept_id)
+        if agg:
+            lines.append("Verified Catalog Facts: " + agg)
+    except Exception:
+        pass
+
     if top_combos:
         lines.append("Health Packages: " + "; ".join(
-            f"{c.get('title', '?')} Rs {clean_fee_value(c.get('price'))}" for c in top_combos[:3]
+            f"{c.get('title', '?')} Rs {clean_fee_value(c.get('price'))}" for c in top_combos[:4]
         ))
 
-    if include_pii and recent_tickets and not matched_dept_id and any(k in (user_message or "").lower() for k in ["ticket", "token", "queue", "status"]):
-        lines.append("Recent Queue: " + "; ".join(
-            f"{t.token_number} ({t.status})" for t in recent_tickets[:2]
-        ))
+    if recent_tickets and not matched_dept_id and any(k in (user_message or "").lower() for k in ["ticket", "token", "queue", "status", "wait", "waiting", "patients"]):
+        waiting_cnt = sum(1 for t in recent_tickets if str(getattr(t, "status", "") or "").upper() in ("WAITING", "NOW_CALLING"))
+        lines.append(f"Queue Snapshot: {waiting_cnt} active/waiting among recent {len(recent_tickets)} tickets.")
 
     return "\n".join(lines)
 
@@ -451,55 +503,100 @@ def _resolve_cfg_or_env(*names: str) -> str:
     return ""
 
 
-def _call_cloud_openai_compatible(messages: List[dict], hf_token: str = "") -> Optional[str]:
-    candidates = []
+def _call_cloud_openai_compatible(messages: List[dict], hf_token: str = "") -> Optional[Tuple[str, str]]:
+    candidates: List[Tuple[str, str, str, str]] = []
+
+    remote_url = _resolve_cfg_or_env("remote_llm_url", "REMOTE_LLM_URL", "REKOV_REMOTE_LLM_URL").rstrip("/")
+    if remote_url and not _in_cooldown("remote_llm"):
+        rem_ep = remote_url if remote_url.endswith("/chat/completions") else (
+            f"{remote_url}/chat/completions" if remote_url.endswith("/v1") else f"{remote_url}/v1/chat/completions"
+        )
+        rem_key = _resolve_cfg_or_env("remote_llm_api_key", "REMOTE_LLM_API_KEY") or _resolve_cfg_or_env("hf_token", "HF_TOKEN") or "rekov-remote"
+        rem_model = _resolve_cfg_or_env("remote_llm_model", "REMOTE_LLM_MODEL") or "qwen2.5-3b-instruct"
+        candidates.append(("remote_llm", rem_ep, rem_key, rem_model))
+
     groq_key = _resolve_cfg_or_env("groq_api_key", "GROQ_API_KEY")
     if groq_key and not _in_cooldown("groq"):
-        candidates.append(("groq", "https://api.groq.com/openai/v1/chat/completions", groq_key, os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")))
+        g_mod = _resolve_cfg_or_env("groq_model", "GROQ_MODEL") or "llama-3.1-8b-instant"
+        candidates.append(("groq", "https://api.groq.com/openai/v1/chat/completions", groq_key, g_mod))
+        if g_mod != "llama-3.3-70b-versatile":
+            candidates.append(("groq", "https://api.groq.com/openai/v1/chat/completions", groq_key, "llama-3.3-70b-versatile"))
 
     gemini_key = _resolve_cfg_or_env("gemini_api_key", "GEMINI_API_KEY")
     if gemini_key and not _in_cooldown("gemini"):
-        candidates.append(("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", gemini_key, os.getenv("GEMINI_MODEL", "gemini-2.0-flash")))
+        gem_mod = _resolve_cfg_or_env("gemini_model", "GEMINI_MODEL") or "gemini-2.5-flash"
+        candidates.append(("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", gemini_key, gem_mod))
+        if gem_mod != "gemini-2.0-flash":
+            candidates.append(("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", gemini_key, "gemini-2.0-flash"))
 
-    openai_key = _resolve_cfg_or_env("openai_api_key", "OPENAI_API_KEY")
-    if openai_key and not _in_cooldown("openai"):
-        candidates.append(("openai", "https://api.openai.com/v1/chat/completions", openai_key, os.getenv("OPENAI_MODEL", "gpt-4o-mini")))
+    nvidia_key = _resolve_cfg_or_env("nvidia_api_key", "NVIDIA_API_KEY")
+    if nvidia_key and not _in_cooldown("nvidia"):
+        nv_mod = _resolve_cfg_or_env("nvidia_model", "NVIDIA_MODEL") or "qwen/qwen2.5-7b-instruct"
+        candidates.append(("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", nvidia_key, nv_mod))
+
+    samba_key = _resolve_cfg_or_env("sambanova_api_key", "SAMBANOVA_API_KEY")
+    if samba_key and not _in_cooldown("sambanova"):
+        sb_mod = _resolve_cfg_or_env("sambanova_model", "SAMBANOVA_MODEL") or "Meta-Llama-3.3-70B-Instruct"
+        candidates.append(("sambanova", "https://api.sambanova.ai/v1/chat/completions", samba_key, sb_mod))
+
+    cf_tok = _resolve_cfg_or_env("cloudflare_api_token", "CLOUDFLARE_API_TOKEN")
+    cf_acc = _resolve_cfg_or_env("cloudflare_account_id", "CLOUDFLARE_ACCOUNT_ID")
+    if cf_tok and cf_acc and not _in_cooldown("cloudflare"):
+        cf_mod = _resolve_cfg_or_env("cloudflare_model", "CLOUDFLARE_MODEL") or "@cf/qwen/qwen2.5-7b-instruct-fp8"
+        candidates.append(("cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions", cf_tok, cf_mod))
+
+    cohere_key = _resolve_cfg_or_env("cohere_api_key", "COHERE_API_KEY")
+    if cohere_key and not _in_cooldown("cohere"):
+        co_mod = _resolve_cfg_or_env("cohere_model", "COHERE_MODEL") or "command-r-08-2024"
+        candidates.append(("cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", cohere_key, co_mod))
 
     openrouter_key = _resolve_cfg_or_env("openrouter_api_key", "OPENROUTER_API_KEY")
     if openrouter_key and not _in_cooldown("openrouter"):
-        candidates.append(("openrouter", "https://openrouter.ai/api/v1/chat/completions", openrouter_key, os.getenv("OPENROUTER_MODEL", "qwen/qwen-2.5-7b-instruct")))
+        or_mod = _resolve_cfg_or_env("openrouter_model", "OPENROUTER_MODEL") or "openrouter/free"
+        candidates.append(("openrouter", "https://openrouter.ai/api/v1/chat/completions", openrouter_key, or_mod))
+        if or_mod != "meta-llama/llama-3.3-70b-instruct:free":
+            candidates.append(("openrouter", "https://openrouter.ai/api/v1/chat/completions", openrouter_key, "meta-llama/llama-3.3-70b-instruct:free"))
 
-    if hf_token and len(hf_token) > 10 and not hf_token.startswith("YOUR_") and not _in_cooldown("hf"):
-        candidates.append(("hf", "https://router.huggingface.co/v1/chat/completions", hf_token, "Qwen/Qwen2.5-72B-Instruct"))
-        candidates.append(("hf", "https://router.huggingface.co/v1/chat/completions", hf_token, "Qwen/Qwen2.5-32B-Instruct"))
-        candidates.append(("hf", "https://router.huggingface.co/v1/chat/completions", hf_token, "Qwen/Qwen2.5-7B-Instruct"))
+    openai_key = _resolve_cfg_or_env("openai_api_key", "OPENAI_API_KEY")
+    if openai_key and not _in_cooldown("openai"):
+        oa_mod = _resolve_cfg_or_env("openai_model", "OPENAI_MODEL") or "gpt-4o-mini"
+        candidates.append(("openai", "https://api.openai.com/v1/chat/completions", openai_key, oa_mod))
+
+    eff_hf = (hf_token or _resolve_cfg_or_env("hf_token", "HF_TOKEN", "HF_API_TOKEN", "HUGGINGFACE_API_KEY")).strip()
+    if eff_hf and len(eff_hf) > 10 and not eff_hf.startswith("YOUR_") and not _in_cooldown("hf"):
+        candidates.append(("hf", "https://router.huggingface.co/v1/chat/completions", eff_hf, "Qwen/Qwen2.5-72B-Instruct"))
+        candidates.append(("hf", "https://router.huggingface.co/v1/chat/completions", eff_hf, "meta-llama/Llama-3.1-8B-Instruct"))
 
     for name, url, key, model in candidates:
+        if _in_cooldown(name):
+            continue
         try:
+            headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "REKOV-LLM/1.0"}
+            if name == "openrouter":
+                headers["HTTP-Referer"] = "https://rekov-6klc.onrender.com"
+                headers["X-Title"] = "REKOV Hospital AI"
             r = requests.post(
                 url,
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json={"model": model, "messages": messages, "max_tokens": 140, "temperature": 0.4},
-                timeout=3.5,
+                headers=headers,
+                json={"model": model, "messages": messages, "max_tokens": 160, "temperature": 0.35},
+                timeout=(3.5, 9.0),
             )
             if r.status_code == 200:
                 choices = r.json().get("choices", [])
                 if choices and choices[0].get("message", {}).get("content"):
-                    return choices[0]["message"]["content"].strip(), f"online:{model}"
-            elif r.status_code in (401, 402, 403):
-                cooldown_secs = 3600.0 if r.status_code == 402 else 300.0
-                reason = " (credits/quota exhausted)" if r.status_code == 402 else ""
+                    return choices[0]["message"]["content"].strip(), f"online:{name}:{model}"
+            elif r.status_code in (401, 402, 403, 429):
+                cooldown_secs = 3600.0 if r.status_code == 402 else (120.0 if r.status_code == 429 else 300.0)
+                reason = " (credits/quota exhausted)" if r.status_code in (402, 429) else ""
                 print(f"[LLM] {name} returned {r.status_code}{reason}; cooling down provider for {int(cooldown_secs)}s.")
                 _set_cooldown(name, cooldown_secs)
-                if name == "hf":
-                    break
-            else:
-                _set_cooldown(name, 30.0)
+            elif r.status_code >= 500 or r.status_code == 400:
+                print(f"[LLM] {name} model={model} returned HTTP {r.status_code}")
+                if name != "groq" and name != "gemini" and name != "openrouter":
+                    _set_cooldown(name, 45.0)
         except Exception as e:
-            print(f"[LLM] {name} call failed: {e}")
+            print(f"[LLM] {name} ({model}) call failed: {e}")
             _set_cooldown(name, 30.0)
-            if name == "hf":
-                break
     return None
 
 

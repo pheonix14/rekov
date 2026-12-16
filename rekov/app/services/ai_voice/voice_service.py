@@ -1941,7 +1941,15 @@ def generate_voice_response(
     else:
         llm_user_message = core_message
 
-    has_catalog_kw = any(k in raw_user_lower for k in ("doctor", "doctors", "fee", "fees", "cost", "wait", "department", "departments", "clinic", "room", "package", "combo", "schedule", "time", "symptom", "pain", "medicine", "help"))
+    has_catalog_kw = any(
+        k in raw_user_lower
+        for k in (
+            "doctor", "doctors", "fee", "fees", "cost", "wait", "waiting", "department",
+            "departments", "clinic", "room", "package", "packages", "combo", "combos",
+            "schedule", "time", "symptom", "pain", "medicine", "help", "queue", "patients",
+            "lowest", "cheapest", "fastest", "how many", "which",
+        )
+    ) or any(w in core_message for w in ("डॉक्टर", "फीस", "पैकेज", "कतार", "मरीज", "कम"))
     if (
         not explicit_qwen
         and not matched_dept
@@ -1987,6 +1995,23 @@ def generate_voice_response(
     )
 
     if not llm_reply:
+        from app.services.ai_voice.db_qa_engine import answer_public_db_question
+        db_fallback = answer_public_db_question(
+            core_message,
+            departments,
+            doctors,
+            combos,
+            queue_tickets=recent_tickets,
+            lang=lang,
+        )
+        if db_fallback:
+            return _reply_and_save(
+                sid,
+                history,
+                db_fallback,
+                quick_replies=[{"label": "Book Appointment" if lang != "hi" else "अपॉइंटमेंट बुक करें", "value": "1", "variant": "primary"}],
+                backend="db-rag:deterministic",
+            )
         print("[AI Voice] Neural LLM still warming/unavailable, using smart offline fallback")
         return _offline_flow(sid, history, core_message, screen_context)
 

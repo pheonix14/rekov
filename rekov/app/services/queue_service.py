@@ -640,6 +640,17 @@ class QueueService:
         norm = lambda s: (s or "").lower().replace("dr.", "").split("(")[0].strip()
         return norm(m.doctor_name) == norm(doc.name)
 
+    def get_all_tickets(self, doctor_id: Optional[str] = None) -> List[QueueTicket]:
+        """Return live QueueTicket records from DB (optionally filtered to one doctor)."""
+        db = SessionLocal()
+        try:
+            tickets = db.query(TicketModel).order_by(TicketModel.id.desc()).all()
+            if doctor_id:
+                tickets = [t for t in tickets if self._ticket_matches_doctor(t, doctor_id)]
+            return [self._model_to_schema(t) for t in tickets]
+        finally:
+            db.close()
+
     def get_queue_board(self, doctor_id: Optional[str] = None) -> QueueBoardResponse:
         # Ensure RSS model evaluates any pending auto-call or promotion before snapshotting
         rss_model.evaluate_cycle()

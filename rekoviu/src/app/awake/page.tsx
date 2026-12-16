@@ -261,7 +261,7 @@ export default function AwakePage() {
               }`}
             >
               <span className={`h-2 w-2 rounded-full ${stats.running ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-              {stats.running ? 'AWAKE DAEMON LIVE' : 'DAEMON STANDBY'} · HINDI ADDED (v21.9)
+              {stats.running ? 'AWAKE DAEMON LIVE' : 'DAEMON STANDBY'} · CLOUD LLM + NOTES BAR (v22.0)
             </div>
           )}
 
@@ -426,7 +426,7 @@ export default function AwakePage() {
             </a>
             <span className="text-white/20 text-xs">·</span>
             <span className="text-white/30 text-xs">
-              Awake System v21.9 · HINDI ADDED · by{' '}
+              Awake System v22.0 · CLOUD LLM + NOTES BAR · by{' '}
               <a href={AUTHOR_URL} target="_blank" rel="noopener noreferrer"
                  className="text-white/50 hover:text-white transition-colors">pheonix14</a>
             </span>

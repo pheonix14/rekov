@@ -345,16 +345,29 @@ _VAULT_KEY_DEFS = [
     ("cloud_url", "SUPABASE_URL", "Cloud Project URL (Render Secret)", "cloud_db", False),
     ("cloud_anon_key", "SUPABASE_KEY", "Publishable / Client Key (Render Secret)", "cloud_db", True),
     ("cloud_service_key", "SUPABASE_SERVICE_KEY", "Service Role Secret Key (Render Secret)", "cloud_db", True),
-    # AI / LLM Providers (Stored in Supabase `rekov_keys`)
+    # AI / LLM Providers (Stored in Supabase `rekov_keys`; 0 MB extra Render RAM)
     ("ai_mode", "ai_mode", "Active AI Mode", "ai", False),
+    ("remote_llm_url", "REMOTE_LLM_URL", "Remote Qwen Server / Free HF Space URL", "ai", False),
+    ("remote_llm_model", "REMOTE_LLM_MODEL", "Remote Qwen Model Name", "ai", False),
+    ("remote_llm_api_key", "REMOTE_LLM_API_KEY", "Remote Qwen Optional Bearer Key", "ai", True),
+    ("groq_api_key", "GROQ_API_KEY", "Groq Cloud API Key (Cardless Free LPU)", "ai", True),
+    ("groq_model", "GROQ_MODEL", "Groq Model", "ai", False),
+    ("gemini_api_key", "GEMINI_API_KEY", "Google Gemini API Key (Cardless Free)", "ai", True),
+    ("gemini_model", "GEMINI_MODEL", "Google Gemini Model", "ai", False),
+    ("nvidia_api_key", "NVIDIA_API_KEY", "NVIDIA NIM API Key (Cardless Free)", "ai", True),
+    ("nvidia_model", "NVIDIA_MODEL", "NVIDIA NIM Model", "ai", False),
+    ("sambanova_api_key", "SAMBANOVA_API_KEY", "SambaNova Cloud API Key (Cardless Free)", "ai", True),
+    ("sambanova_model", "SAMBANOVA_MODEL", "SambaNova Cloud Model", "ai", False),
+    ("cloudflare_api_token", "CLOUDFLARE_API_TOKEN", "Cloudflare Workers AI Token (10K Neurons/d Free)", "ai", True),
+    ("cloudflare_account_id", "CLOUDFLARE_ACCOUNT_ID", "Cloudflare Account ID", "ai", False),
+    ("cloudflare_model", "CLOUDFLARE_MODEL", "Cloudflare Workers AI Model", "ai", False),
+    ("cohere_api_key", "COHERE_API_KEY", "Cohere Free Trial API Key", "ai", True),
+    ("cohere_model", "COHERE_MODEL", "Cohere Model", "ai", False),
+    ("openrouter_api_key", "OPENROUTER_API_KEY", "OpenRouter API Key (:free Qwen/Llama)", "ai", True),
+    ("openrouter_model", "OPENROUTER_MODEL", "OpenRouter Model", "ai", False),
     ("hf_token", "hf_token", "Hugging Face Inference Token", "ai", True),
     ("openai_api_key", "OPENAI_API_KEY", "OpenAI API Key", "ai", True),
     ("openai_model", "OPENAI_MODEL", "OpenAI Model", "ai", False),
-    ("groq_api_key", "GROQ_API_KEY", "Groq Cloud API Key", "ai", True),
-    ("groq_model", "GROQ_MODEL", "Groq Model", "ai", False),
-    ("gemini_api_key", "GEMINI_API_KEY", "Google Gemini API Key", "ai", True),
-    ("openrouter_api_key", "OPENROUTER_API_KEY", "OpenRouter API Key", "ai", True),
-    ("openrouter_model", "OPENROUTER_MODEL", "OpenRouter Model", "ai", False),
     ("ollama_url", "OLLAMA_URL", "Local Ollama URL", "ai", False),
     ("ollama_model", "OLLAMA_MODEL", "Local Ollama Model", "ai", False),
     # Voice & Messaging (Stored in Supabase `rekov_keys`)
@@ -398,9 +411,15 @@ def _read_vault_value(cfg_key: str) -> str:
     if cfg_key == "WAHA_DEFAULT_COUNTRY_CODE":
         return str(get_waha_config()["default_country_code"])
     defaults = {
+        "REMOTE_LLM_MODEL": "qwen2.5-3b-instruct",
         "OPENAI_MODEL": "gpt-4o-mini",
         "GROQ_MODEL": "llama-3.1-8b-instant",
-        "OPENROUTER_MODEL": "qwen/qwen-2.5-7b-instruct",
+        "GEMINI_MODEL": "gemini-2.5-flash",
+        "NVIDIA_MODEL": "qwen/qwen2.5-7b-instruct",
+        "SAMBANOVA_MODEL": "Meta-Llama-3.3-70B-Instruct",
+        "CLOUDFLARE_MODEL": "@cf/qwen/qwen2.5-7b-instruct-fp8",
+        "COHERE_MODEL": "command-r-08-2024",
+        "OPENROUTER_MODEL": "openrouter/free",
         "OLLAMA_URL": "http://127.0.0.1:11434",
         "OLLAMA_MODEL": "qwen2.5:3b",
     }
@@ -481,7 +500,14 @@ def update_api_vault(body: ApiVaultUpdateRequest, request: Request):
             save_config_key(cfg_key, val_str)
         if cfg_key in ("SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_KEY"):
             cloud_changed = True
-        if cfg_key in ("hf_token", "ai_mode", "OPENAI_API_KEY", "OPENAI_MODEL", "GROQ_API_KEY", "GROQ_MODEL", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OLLAMA_URL", "OLLAMA_MODEL"):
+        if cfg_key in (
+            "hf_token", "ai_mode", "REMOTE_LLM_URL", "REMOTE_LLM_MODEL", "REMOTE_LLM_API_KEY",
+            "OPENAI_API_KEY", "OPENAI_MODEL", "GROQ_API_KEY", "GROQ_MODEL",
+            "GEMINI_API_KEY", "GEMINI_MODEL", "NVIDIA_API_KEY", "NVIDIA_MODEL",
+            "SAMBANOVA_API_KEY", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID",
+            "COHERE_API_KEY", "OPENROUTER_API_KEY", "OPENROUTER_MODEL",
+            "OLLAMA_URL", "OLLAMA_MODEL",
+        ):
             ai_changed = True
         if cfg_key in ("ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID"):
             tts_changed = True
@@ -561,11 +587,33 @@ def test_api_vault_provider(body: ApiVaultTestRequest, request: Request):
         res = _verify_hf_token_direct(t)
         return {"ok": bool(res.get("connected")), **res}
 
-    if prov in ("openai", "groq", "openrouter"):
+    if prov == "remote_llm":
+        base = (body.url or _read_vault_value("REMOTE_LLM_URL")).strip().rstrip("/")
+        if not base:
+            return {"ok": False, "status": "empty", "detail": "No Remote LLM / HF Space URL configured"}
+        health_url = f"{base}/health" if not base.endswith("/health") else base
+        models_url = f"{base}/v1/models" if not base.endswith("/v1") else f"{base}/models"
+        key_val = token or _read_vault_value("REMOTE_LLM_API_KEY")
+        headers = {"User-Agent": "REKOV/1.0"}
+        if key_val:
+            headers["Authorization"] = f"Bearer {key_val}"
+        for probe in (models_url, health_url):
+            try:
+                req = urllib.request.Request(probe, headers=headers)
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    return {"ok": resp.status == 200, "status": "valid", "detail": f"Remote Qwen active ({probe} HTTP {resp.status})"}
+            except Exception:
+                continue
+        return {"ok": False, "status": "error", "detail": f"Remote LLM unreachable at {base}"}
+
+    if prov in ("openai", "groq", "openrouter", "nvidia", "sambanova", "cohere"):
         env_map = {
             "openai": ("OPENAI_API_KEY", "https://api.openai.com/v1/models"),
             "groq": ("GROQ_API_KEY", "https://api.groq.com/openai/v1/models"),
             "openrouter": ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1/models"),
+            "nvidia": ("NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1/models"),
+            "sambanova": ("SAMBANOVA_API_KEY", "https://api.sambanova.ai/v1/models"),
+            "cohere": ("COHERE_API_KEY", "https://api.cohere.ai/compatibility/v1/models"),
         }
         cfg_k, models_url = env_map[prov]
         key_val = token or _read_vault_value(cfg_k)
@@ -577,6 +625,39 @@ def test_api_vault_provider(body: ApiVaultTestRequest, request: Request):
                 return {"ok": resp.status == 200, "status": "valid", "detail": f"Verified active ({prov.upper()} HTTP {resp.status})"}
         except urllib.error.HTTPError as he:
             return {"ok": False, "status": "invalid" if he.code in (401, 403) else "error", "detail": f"{prov.upper()} returned HTTP {he.code}"}
+        except Exception as exc:
+            return {"ok": False, "status": "error", "detail": str(exc)}
+
+    if prov == "gemini":
+        key_val = token or _read_vault_value("GEMINI_API_KEY")
+        if not key_val:
+            return {"ok": False, "status": "empty", "detail": "No GEMINI_API_KEY configured"}
+        try:
+            req = urllib.request.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(key_val)}",
+                headers={"User-Agent": "REKOV/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                return {"ok": resp.status == 200, "status": "valid", "detail": f"Verified active (GEMINI HTTP {resp.status})"}
+        except urllib.error.HTTPError as he:
+            return {"ok": False, "status": "invalid" if he.code in (400, 401, 403) else "error", "detail": f"GEMINI HTTP {he.code}"}
+        except Exception as exc:
+            return {"ok": False, "status": "error", "detail": str(exc)}
+
+    if prov == "cloudflare":
+        acc = (body.url or _read_vault_value("CLOUDFLARE_ACCOUNT_ID")).strip()
+        cf_tok = token or _read_vault_value("CLOUDFLARE_API_TOKEN")
+        if not (acc and cf_tok):
+            return {"ok": False, "status": "empty", "detail": "Need both CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN"}
+        try:
+            req = urllib.request.Request(
+                f"https://api.cloudflare.com/client/v4/accounts/{acc}/ai/models/search?per_page=1",
+                headers={"Authorization": f"Bearer {cf_tok}", "User-Agent": "REKOV/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                return {"ok": resp.status == 200, "status": "valid", "detail": f"Cloudflare Workers AI active (HTTP {resp.status})"}
+        except urllib.error.HTTPError as he:
+            return {"ok": False, "status": "invalid" if he.code in (401, 403) else "error", "detail": f"Cloudflare HTTP {he.code}"}
         except Exception as exc:
             return {"ok": False, "status": "error", "detail": str(exc)}
 

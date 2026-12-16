@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -17,6 +18,8 @@ QR_DIR = os.path.join(DATA_DIR, "qr_codes")
 os.makedirs(USER_DIR, exist_ok=True)
 os.makedirs(OUR_DIR, exist_ok=True)
 os.makedirs(QR_DIR, exist_ok=True)
+
+_receipt_write_lock = threading.RLock()
 
 _BRAND_CRIMSON = (217, 22, 54)       # #D91636
 _CIRCLE_ROSE = (225, 73, 98)         # rgba(255,255,255,0.22) over #D91636
@@ -173,24 +176,37 @@ def ensure_ticket_qr_png(ticket: QueueTicket, *, force_refresh: bool = False) ->
     if not tid:
         return ""
     qr_path = os.path.join(QR_DIR, f"{tid}_qr.png")
-    if not force_refresh and os.path.isfile(qr_path) and os.path.getsize(qr_path) > 0:
-        return qr_path
-    try:
-        import qrcode
+    with _receipt_write_lock:
+        if not force_refresh and os.path.isfile(qr_path) and os.path.getsize(qr_path) > 0:
+            return qr_path
+        try:
+            import qrcode
 
-        qr = qrcode.QRCode(
-            version=None,
-            error_correction=qrcode.constants.ERROR_CORRECT_M,
-            box_size=12,
-            border=1,
-        )
-        qr.add_data(_qr_target_url(ticket))
-        qr.make(fit=True)
-        img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-        img.save(qr_path)
-        return qr_path
-    except Exception:
-        return ""
+            parent_dir = os.path.dirname(qr_path)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            qr = qrcode.QRCode(
+                version=None,
+                error_correction=qrcode.constants.ERROR_CORRECT_M,
+                box_size=12,
+                border=1,
+            )
+            qr.add_data(_qr_target_url(ticket))
+            qr.make(fit=True)
+            img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+            tmp_qr = f"{qr_path}.tmp.{threading.get_ident()}"
+            try:
+                img.save(tmp_qr, format="PNG")
+                os.replace(tmp_qr, qr_path)
+            finally:
+                if os.path.exists(tmp_qr):
+                    try:
+                        os.remove(tmp_qr)
+                    except OSError:
+                        pass
+            return qr_path
+        except Exception:
+            return ""
 
 
 def _resolve_ticket_schema(ticket: QueueTicket | dict) -> Optional[QueueTicket]:
@@ -492,7 +508,20 @@ def render_receipt_card_png(ticket: QueueTicket, filepath: Optional[str] = None)
     f_cap = _load_pil_font(font_bold_path, 27)
     _draw_tracked_centered(draw, W / 2.0, y, "SCAN QR TO OPEN THIS DIGITAL RECEIPT", f_cap, _FOOTER_GREY, tracking=2.4)
 
-    img.save(out_path, format="PNG", optimize=True)
+    parent_dir = os.path.dirname(out_path)
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+    tmp_out = f"{out_path}.tmp.{threading.get_ident()}"
+    with _receipt_write_lock:
+        try:
+            img.save(tmp_out, format="PNG", optimize=True)
+            os.replace(tmp_out, out_path)
+        finally:
+            if os.path.exists(tmp_out):
+                try:
+                    os.remove(tmp_out)
+                except OSError:
+                    pass
     return out_path
 
 
@@ -787,14 +816,17 @@ def generate_receipts(ticket: QueueTicket) -> tuple[str, str]:
     ticket.patient_name = clean_name
     ticket.patient_phone = phone_val
 
-    ensure_ticket_qr_png(ticket)
-    user_path = os.path.join(USER_DIR, f"{ticket.ticket_id}_user.pdf")
-    our_path = os.path.join(OUR_DIR, f"{ticket.ticket_id}_our.pdf")
-    card_path = os.path.join(USER_DIR, f"{ticket.ticket_id}_card.png")
+    with _receipt_write_lock:
+        os.makedirs(USER_DIR, exist_ok=True)
+        os.makedirs(OUR_DIR, exist_ok=True)
+        ensure_ticket_qr_png(ticket)
+        user_path = os.path.join(USER_DIR, f"{ticket.ticket_id}_user.pdf")
+        our_path = os.path.join(OUR_DIR, f"{ticket.ticket_id}_our.pdf")
+        card_path = os.path.join(USER_DIR, f"{ticket.ticket_id}_card.png")
 
-    _generate_customer_card_pdf(ticket, user_path)
-    render_receipt_card_png(ticket, card_path)
-    _generate_staff_desk_pdf(ticket, "REKOV Receipt - Staff / Desk Copy", our_path)
+        _generate_customer_card_pdf(ticket, user_path)
+        render_receipt_card_png(ticket, card_path)
+        _generate_staff_desk_pdf(ticket, "REKOV Receipt - Staff / Desk Copy", our_path)
 
     return user_path, our_path
 

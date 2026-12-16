@@ -144,6 +144,20 @@ def _resolve_backup_render(cfg: dict) -> str:
     return DEFAULT_BACKUP_URL
 
 
+def _resolve_remote_llm_url(cfg: dict) -> str:
+    """Return optional external Remote LLM URL (e.g. Free 16GB HF Space) to keep warm alongside Render."""
+    for cand in (
+        os.environ.get("REMOTE_LLM_URL", ""),
+        os.environ.get("REKOV_REMOTE_LLM_URL", ""),
+        cfg.get("REMOTE_LLM_URL"),
+        cfg.get("remote_llm_url"),
+    ):
+        valid = _validate_http_url(cand)
+        if valid:
+            return valid
+    return ""
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 #  Ping functions
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -217,7 +231,7 @@ def _ping_render(render_url: str) -> tuple[bool, int, str]:
                     body = json.loads(raw_str)
                 except Exception:
                     continue
-                if isinstance(body, dict) and body.get("status") == "online":
+                if isinstance(body, dict) and body.get("status") in ("online", "ok"):
                     return True, ms, f"HTTP {r.status} {path}  {ms}ms"
         except Exception:
             continue
@@ -299,6 +313,9 @@ class AwakeKeeper:
                 _stats.record_render_err(msg)
                 if self.verbose:
                     self._log(f"Render    FAIL  {msg}")
+            remote_llm = _resolve_remote_llm_url(_load_config())
+            if remote_llm:
+                _ping_render(remote_llm)
             self._stop_event.wait(self.interval_s)
 
     # ── Control ───────────────────────────────────────────────────────────────
