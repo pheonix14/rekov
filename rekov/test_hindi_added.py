@@ -199,8 +199,20 @@ class SupabasePrefixTests(unittest.TestCase):
         # Ensure live tickets primary key and columns match schema
         self.assertIn("combos_selected", sql)
         self.assertIn("visit_verified", sql)
+        self.assertIn("information_schema.columns", sql)
         self.assertIn("pg_get_serial_sequence('public.rekov_session_events'", sql)
         self.assertIn("pg_get_serial_sequence('public.rekov_whatsapp_sessions'", sql)
+
+    def test_receptionist_doc_helper_handles_strings_and_type_hints(self):
+        import typing
+        from app.services import receptionist_ai
+
+        hints = typing.get_type_hints(receptionist_ai._parse_attached_docs)
+        self.assertIn("raw_docs", hints)
+        cnt, snippets = receptionist_ai._format_doc_snippets('["xray.png", {"name": "rx.pdf", "scan_meta": {"document_type": "Rx", "ocr_excerpt": "Fever"}}]')
+        self.assertEqual(cnt, 2)
+        self.assertEqual(snippets[0], "xray.png")
+        self.assertIn("rx.pdf [Rx]", snippets[1])
 
     def test_backend_modules_use_rekov_prefixed_tables(self):
         from app.services import storage_service, session_sync, csv_backup_service

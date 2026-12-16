@@ -69,7 +69,7 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
 
   // Load currency from localStorage on mount, then try backend
   useEffect(() => {
-    const savedCurrency = localStorage.getItem('rekov_currency');
+    const savedCurrency = localStorage.getItem('REKOV_currency');
     if (savedCurrency) setCurrency(savedCurrency);
 
     const apiUrl = getApiUrl();
@@ -108,7 +108,7 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
       .then(d => {
         if (d.currency) {
           setCurrency(d.currency);
-          localStorage.setItem('rekov_currency', d.currency);
+          localStorage.setItem('REKOV_currency', d.currency);
         }
       })
       .catch(() => {});
@@ -139,7 +139,7 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
 
   // Load theme from localStorage
   useEffect(() => {
-    const savedTheme = localStorage.getItem('rekov_theme');
+    const savedTheme = localStorage.getItem('REKOV_theme');
     if (savedTheme) {
       setTheme(savedTheme);
       document.body.classList.toggle('light-mode', savedTheme === 'LIGHT');
@@ -149,13 +149,13 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
   const handleThemeToggle = () => {
     const newTheme = theme === 'DARK' ? 'LIGHT' : 'DARK';
     setTheme(newTheme);
-    localStorage.setItem('rekov_theme', newTheme);
+    localStorage.setItem('REKOV_theme', newTheme);
     document.body.classList.toggle('light-mode', newTheme === 'LIGHT');
   };
 
   const handleCurrencyChange = (newCurrency: string) => {
     setCurrency(newCurrency);
-    localStorage.setItem('rekov_currency', newCurrency);
+    localStorage.setItem('REKOV_currency', newCurrency);
     // Also persist to backend
     const apiUrl = getApiUrl();
     fetch(`${apiUrl}/settings/currency`, {
@@ -214,8 +214,8 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
 
   return (
     <>
-      <nav className={`rekov-nav ${scrolled ? 'scrolled' : ''}`} style={{ zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Link href="/" className="rekov-logo" onClick={() => setMobileOpen(false)}>REKOV</Link>
+      <nav className={`REKOV-nav ${scrolled ? 'scrolled' : ''}`} style={{ zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Link href="/" className="REKOV-logo" onClick={() => setMobileOpen(false)}>REKOV</Link>
 
         {/* Navbar-Centered Burger Menu Button */}
         <button 

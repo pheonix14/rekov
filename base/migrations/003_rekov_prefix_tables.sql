@@ -273,207 +273,148 @@ CREATE INDEX IF NOT EXISTS idx_rekov_schedules_doctor      ON public.rekov_sched
 CREATE INDEX IF NOT EXISTS idx_rekov_session_events_sid_ts ON public.rekov_session_events (session_id, ts);
 
 -- ============================================================================
--- Idempotent Backfill from Legacy Unprefixed Tables (if present)
+-- Idempotent Dynamic Backfill from Legacy Unprefixed Tables (if present)
+-- Uses information_schema.columns intersection + safe type casts so older schemas
+-- (e.g. missing columns, arrays, or TEXT priority_level/JSON) migrate cleanly.
 -- ============================================================================
-DO $$
+CREATE OR REPLACE FUNCTION pg_temp.rekov_safe_jsonb(raw_txt TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    trimmed TEXT;
 BEGIN
-    IF to_regclass('public.departments') IS NOT NULL THEN
-        INSERT INTO public.rekov_departments (id, name, code, description, active_doctors_count, wait_time_minutes, created_at)
-        SELECT id, name, code, description, active_doctors_count, wait_time_minutes, created_at
-        FROM public.departments
-        ON CONFLICT (id) DO NOTHING;
+    IF raw_txt IS NULL THEN
+        RETURN NULL;
     END IF;
+    trimmed := BTRIM(raw_txt);
+    IF trimmed = '' THEN
+        RETURN NULL;
+    END IF;
+    RETURN trimmed::JSONB;
+EXCEPTION WHEN OTHERS THEN
+    RETURN to_jsonb(trimmed);
+END $$;
 
-    IF to_regclass('public.doctors') IS NOT NULL THEN
-        INSERT INTO public.rekov_doctors (
-            id, name, department_id, specialty, room_number, is_available,
-            estimated_wait_minutes, consultation_fee, rating, experience_years,
-            arrival_time, pin, shift_schedule, created_at
-        )
-        SELECT
-            d.id, d.name,
-            CASE WHEN d.department_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.rekov_departments dep WHERE dep.id = d.department_id)
-                 THEN d.department_id ELSE NULL END,
-            d.specialty, d.room_number, d.is_available,
-            d.estimated_wait_minutes, d.consultation_fee, d.rating, d.experience_years,
-            d.arrival_time, d.pin, d.shift_schedule, d.created_at
-        FROM public.doctors d
-        ON CONFLICT (id) DO NOTHING;
-    END IF;
+DO $$
+DECLARE
+    spec RECORD;
+    col RECORD;
+    col_names TEXT[];
+    insert_cols TEXT[];
+    select_exprs TEXT[];
+    expr TEXT;
+    has_always_identity BOOLEAN;
+    override_clause TEXT;
+    sql_stmt TEXT;
+BEGIN
+    FOR spec IN
+        SELECT * FROM (VALUES
+            ('departments',       'rekov_departments',       'id'),
+            ('doctors',           'rekov_doctors',           'id'),
+            ('combos',            'rekov_combos',            'id'),
+            ('patients',          'rekov_patients',          'id'),
+            ('schedules',         'rekov_schedules',         'id'),
+            ('receptionists',     'rekov_receptionists',     'id'),
+            ('tickets',           'rekov_tickets',           'ticket_id'),
+            ('receipts',          'rekov_receipts',          'ticket_id'),
+            ('upgraded_receipts', 'rekov_upgraded_receipts', 'ticket_id'),
+            ('document_scans',    'rekov_document_scans',    'cache_key'),
+            ('ai_sessions',       'rekov_ai_sessions',       'session_id'),
+            ('bot_sessions',      'rekov_bot_sessions',      'session_id'),
+            ('mobile_sessions',   'rekov_mobile_sessions',   'session_id'),
+            ('whatsapp_sessions', 'rekov_whatsapp_sessions', 'id'),
+            ('session_events',    'rekov_session_events',    'id'),
+            ('ritmohis',          'rekov_ritmohis',          'session_id')
+        ) AS t(src_tbl, dst_tbl, pk_col)
+    LOOP
+        IF to_regclass(format('public.%I', spec.src_tbl)) IS NULL THEN
+            CONTINUE;
+        END IF;
 
-    IF to_regclass('public.combos') IS NOT NULL THEN
-        INSERT INTO public.rekov_combos (
-            id, title, name, description, tests, price, original_price,
-            discount_percent, department_id, is_active, created_at,
-            category, included_tests, priority_bump
-        )
-        SELECT
-            id, title, name, description, tests, price, original_price,
-            discount_percent, department_id, is_active, created_at,
-            category, included_tests, priority_bump
-        FROM public.combos
-        ON CONFLICT (id) DO NOTHING;
-    END IF;
+        col_names := ARRAY[]::TEXT[];
+        insert_cols := ARRAY[]::TEXT[];
+        select_exprs := ARRAY[]::TEXT[];
 
-    IF to_regclass('public.patients') IS NOT NULL THEN
-        INSERT INTO public.rekov_patients (
-            id, national_id, name, phone, age, gender, blood_group, medical_history, abha_id, created_at
-        )
-        SELECT id, national_id, name, phone, age, gender, blood_group, medical_history, abha_id, created_at
-        FROM public.patients
-        ON CONFLICT (id) DO NOTHING;
-    END IF;
+        FOR col IN
+            SELECT
+                dst.column_name,
+                dst.udt_name AS dst_udt,
+                src.udt_name AS src_udt
+            FROM information_schema.columns dst
+            JOIN information_schema.columns src
+              ON src.table_schema = 'public'
+             AND src.table_name = spec.src_tbl
+             AND src.column_name = dst.column_name
+            WHERE dst.table_schema = 'public'
+              AND dst.table_name = spec.dst_tbl
+            ORDER BY dst.ordinal_position
+        LOOP
+            col_names := array_append(col_names, col.column_name);
+            insert_cols := array_append(insert_cols, format('%I', col.column_name));
 
-    IF to_regclass('public.schedules') IS NOT NULL THEN
-        INSERT INTO public.rekov_schedules (
-            id, doctor_id, department_id, days_of_week, shift_start, shift_end,
-            room_number, max_daily_patients, is_active, created_at
-        )
-        SELECT
-            s.id,
-            CASE WHEN s.doctor_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.rekov_doctors doc WHERE doc.id = s.doctor_id)
-                 THEN s.doctor_id ELSE NULL END,
-            CASE WHEN s.department_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.rekov_departments dep WHERE dep.id = s.department_id)
-                 THEN s.department_id ELSE NULL END,
-            s.days_of_week, s.shift_start, s.shift_end,
-            s.room_number, s.max_daily_patients, s.is_active, s.created_at
-        FROM public.schedules s
-        ON CONFLICT (id) DO NOTHING;
-    END IF;
+            IF spec.dst_tbl IN ('rekov_doctors', 'rekov_schedules', 'rekov_tickets')
+               AND col.column_name = 'department_id' THEN
+                expr := 'CASE WHEN s.department_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.rekov_departments dep WHERE dep.id = s.department_id::TEXT) THEN s.department_id::TEXT ELSE NULL END';
+            ELSIF spec.dst_tbl IN ('rekov_schedules', 'rekov_tickets')
+               AND col.column_name = 'doctor_id' THEN
+                expr := 'CASE WHEN s.doctor_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.rekov_doctors doc WHERE doc.id = s.doctor_id::TEXT) THEN s.doctor_id::TEXT ELSE NULL END';
+            ELSIF spec.dst_tbl = 'rekov_tickets'
+               AND col.column_name = 'priority_level'
+               AND col.dst_udt IN ('int2', 'int4', 'int8')
+               AND col.src_udt NOT IN ('int2', 'int4', 'int8') THEN
+                expr := 'CASE WHEN s.priority_level IS NULL THEN 1 WHEN BTRIM(s.priority_level::TEXT) ~ ''^-?[0-9]+$'' THEN BTRIM(s.priority_level::TEXT)::INTEGER WHEN UPPER(BTRIM(s.priority_level::TEXT)) IN (''EMERGENCY'', ''CRITICAL'') THEN 4 WHEN UPPER(BTRIM(s.priority_level::TEXT)) IN (''HIGH'', ''URGENT'') THEN 3 WHEN UPPER(BTRIM(s.priority_level::TEXT)) = ''MEDIUM'' THEN 2 ELSE 1 END';
+            ELSIF col.dst_udt = 'jsonb' AND col.src_udt <> 'jsonb' THEN
+                IF col.src_udt = 'json' THEN
+                    expr := format('s.%I::JSONB', col.column_name);
+                ELSIF LEFT(col.src_udt, 1) = '_' THEN
+                    expr := format('to_jsonb(s.%I)', col.column_name);
+                ELSE
+                    expr := format('pg_temp.rekov_safe_jsonb(s.%I::TEXT)', col.column_name);
+                END IF;
+            ELSIF col.dst_udt = 'bool' AND col.src_udt <> 'bool' THEN
+                expr := format('LOWER(BTRIM(COALESCE(s.%I::TEXT, ''false''))) IN (''true'', ''t'', ''1'', ''yes'', ''on'')', col.column_name);
+            ELSIF col.dst_udt IN ('int2', 'int4', 'int8') AND col.src_udt NOT IN ('int2', 'int4', 'int8') THEN
+                expr := format('CASE WHEN BTRIM(s.%I::TEXT) ~ ''^-?[0-9]+$'' THEN BTRIM(s.%I::TEXT)::INTEGER ELSE NULL END', col.column_name, col.column_name);
+            ELSIF col.dst_udt IN ('float4', 'float8', 'numeric') AND col.src_udt NOT IN ('int2', 'int4', 'int8', 'float4', 'float8', 'numeric') THEN
+                expr := format('CASE WHEN BTRIM(s.%I::TEXT) ~ ''^-?[0-9]+(\.[0-9]+)?$'' THEN BTRIM(s.%I::TEXT)::DOUBLE PRECISION ELSE NULL END', col.column_name, col.column_name);
+            ELSIF col.dst_udt = 'timestamptz' AND col.src_udt NOT IN ('timestamptz', 'timestamp') THEN
+                expr := format('NULLIF(BTRIM(s.%I::TEXT), '''')::TIMESTAMP WITH TIME ZONE', col.column_name);
+            ELSIF col.dst_udt <> col.src_udt AND col.dst_udt IN ('text', 'varchar') THEN
+                expr := format('s.%I::TEXT', col.column_name);
+            ELSE
+                expr := format('s.%I', col.column_name);
+            END IF;
 
-    IF to_regclass('public.receptionists') IS NOT NULL THEN
-        INSERT INTO public.rekov_receptionists (id, name, username, shift, active, created_at, pin)
-        SELECT id, name, username, shift, active, created_at, pin
-        FROM public.receptionists
-        ON CONFLICT (id) DO NOTHING;
-    END IF;
+            select_exprs := array_append(select_exprs, expr);
+        END LOOP;
 
-    IF to_regclass('public.tickets') IS NOT NULL THEN
-        INSERT INTO public.rekov_tickets (
-            ticket_id, token_number, department_id, department_name, doctor_id, doctor_name,
-            room_number, patient_name, patient_phone, status, priority_level, triage_score,
-            total_fee, receipt_pdf_url, synced, expires_at, created_at, session_id,
-            patient_age, patient_gender, attached_docs, extra_notes, combos_selected,
-            diagnosis, prescription, doctor_notes, no_show_count, call_attempts,
-            promotion_note, receipt_version, visit_verified
-        )
-        SELECT
-            t.ticket_id, t.token_number,
-            CASE WHEN t.department_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.rekov_departments dep WHERE dep.id = t.department_id)
-                 THEN t.department_id ELSE NULL END,
-            t.department_name,
-            CASE WHEN t.doctor_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.rekov_doctors doc WHERE doc.id = t.doctor_id)
-                 THEN t.doctor_id ELSE NULL END,
-            t.doctor_name,
-            t.room_number, t.patient_name, t.patient_phone, t.status, t.priority_level, t.triage_score,
-            t.total_fee, t.receipt_pdf_url, t.synced, t.expires_at, t.created_at, t.session_id,
-            t.patient_age, t.patient_gender, t.attached_docs, t.extra_notes, t.combos_selected,
-            t.diagnosis, t.prescription, t.doctor_notes, t.no_show_count, t.call_attempts,
-            t.promotion_note, t.receipt_version, t.visit_verified
-        FROM public.tickets t
-        ON CONFLICT (ticket_id) DO NOTHING;
-    END IF;
+        IF NOT (spec.pk_col = ANY(col_names)) THEN
+            CONTINUE;
+        END IF;
 
-    IF to_regclass('public.receipts') IS NOT NULL THEN
-        INSERT INTO public.rekov_receipts (
-            ticket_id, token_number, patient_name, patient_phone, department, doctor,
-            room, total_fee, priority, triage_score, combos, created_at
-        )
-        SELECT
-            ticket_id, token_number, patient_name, patient_phone, department, doctor,
-            room, total_fee, priority, triage_score, combos, created_at
-        FROM public.receipts
-        ON CONFLICT (ticket_id) DO NOTHING;
-    END IF;
+        SELECT EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = spec.dst_tbl
+              AND is_identity = 'YES'
+              AND identity_generation = 'ALWAYS'
+        ) INTO has_always_identity;
 
-    IF to_regclass('public.upgraded_receipts') IS NOT NULL THEN
-        INSERT INTO public.rekov_upgraded_receipts (
-            ticket_id, visit_verified, verified_at, verified_by, verified_doctor_id,
-            receipt_version, diagnosis, prescription, doctor_notes, extra_items_json,
-            base_fee, total_fee, upgraded_at
-        )
-        SELECT
-            ticket_id, visit_verified, verified_at, verified_by, verified_doctor_id,
-            receipt_version, diagnosis, prescription, doctor_notes, extra_items_json,
-            base_fee, total_fee, upgraded_at
-        FROM public.upgraded_receipts
-        ON CONFLICT (ticket_id) DO NOTHING;
-    END IF;
+        override_clause := CASE WHEN has_always_identity THEN ' OVERRIDING SYSTEM VALUE' ELSE '' END;
 
-    IF to_regclass('public.document_scans') IS NOT NULL THEN
-        INSERT INTO public.rekov_document_scans (cache_key, session_id, filename, scan_meta_json, created_at)
-        SELECT cache_key, session_id, filename, scan_meta_json, created_at
-        FROM public.document_scans
-        ON CONFLICT (cache_key) DO NOTHING;
-    END IF;
-
-    IF to_regclass('public.ai_sessions') IS NOT NULL THEN
-        INSERT INTO public.rekov_ai_sessions (
-            session_id, channel, lang, intake_stage, patient_name, patient_phone,
-            patient_age, patient_gender, department_id, doctor_id, ticket_id,
-            token_number, state, created_at, updated_at
-        )
-        SELECT
-            session_id, channel, lang, intake_stage, patient_name, patient_phone,
-            patient_age, patient_gender, department_id, doctor_id, ticket_id,
-            token_number, state, created_at, updated_at
-        FROM public.ai_sessions
-        ON CONFLICT (session_id) DO NOTHING;
-    END IF;
-
-    IF to_regclass('public.bot_sessions') IS NOT NULL THEN
-        INSERT INTO public.rekov_bot_sessions (
-            session_id, platform, chat_id, reg_id, patient_name, patient_phone,
-            stage, ticket_id, token_number, reg_number, pdf_sent, state,
-            created_at, updated_at
-        )
-        SELECT
-            session_id, platform, chat_id, reg_id, patient_name, patient_phone,
-            stage, ticket_id, token_number, reg_number, pdf_sent, state,
-            created_at, updated_at
-        FROM public.bot_sessions
-        ON CONFLICT (session_id) DO NOTHING;
-    END IF;
-
-    IF to_regclass('public.mobile_sessions') IS NOT NULL THEN
-        INSERT INTO public.rekov_mobile_sessions (
-            session_id, status, patient_name, patient_phone, patient_dob,
-            department_id, chief_complaint, documents, created_at, expires_at, updated_at
-        )
-        SELECT
-            session_id, status, patient_name, patient_phone, patient_dob,
-            department_id, chief_complaint, documents, created_at, expires_at, updated_at
-        FROM public.mobile_sessions
-        ON CONFLICT (session_id) DO NOTHING;
-    END IF;
-
-    IF to_regclass('public.whatsapp_sessions') IS NOT NULL THEN
-        INSERT INTO public.rekov_whatsapp_sessions (id, phone_number, status, created_at)
-        OVERRIDING SYSTEM VALUE
-        SELECT id, phone_number, status, created_at
-        FROM public.whatsapp_sessions
-        ON CONFLICT (id) DO NOTHING;
-    END IF;
-
-    IF to_regclass('public.session_events') IS NOT NULL THEN
-        INSERT INTO public.rekov_session_events (id, ts, session_id, event_type, page, element, value, extra, created_at)
-        OVERRIDING SYSTEM VALUE
-        SELECT id, ts, session_id, event_type, page, element, value, extra, created_at
-        FROM public.session_events
-        ON CONFLICT (id) DO NOTHING;
-    END IF;
-
-    IF to_regclass('public.ritmohis') IS NOT NULL THEN
-        INSERT INTO public.rekov_ritmohis (
-            session_id, mode, model, started_at, ended_at, outcome,
-            turn_count, messages, actions, created_at
-        )
-        SELECT
-            session_id, mode, model, started_at, ended_at, outcome,
-            turn_count, messages, actions, created_at
-        FROM public.ritmohis
-        ON CONFLICT (session_id) DO NOTHING;
-    END IF;
+        sql_stmt := format(
+            'INSERT INTO public.%I (%s)%s SELECT %s FROM public.%I s ON CONFLICT (%I) DO NOTHING',
+            spec.dst_tbl,
+            array_to_string(insert_cols, ', '),
+            override_clause,
+            array_to_string(select_exprs, ', '),
+            spec.src_tbl,
+            spec.pk_col
+        );
+        EXECUTE sql_stmt;
+    END LOOP;
 END $$;
 
 -- Sync identity sequences after explicit ID backfill

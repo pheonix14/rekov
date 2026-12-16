@@ -189,9 +189,10 @@ def sync_all_offline_tables_to_supabase(client) -> dict:
         if not os.path.isfile(cand):
             continue
         try:
+            resolved_tbl = resolve_supabase_table(tbl)
             _, rows = read_csv_rows(cand)
             if not rows:
-                results[tbl] = "synced (0 rows)"
+                results[resolved_tbl] = "synced (0 rows)"
                 continue
             cleaned_rows = []
             for r in rows:
@@ -218,7 +219,6 @@ def sync_all_offline_tables_to_supabase(client) -> dict:
                 if tbl in ("schedules", "rekov_schedules") and not row.get("created_at"):
                     row.pop("created_at", None)
                 cleaned_rows.append(row)
-            resolved_tbl = resolve_supabase_table(tbl)
             if cleaned_rows:
                 # Deduplicate on PK inside the same CSV so Postgres ON CONFLICT DO UPDATE never hits duplicate keys in one batch
                 deduped = {str(r[pk]): r for r in cleaned_rows}

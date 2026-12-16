@@ -49,7 +49,7 @@ MIN_INTERVAL_S      = 30
 MAX_INTERVAL_S      = 840        # 14 minutes max so pings beat Render's 15m cutoff
 DEFAULT_RENDER_URL  = "https://rekov-6klc.onrender.com"
 DEFAULT_BACKUP_URL  = "https://rekov-1yeg.onrender.com"
-SUPABASE_PING_TABLE = "_awake"   # lightweight table for pings (or use /rest/v1/ check)
+SUPABASE_PING_TABLE = "rekov_departments"   # lightweight REKOV table for keep-alive pings
 CONFIG_PATHS = [
     ROOT_DIR / "config.json",
     ROOT_DIR / "base" / "config.json",
@@ -159,7 +159,7 @@ def _ping_supabase(url: str, key: str) -> tuple[bool, int, str]:
     # Probe Supabase REST root first, then public rekov_departments table endpoint for sb_publishable_* keys
     for ping_url, ok_codes in (
         (f"{url}/rest/v1/", (200, 204, 406)),
-        (f"{url}/rest/v1/rekov_departments?select=id&limit=1", (200, 204)),
+        (f"{url}/rest/v1/{SUPABASE_PING_TABLE}?select=id&limit=1", (200, 204)),
     ):
         try:
             req = urllib.request.Request(

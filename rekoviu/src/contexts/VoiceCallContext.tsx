@@ -617,6 +617,25 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, []);
 
+  const setSpeechLang = useCallback((lang: SpeechLang) => {
+    setSpeechLangState(lang);
+    speechLangRef.current = lang;
+    if (typeof window !== 'undefined') {
+      try {
+        if (lang === 'hi-IN') {
+          window.dispatchEvent(new CustomEvent('rekov-request-lang', { detail: 'HI' }));
+        } else if (lang === 'en-IN') {
+          window.dispatchEvent(new CustomEvent('rekov-request-lang', { detail: 'EN' }));
+        }
+      } catch {}
+    }
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(JSON.stringify({ type: 'config', lang }));
+      } catch {}
+    }
+  }, []);
+
   const processUserMessage = useCallback(
     async (userText: string) => {
       const cleaned = (userText || '').trim();
@@ -813,7 +832,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
     },
-    [speakAIResponse]
+    [speakAIResponse, setSpeechLang]
   );
 
   const startCallRef = useRef<(options?: { skipGreet?: boolean; afterGate?: boolean }) => void>(() => {});
@@ -985,7 +1004,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
     },
-    [speakAIResponse]
+    [speakAIResponse, setSpeechLang]
   );
 
   const endCallRef = useRef<() => void>(() => {});
@@ -1263,25 +1282,6 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     await processUserMessage(text);
   };
-
-  const setSpeechLang = useCallback((lang: SpeechLang) => {
-    setSpeechLangState(lang);
-    speechLangRef.current = lang;
-    if (typeof window !== 'undefined') {
-      try {
-        if (lang === 'hi-IN') {
-          window.dispatchEvent(new CustomEvent('rekov-request-lang', { detail: 'HI' }));
-        } else if (lang === 'en-IN') {
-          window.dispatchEvent(new CustomEvent('rekov-request-lang', { detail: 'EN' }));
-        }
-      } catch {}
-    }
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      try {
-        wsRef.current.send(JSON.stringify({ type: 'config', lang }));
-      } catch {}
-    }
-  }, []);
 
   const teachSttCorrection = useCallback(
     async (heard: string, corrected: string) => {

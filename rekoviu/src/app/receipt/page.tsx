@@ -201,6 +201,8 @@ function ReceiptContent() {
     <div
       className="receipt-page-wrapper"
       style={{
+        width: '100%',
+        boxSizing: 'border-box',
         minHeight: '100vh',
         display: 'flex',
         flexDirection: 'column',
@@ -226,7 +228,7 @@ function ReceiptContent() {
         @media (max-width: 1320px) {
           .receipt-back-home-wrap {
             position: static;
-            width: min(960px, 96vw);
+            width: min(960px, 100%);
             display: flex;
             justify-content: flex-start;
             margin-bottom: 14px;
@@ -281,7 +283,7 @@ function ReceiptContent() {
           background: '#0b0c10',
           border: '1.5px solid rgba(255,255,255,0.18)',
           borderRadius: 18,
-          width: 'min(960px, 96vw)',
+          width: 'min(960px, 100%)',
           overflow: 'hidden',
           position: 'relative',
           zIndex: 20,
