@@ -175,6 +175,8 @@ def sync_all_offline_tables_to_supabase(client) -> dict:
         ("document_scans", "document_scans.csv", "cache_key"),
         ("patients", "patients_backup.csv", "id"),
         ("schedules", "schedules_backup.csv", "id"),
+        ("rmd_doctor", "rmd_doctor.csv", "doctor_id"),
+        ("rmd_receptionist", "rmd_receptionist.csv", "receptionist_id"),
     ]
 
     for tbl, fname, pk in table_specs:

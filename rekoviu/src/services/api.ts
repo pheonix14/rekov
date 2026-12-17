@@ -1,4 +1,4 @@
-import { Department, Doctor, HealthComboPackage, TicketCreateRequest, QueueTicket, QueueBoardResponse, AttachedDocument } from '../types';
+import { Department, Doctor, HealthComboPackage, TicketCreateRequest, QueueTicket, QueueBoardResponse } from '../types';
 
 export function getApiBase(): string {
   if (typeof window !== 'undefined') {
@@ -98,16 +98,6 @@ export async function fetchDepartments(): Promise<Department[]> {
     if (Array.isArray(data) && data.length > 0) writeCachedJson('rekov_cached_departments', data);
     return data;
   } catch (err) {
-    try {
-      const ovRes = await fetch(`${baseUrl}/receptionist/rdb/overview`, { cache: 'no-store' });
-      if (ovRes.ok) {
-        const ov = await ovRes.json();
-        if (Array.isArray(ov?.departments)) {
-          writeCachedJson('rekov_cached_departments', ov.departments);
-          return ov.departments;
-        }
-      }
-    } catch {}
     const cached = readCachedJson<Department[]>('rekov_cached_departments');
     if (cached && cached.length > 0) return cached;
     throw err instanceof Error ? err : new Error('Failed to load live departments');
@@ -127,16 +117,6 @@ export async function fetchDoctors(departmentId?: string): Promise<Doctor[]> {
     if (!departmentId && Array.isArray(data)) writeCachedJson('rekov_cached_doctors', data);
     return data;
   } catch (err) {
-    try {
-      const recRes = await fetch(`${baseUrl}/receptionist/rdb/overview`, { cache: 'no-store' });
-      if (recRes.ok) {
-        const ov = await recRes.json();
-        if (Array.isArray(ov?.doctors)) {
-          writeCachedJson('rekov_cached_doctors', ov.doctors);
-          return filterDocs(ov.doctors);
-        }
-      }
-    } catch {}
     const cached = readCachedJson<Doctor[]>('rekov_cached_doctors');
     if (cached && cached.length > 0) return filterDocs(cached);
     throw err instanceof Error ? err : new Error('Failed to load live doctors');
@@ -196,7 +176,7 @@ export async function getTicketStatus(ticketId: string): Promise<QueueTicket> {
     }
   } catch {}
   try {
-    const res = await fetchWithRetry(`${baseUrl}/receptionist/tickets/search?query=${encodeURIComponent(ticketId)}`, { cache: 'no-store' });
+    const res = await fetchWithRetry(`${baseUrl}/queue/search?query=${encodeURIComponent(ticketId)}`, { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       const tickets: QueueTicket[] = data.tickets ?? data ?? [];
@@ -207,83 +187,9 @@ export async function getTicketStatus(ticketId: string): Promise<QueueTicket> {
   throw new Error(`Ticket ${ticketId} not found`);
 }
 
-export interface ScanDoctorReceiptResponse {
-  ok: boolean;
-  verified: boolean;
-  message: string;
-  ticket: QueueTicket;
-  scanned_payload?: {
-    lookup?: string;
-    candidates?: string[];
-    decoded?: Record<string, any> | null;
-  };
-}
-
-export interface UpgradeDoctorReceiptPayload {
-  ticket_id: string;
-  diagnosis?: string;
-  prescription?: string;
-  doctor_notes?: string;
-  extra_items?: Array<{ label: string; amount: number }>;
-  base_fee?: number;
-  doctor_id?: string;
-  doctor_name?: string;
-  mark_status?: string;
-  send_whatsapp?: boolean;
-  telegram_chat_id?: string;
-}
-
-export interface UpgradeDoctorReceiptResponse {
-  ok: boolean;
-  message: string;
-  ticket: QueueTicket;
-  pdf_url: string;
-  whatsapp_dispatch?: Record<string, any> | null;
-  telegram_dispatch?: Record<string, any> | null;
-}
-
-export async function scanDoctorReceipt(
-  qrData: string,
-  opts?: { doctor_id?: string; doctor_name?: string; mark_status?: string }
-): Promise<ScanDoctorReceiptResponse> {
-  return api.post('/doctors/scan-receipt', {
-    qr_data: qrData,
-    doctor_id: opts?.doctor_id,
-    doctor_name: opts?.doctor_name,
-    mark_status: opts?.mark_status,
-  });
-}
-
-export async function scanDoctorReceiptImage(
-  file: File,
-  opts?: { doctor_id?: string; doctor_name?: string; mark_status?: string }
-): Promise<ScanDoctorReceiptResponse> {
-  const formData = new FormData();
-  formData.append('file', file);
-  if (opts?.doctor_id) formData.append('doctor_id', opts.doctor_id);
-  if (opts?.doctor_name) formData.append('doctor_name', opts.doctor_name);
-  if (opts?.mark_status) formData.append('mark_status', opts.mark_status);
-
-  const res = await fetch(`${getApiBase()}/doctors/scan-receipt-image`, {
-    method: 'POST',
-    body: formData,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.detail || `QR image scan failed (${res.status})`);
-  }
-  return data;
-}
-
-export async function upgradeDoctorReceipt(
-  payload: UpgradeDoctorReceiptPayload
-): Promise<UpgradeDoctorReceiptResponse> {
-  return api.post('/doctors/receipt/upgrade', payload);
-}
-
 export function getDoctorReceiptPdfUrl(ticketId: string, refresh = false): string {
   const baseUrl = getApiBase();
-  return `${baseUrl}/doctors/receipt/${encodeURIComponent(ticketId)}/pdf${refresh ? '?refresh=true' : ''}`;
+  return `${baseUrl}/queue/ticket/${encodeURIComponent(ticketId)}/pdf${refresh ? '?refresh=true' : ''}`;
 }
 
 export interface BotChannelsResponse {
@@ -306,55 +212,10 @@ export interface BotChannelsResponse {
   };
 }
 
-export interface BotRegistrationItem {
-  platform: 'whatsapp' | 'telegram' | string;
-  reg_id: string;
-  session_id: string;
-  chat_id: string;
-  username?: string;
-  patient_name: string;
-  patient_phone: string;
-  symptoms: string;
-  stage: string;
-  ticket_id: string;
-  token_number: string;
-  reg_number: string;
-  pdf_sent: boolean;
-  pdf_exists: boolean;
-  pdf_url: string;
-  updated_at: string;
-}
-
-export interface BotRegistrationsResponse {
-  total: number;
-  whatsapp_count: number;
-  telegram_count: number;
-  completed_count: number;
-  items: BotRegistrationItem[];
-}
-
 export async function getBotChannels(): Promise<BotChannelsResponse> {
   const res = await fetchWithRetry(`${getApiBase()}/bot/channels`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Failed to load chat channels (${res.status})`);
   return res.json();
-}
-
-export async function getBotRegistrations(platform?: string): Promise<BotRegistrationsResponse> {
-  const qs = platform && platform !== 'all' ? `?platform=${encodeURIComponent(platform)}` : '';
-  return api.get(`/bot/registrations${qs}`);
-}
-
-export async function resendBotRegistrationPdf(
-  platform: string,
-  chatId: string,
-  ticketId?: string
-): Promise<any> {
-  const qs = ticketId ? `?ticket_id=${encodeURIComponent(ticketId)}` : '';
-  return api.post(`/bot/registrations/${encodeURIComponent(platform)}/${encodeURIComponent(chatId)}/resend-pdf${qs}`, {});
-}
-
-export async function resetBotRegistration(platform: string, chatId: string): Promise<any> {
-  return api.post(`/bot/registrations/${encodeURIComponent(platform)}/${encodeURIComponent(chatId)}/reset`, {});
 }
 
 export function getQueueStreamUrl(): string {
@@ -559,25 +420,11 @@ export async function triggerSync(): Promise<any> {
   return await res.json();
 }
 
-function getStaffHeaders(extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = { ...(extra || {}) };
-  if (typeof window !== 'undefined') {
-    try {
-      const role = window.localStorage.getItem('user_role');
-      const token = window.localStorage.getItem('auth_token');
-      if (role) headers['X-Staff-Role'] = role;
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-    } catch {}
-  }
-  return headers;
-}
-
 export const api = {
   get: async (path: string) => {
     const baseUrl = getApiBase();
     const res = await fetchWithRetry(`${baseUrl}${path}`, {
       cache: 'no-store',
-      headers: getStaffHeaders(),
     });
     if (!res.ok) throw new Error(`API GET ${path} failed`);
     return await res.json();
@@ -586,149 +433,13 @@ export const api = {
     const baseUrl = getApiBase();
     const res = await fetch(`${baseUrl}${path}`, {
       method: 'POST',
-      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
     if (!res.ok) throw new Error(`API POST ${path} failed`);
     return await res.json();
   },
-  put: async (path: string, body: any) => {
-    const baseUrl = getApiBase();
-    const res = await fetch(`${baseUrl}${path}`, {
-      method: 'PUT',
-      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(body)
-    });
-    if (!res.ok) throw new Error(`API PUT ${path} failed`);
-    return await res.json();
-  },
-  delete: async (path: string) => {
-    const baseUrl = getApiBase();
-    const res = await fetch(`${baseUrl}${path}`, {
-      method: 'DELETE',
-      headers: getStaffHeaders(),
-    });
-    if (!res.ok) throw new Error(`API DELETE ${path} failed`);
-    return await res.json();
-  },
-  upload: async (path: string, formData: FormData) => {
-    const baseUrl = getApiBase();
-    const res = await fetch(`${baseUrl}${path}`, {
-      method: 'POST',
-      headers: getStaffHeaders(),
-      body: formData
-    });
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(errText || `API UPLOAD ${path} failed`);
-    }
-    return await res.json();
-  }
 };
-
-export interface DoctorCopilotAttachment {
-  name: string;
-  url: string;
-  download_url?: string;
-  type: string;
-  scan_meta?: AttachedDocument['scan_meta'] | null;
-  highlights?: string[];
-  summary_line?: string;
-}
-
-export interface DoctorCopilotTicketSummary {
-  ticket_id?: string;
-  token_number?: string;
-  patient_name?: string;
-  age?: number | null;
-  gender?: string | null;
-  demo_str?: string;
-  department_name?: string;
-  doctor_id?: string;
-  doctor_name?: string;
-  room_number?: string;
-  status?: string;
-  priority_level?: string;
-  triage_score?: number;
-  combos?: string[];
-  chief_complaint?: string;
-  promotion_note?: string;
-  up_diag?: string;
-  up_rx?: string;
-  up_notes?: string;
-  alerts?: string[];
-  queue_waiting_summary?: Array<{
-    ticket_id: string;
-    token_number: string;
-    patient_name: string;
-    priority_level: string;
-    triage_score: number;
-    docs_count: number;
-  }>;
-}
-
-export interface DoctorCopilotResponse {
-  ok: boolean;
-  reply: string;
-  backend: string;
-  ticket?: DoctorCopilotTicketSummary | null;
-  attached_docs: DoctorCopilotAttachment[];
-  quick_prompts: string[];
-  tickets?: any[];
-  doctors?: any[];
-}
-
-export async function doctorCopilotChat(payload: {
-  ticket_id?: string;
-  doctor_id?: string;
-  doctor_name?: string;
-  message?: string;
-  mode?: 'brief' | 'chat';
-  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
-}): Promise<DoctorCopilotResponse> {
-  const baseUrl = getApiBase();
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
-  try {
-    const res = await fetchWithRetry(
-      `${baseUrl}/ai/doctor-copilot`,
-      {
-        method: 'POST',
-        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      },
-      1,
-      600,
-      true,
-    );
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(errText || `Qwen request failed (${res.status})`);
-    }
-    return await res.json();
-  } catch (err: any) {
-    if (err?.name === 'AbortError') {
-      throw new Error('Qwen timed out after 15s. Please try again.');
-    }
-    throw err;
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
-export async function doctorCopilotUpload(
-  ticketId: string,
-  file: File,
-  opts?: { doctor_id?: string; doc_type?: string }
-): Promise<DoctorCopilotResponse> {
-  const formData = new FormData();
-  formData.append('ticket_id', ticketId);
-  formData.append('file', file);
-  if (opts?.doctor_id) formData.append('doctor_id', opts.doctor_id);
-  if (opts?.doc_type) formData.append('doc_type', opts.doc_type);
-  return api.upload('/ai/doctor-copilot/upload', formData);
-}
 
 // ── Session Event Tracking ──────────────────────────────────────────────────
 export interface SessionEventPayload {

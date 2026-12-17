@@ -48,7 +48,7 @@ export async function downloadReceiptAsPdf(
 
   if (typeof window !== 'undefined' && ticket.ticket_id) {
     window.open(
-      `${getApiBase()}/doctors/receipt/${encodeURIComponent(ticket.ticket_id)}/pdf`,
+      `${getApiBase()}/queue/ticket/${encodeURIComponent(ticket.ticket_id)}/pdf`,
       '_blank'
     );
   }

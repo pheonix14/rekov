@@ -318,14 +318,86 @@ for _mod_name, _attr_name, _sub_prefix, _tags in _ROUTER_SPECS:
         _mounted_routers += 1
 print(f"[OK]  Mounted {_mounted_routers}/{len(_ROUTER_SPECS)} API routers under {API_PREFIX}")
 
-# Mount Next.js static export (if available)
-NEXT_EXPORT = os.path.join(FRONTEND_DIR, "out")
-NEXT_DOT    = os.path.join(FRONTEND_DIR, ".next")
+# Mount Next.js static export & standalone rekovMD staff portal
+NEXT_EXPORT  = os.path.join(FRONTEND_DIR, "out")
+NEXT_DOT     = os.path.join(FRONTEND_DIR, ".next")
+REKOVMD_DIR  = os.path.join(ROOT_DIR, "rekovMD")
+REKOVMD_DIST = os.environ.get("REKOVMD_DIST") or os.path.join(REKOVMD_DIR, "dist")
+
+_REKOVMD_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".map": "application/json",
+}
+
+
+def _resolve_rekovmd_asset(asset_path: str) -> str | None:
+    """Resolve an asset inside REKOVMD_DIST while blocking path traversal."""
+    dist_root = os.path.realpath(REKOVMD_DIST)
+    if not os.path.isdir(dist_root):
+        return None
+    rel = (asset_path or "").replace("\\", "/").lstrip("/")
+    if not rel:
+        rel = "index.html"
+    if "\x00" in rel or any(part == ".." for part in rel.split("/")):
+        return None
+    candidate = os.path.realpath(os.path.join(dist_root, rel))
+    try:
+        if os.path.commonpath([dist_root, candidate]) != dist_root:
+            return None
+    except ValueError:
+        return None
+    return candidate if os.path.isfile(candidate) else None
+
+
+def _serve_rekovmd_response(asset_path: str = ""):
+    from fastapi import HTTPException
+    from fastapi.responses import FileResponse, HTMLResponse
+
+    dist_root = os.path.realpath(REKOVMD_DIST)
+    if not os.path.isdir(dist_root) or not os.path.isfile(os.path.join(dist_root, "index.html")):
+        return HTMLResponse(
+            content="<html><body style='background:#000;color:#86EFAC;font-family:sans-serif;padding:40px;'><h2>rekovMD bundle not built</h2><p>Run <code>npm run build</code> in <code>rekovMD/</code> and refresh.</p></body></html>",
+            status_code=503,
+        )
+    resolved = _resolve_rekovmd_asset(asset_path)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="rekovMD asset not found")
+    ext = os.path.splitext(resolved)[1].lower()
+    return FileResponse(resolved, media_type=_REKOVMD_MIME_TYPES.get(ext))
+
+
+@app.api_route("/rekovmd", methods=["GET", "HEAD"], include_in_schema=False)
+async def _rekovmd_redirect():
+    from fastapi.responses import RedirectResponse
+
+    return RedirectResponse(url="/rekovmd/", status_code=307)
+
+
+@app.api_route("/rekovmd/", methods=["GET", "HEAD"], include_in_schema=False)
+async def _rekovmd_index():
+    return _serve_rekovmd_response("index.html")
+
+
+@app.api_route("/rekovmd/{asset_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+async def _rekovmd_asset(asset_path: str):
+    return _serve_rekovmd_response(asset_path)
+
 
 # Clean URL & SPA Fallback Middleware
 @app.middleware("http")
 async def static_clean_urls_middleware(request, call_next):
-    if request.url.path.startswith("/api") or request.url.path.rstrip("/") == "/health":
+    if (
+        request.url.path.startswith("/api")
+        or request.url.path == "/rekovmd"
+        or request.url.path.startswith("/rekovmd/")
+        or request.url.path.rstrip("/") == "/health"
+    ):
         return await call_next(request)
 
     if request.method in ("GET", "HEAD") and os.path.isdir(NEXT_EXPORT):
@@ -378,6 +450,10 @@ if os.path.isdir(NEXT_EXPORT):
     # Production static export
     app.mount("/", StaticFiles(directory=NEXT_EXPORT, html=True), name="frontend")
     print(f"[OK]  Serving Next.js static export from {NEXT_EXPORT}")
+    if os.path.isfile(os.path.join(os.path.realpath(REKOVMD_DIST), "index.html")):
+        print(f"[OK]  Serving rekovMD web app at /rekovmd/ from {REKOVMD_DIST}")
+    else:
+        print(f"[WRN] rekovMD bundle not built yet ({REKOVMD_DIST}). Run 'npm run build' in rekovMD/.")
 else:
     # Dev fallback -- proxy to Next.js dev server (npm run dev) on port 3002 (3001 is reserved for WAHA)
     import httpx

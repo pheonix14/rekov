@@ -1,11 +1,18 @@
-# Stage 1: Build Frontend (Next.js)
+# Stage 1: Build Patient Frontend (Next.js)
 FROM node:20-alpine AS frontend-builder
 WORKDIR /app/rekoviu
 COPY rekoviu/package*.json ./
 RUN npm ci
 COPY rekoviu/ ./
-COPY DD/ ../DD/
 ENV NEXT_TELEMETRY_DISABLED=1
+RUN npm run build
+
+# Stage 1b: Build Staff Portal (rekovMD)
+FROM node:20-alpine AS rekovmd-builder
+WORKDIR /app/rekovMD
+COPY rekovMD/package*.json ./
+RUN npm ci
+COPY rekovMD/ ./
 RUN npm run build
 
 # Stage 2: Production Unified Image (FastAPI + Next.js UI)
@@ -35,8 +42,9 @@ COPY --from=frontend-builder /app/rekoviu/public ./rekoviu/public
 COPY --from=frontend-builder /app/rekoviu/node_modules ./rekoviu/node_modules
 COPY rekoviu/ ./rekoviu/
 
-# Copy system launcher, modules and data
-COPY DD/ ./DD/
+# Copy standalone rekovMD portal bundle, system launcher, modules and data
+COPY rekovMD/ ./rekovMD/
+COPY --from=rekovmd-builder /app/rekovMD/dist ./rekovMD/dist
 COPY awake/ ./awake/
 COPY rss/ ./rss/
 COPY tgbot/ ./tgbot/

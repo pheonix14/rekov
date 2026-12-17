@@ -1,14 +1,10 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { usePathname } from 'next/navigation';
+import React, { useEffect, useRef } from 'react';
 import { estimateDistanceCm, useGesture } from '@/contexts/GestureContext';
 import { AdvanceGesturePreviewModal } from './AdvanceGesturePreviewModal';
-import { readStaffRole, StaffRole } from '@/services/staffAuth';
 
 export function GestureCursor() {
-  const pathname = usePathname();
-  const [staffRole, setStaffRole] = useState<StaffRole>(null);
   const {
     enabled,
     setEnabled,
@@ -25,19 +21,6 @@ export function GestureCursor() {
 
   const outerRingRef = useRef<HTMLDivElement | null>(null);
   const innerDotRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const syncRole = () => setStaffRole(readStaffRole(pathname));
-    syncRole();
-    window.addEventListener('storage', syncRole);
-    window.addEventListener('mediverse-role-change', syncRole);
-    window.addEventListener('focus', syncRole);
-    return () => {
-      window.removeEventListener('storage', syncRole);
-      window.removeEventListener('mediverse-role-change', syncRole);
-      window.removeEventListener('focus', syncRole);
-    };
-  }, [pathname]);
 
   useEffect(() => {
     const applyFrame = (frame: { x: number; y: number; pinching: boolean } | null) => {
@@ -58,11 +41,7 @@ export function GestureCursor() {
 
     applyFrame(getPointerFrame());
     return subscribePointer(applyFrame);
-  }, [getPointerFrame, subscribePointer, pointerVisible, enabled, status, staffRole]);
-
-  if (staffRole === 'DOCTOR') {
-    return null;
-  }
+  }, [getPointerFrame, subscribePointer, pointerVisible, enabled, status]);
 
   const targetCm = estimateDistanceCm(proximityThreshold) ?? 73;
 

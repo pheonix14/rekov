@@ -239,6 +239,8 @@ def _discover_backup_sources() -> List[Tuple[str, Path, Optional[str]]]:
         ("patients", root_db / "patients.csv" if not is_temp_sandbox() else data_dir / "patients.csv", "patients"),
         ("schedules", root_db / "schedules.csv" if not is_temp_sandbox() else data_dir / "schedules.csv", "schedules"),
         ("receptionists", _pick("receptionists.csv", root_db / "receptionists.csv"), None),
+        ("rmd_doctor", _pick("rmd_doctor.csv", root_db / "rmd_doctor.csv"), "rmd_doctor"),
+        ("rmd_receptionist", _pick("rmd_receptionist.csv", root_db / "rmd_receptionist.csv"), "rmd_receptionist"),
     ]
     return sources
 

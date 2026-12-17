@@ -1,0 +1,7 @@
+id,doctor_id,name,department_id,specialty,room_number,username,password_hash,role,is_active,created_at
+1,doc_1,Dr. Amit Sharma,dep_gen,Family Medicine & Internal Care,Room 101,dr.amit,pbkdf2_sha256$600000$65530e78847417fa4069cf23d8ce3abd$7b599cccf17640602f4cf22be60edd5e98c4f4d02212102546aff5beb5a79b1e,DOCTOR,1,2026-12-16T07:17:07.497887
+2,doc_2,Dr. Priya Patel,dep_card,Cardiologist & ECG Specialist,Room 204,dr.priya,pbkdf2_sha256$600000$73af5ebe1ec5829a7abb29abf3350349$e056f45f14ea52a7a46fe89631b98a6f9183bbf116924b519069120ef42e9e25,DOCTOR,1,2026-12-16T07:17:07.497898
+3,doc_3,Dr. Rahul Verma,dep_ortho,Orthopedic Surgeon & Joint Specialist,Room 105,dr.rahul,pbkdf2_sha256$600000$c98ae8d5288f87205abf94ef82763056$f22cf75898323dde1aca198cac61a718957e8ba88df7de2ac1ea8b93bb55fe12,DOCTOR,1,2026-12-16T07:17:07.497904
+4,doc_4,Dr. Neha Singh,dep_ped,Pediatrician & Child Health Specialist,Room 106,dr.neha,pbkdf2_sha256$600000$e3a0705e0cebb7d498093ca7c5c30ff1$9613fd48b41cdfb0cdefe66d21467f955675cfbad1f76df8dbca97dabe337b51,DOCTOR,1,2026-12-16T07:17:07.497908
+5,doc_8,Dr. Ananya Roy,dep_card,Interventional Cardiologist,Room 201,dr.ananya,pbkdf2_sha256$600000$596de8a6a376197de60c51409aa3e478$272badca44672ab7760e7da9c23329ec63ccc005598e6959d26838f10158c19e,DOCTOR,1,2026-12-16T07:17:07.497911
+6,doc_5,Dr. Rekov Tester,dep_gen,General Medicine (QA Tester),Room 102,rekovd,pbkdf2_sha256$600000$2632b0df6dc9a439049cfa7a30903338$23c999ed764271448fec53bb09bc38e7d86038a087565204fa7b924c140a2880,DOCTOR,1,2026-12-16T07:20:47.232830

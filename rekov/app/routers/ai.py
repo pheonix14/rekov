@@ -1,8 +1,13 @@
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+_ROOT_DIR = str(Path(__file__).resolve().parents[3])
+if _ROOT_DIR not in sys.path:
+    sys.path.append(_ROOT_DIR)
 
 import requests
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -188,7 +193,7 @@ def _resolve_ticket_row(db, ticket_lookup: Optional[str], doctor_id: Optional[st
         raw_ref = str(ticket_lookup).strip()
         resolved_id = raw_ref
         try:
-            from DD.receipt_upgrade_service import parse_receipt_qr_payload
+            from rekovMD.doctor.receipt_upgrade_service import parse_receipt_qr_payload
             from app.services.queue_service import queue_service
 
             parsed = parse_receipt_qr_payload(raw_ref)
@@ -466,7 +471,7 @@ def _collect_ticket_dossier(ticket_lookup: Optional[str] = None, doctor_id: Opti
 
         up_diag = up_rx = up_notes = ""
         try:
-            from DD.receipt_upgrade_service import load_upgraded_receipt
+            from rekovMD.doctor.receipt_upgrade_service import load_upgraded_receipt
 
             up = load_upgraded_receipt(ticket.ticket_id) or {}
             up_diag = str(up.get("diagnosis") or "").strip()
@@ -572,7 +577,7 @@ def _run_doctor_llm(
     """Run PII-safe Doctor AI Copilot inference via the shared Receptionist Qwen engine."""
     try:
         from app.services.ai_voice import llm_brain
-        from app.services.receptionist_ai import run_qwen_chat
+        from rekovMD.receptionist.receptionist_ai import run_qwen_chat
 
         if not allow_local_if_warm and getattr(llm_brain, "_local_model", None) is None:
             hf_cooling = bool(hasattr(llm_brain, "_in_cooldown") and llm_brain._in_cooldown("hf"))
@@ -820,7 +825,7 @@ def _is_db_or_queue_question(msg_clean: str, dossier_found: bool) -> bool:
 
 
 def _run_doctor_copilot_sync(req: DoctorCopilotChatRequest) -> DoctorCopilotChatResponse:
-    from app.services.receptionist_ai import handle_doctor_db_copilot_query
+    from rekovMD.receptionist.receptionist_ai import handle_doctor_db_copilot_query
 
     dossier = _collect_ticket_dossier(ticket_lookup=req.ticket_id, doctor_id=req.doctor_id)
     msg_clean = (req.message or "").strip()
@@ -965,7 +970,7 @@ def _attach_doc_to_ticket_and_analyze_sync(
     doctor_id: Optional[str],
 ) -> DoctorCopilotChatResponse:
     from app.routers.mobile_session import persist_session_document
-    from app.routers.receptionist import _merge_ticket_and_session_docs
+    from rekovMD.receptionist.receptionist_router import _merge_ticket_and_session_docs
     from app.services.queue_service import queue_service
 
     db = SessionLocal()

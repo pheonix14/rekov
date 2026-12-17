@@ -143,22 +143,6 @@ export default function Home() {
             LOCAL KIOSK ACTIVE — Render is in User Management Mode
           </div>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              onClick={() => router.push('/receptionist')}
-              style={{
-                padding: '7px 14px',
-                borderRadius: 8,
-                background: '#10b981',
-                border: 'none',
-                color: '#042f2e',
-                fontSize: 12,
-                fontWeight: 800,
-                cursor: 'pointer',
-              }}
-            >
-              OPEN USER MANAGEMENT
-            </button>
             <a
               href={localNodeUrl}
               target="_blank"

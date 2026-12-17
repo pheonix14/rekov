@@ -1,11 +1,9 @@
 'use client';
 
 import { useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { MediVERSENav } from '@/components/common/MediVERSENav';
 
 export default function StatusPage() {
-  const router = useRouter();
   const [inputVal, setInputVal] = useState('');
   const [result, setResult] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -13,13 +11,6 @@ export default function StatusPage() {
 
   const handleLookup = async () => {
     if (!inputVal.trim()) return;
-
-    // If it looks like a doctor ID, redirect to doctor login
-    const upper = inputVal.trim().toUpperCase();
-    if (upper.startsWith('DOC') || upper.startsWith('DR')) {
-      router.push('/doctor-desk');
-      return;
-    }
 
     setLoading(true);
     setError('');
@@ -36,8 +27,8 @@ export default function StatusPage() {
         return;
       }
 
-      // Secondary real lookup against receptionist tickets archive (ticket_id / token / patient name)
-      const searchRes = await fetch(`/api/v1/receptionist/tickets/search?query=${encodeURIComponent(q)}`, {
+      // Secondary lookup against public queue search (token / ticket_id / name)
+      const searchRes = await fetch(`/api/v1/queue/search?query=${encodeURIComponent(q)}`, {
         cache: 'no-store'
       });
       if (searchRes.ok) {
@@ -109,7 +100,7 @@ export default function StatusPage() {
           fontFamily: "'Space Grotesk', sans-serif", fontSize: 'clamp(15px, 1.6vw, 19px)',
           color: 'var(--text-secondary)', marginBottom: 36, maxWidth: 400
         }}>
-          Enter your token number or reference ID. Enter a Doctor ID to access the clinical dashboard.
+          Enter your token number or reference ID.
         </p>
 
         {/* Input */}
@@ -121,7 +112,7 @@ export default function StatusPage() {
             value={inputVal}
             onChange={e => setInputVal(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && handleLookup()}
-            placeholder="GEN-101 or DOC_1"
+            placeholder="GEN-101"
             style={{
               flex: 1, padding: '14px 20px', background: 'var(--bg-card)',
               border: '1px solid var(--border-color)', color: 'var(--text-primary)',

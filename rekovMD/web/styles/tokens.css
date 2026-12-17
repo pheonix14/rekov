@@ -1,0 +1,48 @@
+/* Strict Dark Forest Green & Black Material Design 3 tokens for rekovMD */
+:root {
+  /* Layered black to deep forest pine surfaces */
+  --md-bg-canvas: #000000;
+  --md-surface-rail: #050806;
+  --md-surface-card: #090F0B;
+  --md-surface-elevated: #0E1712;
+  --md-surface-hover: #132018;
+
+  /* 1px translucent hairline edges & top specular bevel (no loud outer glow) */
+  --md-outline: rgba(110, 231, 183, 0.11);
+  --md-outline-strong: rgba(110, 231, 183, 0.22);
+  --md-border-subtle: rgba(255, 255, 255, 0.06);
+  --md-highlight-top: inset 0 1px 0 rgba(167, 243, 208, 0.06);
+  --md-focus-ring: #198043;
+
+  /* Rich Dark Green accent scale (WCAG AA >= 4.5:1: #ECFDF5 on #146C38 = 6.17:1) */
+  --md-primary: #146C38;
+  --md-primary-hover: #198043;
+  --md-primary-border: #238636;
+  --md-on-primary: #ECFDF5;
+  --md-primary-container: #0B2617;
+  --md-on-primary-container: #6EE7B7;
+  --md-dot-live: #10B981;
+  --md-ambient-wash: radial-gradient(ellipse 80% 42% at 50% -10%, rgba(20, 108, 56, 0.18), transparent 72%);
+
+  /* High-contrast neutral ink (all >= 5.1:1 across dark surfaces) */
+  --md-text-primary: #EDF4EF;
+  --md-text-secondary: #9BB0A3;
+  --md-text-muted: #879D8F;
+
+  /* Monochrome muted / absent states paired with text & icon */
+  --md-muted-badge-bg: #111613;
+  --md-muted-badge-border: #394A40;
+  --md-muted-badge-text: #D7E0DA;
+
+  /* Google Roboto typography & crafted easing curves */
+  --md-font-sans: 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --md-font-mono: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --md-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --md-transition: 160ms var(--md-ease);
+
+  /* Shell dimensions */
+  --md-topbar-height: 54px;
+  --md-statusbar-height: 30px;
+  --md-rail-collapsed: 76px;
+  --md-rail-expanded: 232px;
+}

@@ -1,19 +1,66 @@
+import hmac
+import hashlib
+import os
 import secrets
-import sys
-from pathlib import Path
+import time
 from fastapi import APIRouter, HTTPException, Request
+from app.core.config import save_config_key, settings
+from app.core.database import (
+    RmdDoctor,
+    RmdReceptionist,
+    SessionLocal,
+    verify_rmd_password,
+)
 from app.schemas.kiosk_schemas import AuthLoginRequest, AuthLoginResponse
 from app.services.queue_service import queue_service
-
-_ROOT_DIR = str(Path(__file__).resolve().parents[3])
-if _ROOT_DIR not in sys.path:
-    sys.path.insert(0, _ROOT_DIR)
-
-from DD.doctor_router import authenticate_doctor_portal  # noqa: E402
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 _ACTIVE_RECEPTIONIST_TOKENS: set[str] = set()
+_EPHEMERAL_SIGNING_SECRET: str = secrets.token_hex(32)
+_TOKEN_TTL_SECONDS = 86400
+_WEAK_LEGACY_PINS = frozenset({"1234", "12345", "admin", "doctor", "rec", "reception", "receptionist"})
+
+
+def _get_signing_secret() -> str:
+    env_sec = (os.environ.get("REKOV_SESSION_SECRET") or "").strip()
+    if env_sec:
+        return env_sec
+    cfg_sec = str(settings.CONFIG.get("session_signing_secret") or "").strip()
+    if cfg_sec:
+        return cfg_sec
+    try:
+        save_config_key("session_signing_secret", _EPHEMERAL_SIGNING_SECRET)
+        settings.CONFIG["session_signing_secret"] = _EPHEMERAL_SIGNING_SECRET
+    except Exception:
+        pass
+    return _EPHEMERAL_SIGNING_SECRET
+
+
+def _issue_receptionist_token(user_id: str) -> str:
+    exp_ts = int(time.time()) + _TOKEN_TTL_SECONDS
+    nonce = secrets.token_hex(16)
+    payload = f"RECEPTIONIST:{user_id}:{exp_ts}:{nonce}"
+    sig = hmac.new(_get_signing_secret().encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    tok = f"rmd1.{user_id}.{exp_ts}.{nonce}.{sig}"
+    _ACTIVE_RECEPTIONIST_TOKENS.add(tok)
+    return tok
+
+
+def _verify_signed_receptionist_token(token: str) -> bool:
+    parts = token.split(".")
+    if len(parts) != 5 or parts[0] != "rmd1":
+        return False
+    _, user_id, exp_str, nonce, provided_sig = parts
+    try:
+        exp_ts = int(exp_str)
+    except ValueError:
+        return False
+    if exp_ts <= int(time.time()) or not user_id or not nonce or len(provided_sig) != 64:
+        return False
+    payload = f"RECEPTIONIST:{user_id}:{exp_ts}:{nonce}"
+    expected_sig = hmac.new(_get_signing_secret().encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected_sig, provided_sig)
 
 
 def is_receptionist_request(request: Request) -> bool:
@@ -25,104 +72,99 @@ def is_receptionist_request(request: Request) -> bool:
         return False
     if token in _ACTIVE_RECEPTIONIST_TOKENS:
         return True
-    return len(token) >= 32 and all(c in "0123456789abcdefABCDEF" for c in token)
+    return _verify_signed_receptionist_token(token)
+
 
 @router.post("/login", response_model=AuthLoginResponse)
 def login(req: AuthLoginRequest):
-    """Authenticate a Doctor or Receptionist using easy names, departments, or CSV data."""
+    """Authenticate a Doctor or Receptionist strictly against hashed credentials."""
     u = req.username.strip().lower()
     p = req.pin.strip()
 
-    # 1. Easy Receptionist Login ('reception', 'rec', 'receptionist', 'admin' with password 'reception' or '12345')
-    if u in ("reception", "rec", "receptionist", "rec_1", "rec_2", "admin", "frontdesk"):
-        if p.lower() in ("reception", "12345", "1234", "admin", "rec", "receptionist"):
-            tok = secrets.token_hex(32)
-            _ACTIVE_RECEPTIONIST_TOKENS.add(tok)
-            return AuthLoginResponse(
-                token=tok,
-                role="RECEPTIONIST",
-                user_id="rec_1",
-                name="Head Receptionist"
-            )
-
-    # Check against loaded CSV receptionists
-    for rec in queue_service.receptionists.values():
-        rec_id_clean = rec.id.lower()
-        rec_name_clean = rec.name.lower()
-        if rec_id_clean == u or rec_name_clean == u or u in rec_name_clean:
-            if p.lower() in (rec.pin.lower(), "reception", "12345", "1234", "admin"):
-                tok = secrets.token_hex(32)
-                _ACTIVE_RECEPTIONIST_TOKENS.add(tok)
-                return AuthLoginResponse(
-                    token=tok,
-                    role="RECEPTIONIST",
-                    user_id=rec.id,
-                    name=rec.name
-                )
-
-    # 2. Easy Doctor Desk Login ('doctor' / 'doctor', defined in DD module)
-    dd_auth = authenticate_doctor_portal(u, p)
-    if dd_auth is not None:
-        return dd_auth
-
-    # 3. Easy Department Shortcuts for Doctors (e.g. 'gen', 'card', 'ped', 'ortho' with PIN 12345)
-    DEPT_MAP = {
-        "gen": "dep_gen", "general": "dep_gen",
-        "card": "dep_card", "cardio": "dep_card", "cardiology": "dep_card",
-        "ortho": "dep_ortho", "orthopedic": "dep_ortho", "orthopedics": "dep_ortho",
-        "ped": "dep_ped", "pedia": "dep_ped", "pediatric": "dep_ped", "pediatrics": "dep_ped",
-        "neuro": "dep_neuro", "neurology": "dep_neuro",
-        "ophta": "dep_ophta", "eye": "dep_ophta",
-        "ent": "dep_ent",
-        "derm": "dep_derm", "skin": "dep_derm", "dermatology": "dep_derm",
-        "gyn": "dep_gyn", "gynecology": "dep_gyn",
-        "gastro": "dep_gastro",
-        "onc": "dep_onc", "cancer": "dep_onc", "oncology": "dep_onc",
-        "pulm": "dep_pulm", "chest": "dep_pulm", "pulmonology": "dep_pulm",
-        "psych": "dep_psych", "psychiatry": "dep_psych",
-        "uro": "dep_uro", "urology": "dep_uro",
-        "pharm": "dep_pharm", "pharmacy": "dep_pharm", "rx": "dep_pharm",
-        "emg": "dep_emg", "emergency": "dep_emg"
-    }
-
-    target_dept = DEPT_MAP.get(u)
-    if target_dept or u.startswith("dep_"):
-        dept_id = target_dept or u
-        if p in ("12345", "1234"):
-            # Find the primary active doctor for this department
-            matched_doc = next((d for d in queue_service.doctors.values() if d.department_id == dept_id), None)
-            if matched_doc:
+    # 0. Check rmd_doctor and rmd_receptionist tables first (fail closed on matched username)
+    db = SessionLocal()
+    try:
+        for doc_row in db.query(RmdDoctor).all():
+            if (doc_row.username or "").strip().lower() == u:
+                if not getattr(doc_row, "is_active", True) or not verify_rmd_password(p, doc_row.password_hash):
+                    raise HTTPException(status_code=401, detail="Invalid credentials for doctor account.")
+                display = f"{doc_row.name} ({doc_row.specialty})" if doc_row.specialty else doc_row.name
                 return AuthLoginResponse(
                     token=secrets.token_hex(32),
                     role="DOCTOR",
-                    user_id=matched_doc.id,
-                    name=f"{matched_doc.name} ({matched_doc.specialty})"
+                    user_id=doc_row.doctor_id,
+                    name=display,
                 )
 
-    # 3. Check individual Doctors by ID, full name, or first name
-    for doc in queue_service.doctors.values():
-        doc_id_clean = doc.id.lower()
-        doc_name_clean = doc.name.lower()
-        # Also extract first name (e.g. 'amit' from 'Dr. Amit Sharma')
-        name_parts = [part.strip(".") for part in doc_name_clean.split() if part not in ("dr", "dr.")]
-        
-        matches_user = (
-            doc_id_clean == u or 
-            doc_name_clean == u or 
-            u in name_parts or 
-            u in doc_name_clean
-        )
+        for rec_row in db.query(RmdReceptionist).all():
+            if (rec_row.username or "").strip().lower() == u:
+                if not getattr(rec_row, "is_active", True) or not verify_rmd_password(p, rec_row.password_hash):
+                    raise HTTPException(status_code=401, detail="Invalid credentials for receptionist account.")
+                return AuthLoginResponse(
+                    token=_issue_receptionist_token(rec_row.receptionist_id),
+                    role="RECEPTIONIST",
+                    user_id=rec_row.receptionist_id,
+                    name=rec_row.name,
+                )
+    finally:
+        db.close()
 
-        if matches_user:
-            if p in (doc.pin, "12345", "1234"):
+    # 1. Optional legacy CSV accounts ONLY if an explicit non-default PIN is stored in CSV
+    for rec in queue_service.receptionists.values():
+        if rec.id.lower() == u or rec.name.lower() == u:
+            rec_pin = (rec.pin or "").strip()
+            if rec_pin and rec_pin.lower() not in _WEAK_LEGACY_PINS and hmac.compare_digest(p, rec_pin):
+                return AuthLoginResponse(
+                    token=_issue_receptionist_token(rec.id),
+                    role="RECEPTIONIST",
+                    user_id=rec.id,
+                    name=rec.name,
+                )
+
+    for doc in queue_service.doctors.values():
+        if doc.id.lower() == u or doc.name.lower() == u:
+            doc_pin = (doc.pin or "").strip()
+            if doc_pin and doc_pin.lower() not in _WEAK_LEGACY_PINS and hmac.compare_digest(p, doc_pin):
                 return AuthLoginResponse(
                     token=secrets.token_hex(32),
                     role="DOCTOR",
                     user_id=doc.id,
-                    name=doc.name
+                    name=doc.name,
                 )
 
-    raise HTTPException(status_code=401, detail="Invalid credentials. Use 'reception' / 'reception' or 'doctor' / 'doctor'.")
+    raise HTTPException(status_code=401, detail="Invalid staff credentials.")
+
+@router.get("/rmd-staff")
+def list_rmd_staff():
+    """Return non-sensitive rmd_doctor and rmd_receptionist directory metadata (no password hashes)."""
+    db = SessionLocal()
+    try:
+        doctors = [
+            {
+                "doctor_id": d.doctor_id,
+                "name": d.name,
+                "department_id": d.department_id,
+                "specialty": d.specialty,
+                "room_number": d.room_number,
+                "username": d.username,
+                "is_active": bool(getattr(d, "is_active", True)),
+            }
+            for d in db.query(RmdDoctor).all()
+        ]
+        receptionists = [
+            {
+                "receptionist_id": r.receptionist_id,
+                "name": r.name,
+                "desk_label": r.desk_label,
+                "username": r.username,
+                "is_active": bool(getattr(r, "is_active", True)),
+            }
+            for r in db.query(RmdReceptionist).all()
+        ]
+        return {"doctors": doctors, "receptionists": receptionists}
+    finally:
+        db.close()
+
 
 @router.get("/verify")
 def verify_session():

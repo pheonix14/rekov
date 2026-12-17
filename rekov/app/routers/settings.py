@@ -414,7 +414,7 @@ def _is_real_configured(val: str) -> bool:
 def get_api_vault(request: Request):
     """Return Cloud/AI configuration for Receptionist Settings UI, keeping non-HF secrets masked."""
     _require_receptionist(request)
-    from app.services.sync_service import _is_supabase_reachable
+    from app.services.storage_service import is_supabase_reachable as _is_supabase_reachable
 
     entries = {}
     for ui_id, cfg_key, label, group, is_secret in _VAULT_KEY_DEFS:

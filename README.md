@@ -138,7 +138,7 @@ rekov/
 ├── interface.py         # Mode launcher & Render PORT handling
 ├── rekov/               # FastAPI Backend, Pure-CSV Store & AI Services
 ├── rekoviu/             # Next.js Frontend (Kiosk, Voice Overlay, QR Status)
-├── DD/                  # Doctor Desk & AI Copilot components
+├── rekovMD/             # Doctor Desk & Receptionist Desk (UI + backend)
 ├── ritmo/               # RITMO AI / Voice Assistant
 ├── tgbot/               # Telegram Bot integration
 ├── connection/          # Tunnel & server connectivity

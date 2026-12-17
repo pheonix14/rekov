@@ -347,14 +347,14 @@ class QueueService:
         )
         try:
             try:
-                from DD.receipt_upgrade_service import overlay_upgraded_on_ticket
+                from rekovMD.doctor.receipt_upgrade_service import overlay_upgraded_on_ticket
             except ImportError:
                 import sys
                 from pathlib import Path
                 _root = str(Path(__file__).resolve().parents[3])
                 if _root not in sys.path:
-                    sys.path.insert(0, _root)
-                from DD.receipt_upgrade_service import overlay_upgraded_on_ticket
+                    sys.path.append(_root)
+                from rekovMD.doctor.receipt_upgrade_service import overlay_upgraded_on_ticket
             ticket = overlay_upgraded_on_ticket(ticket)
         except Exception:
             pass

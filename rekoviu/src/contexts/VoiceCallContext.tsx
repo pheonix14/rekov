@@ -259,17 +259,6 @@ function matchesThreeWordPhrase(txt: string): boolean {
   return yesLikes >= 2;
 }
 
-function isReceptionistSession(pathname?: string | null): boolean {
-  if (pathname && pathname.startsWith('/receptionist')) return true;
-  if (typeof window !== 'undefined') {
-    if (window.location.pathname.startsWith('/receptionist')) return true;
-    try {
-      if (window.localStorage.getItem('user_role') === 'RECEPTIONIST') return true;
-    } catch {}
-  }
-  return false;
-}
-
 export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const pathname = usePathname();
   const { hasFace } = useGesture();
@@ -375,7 +364,6 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [updateScreenContext]);
 
   // Mutable refs for safe event/async access
-  const isReceptionistRef = useRef<boolean>(false);
   const isCallActiveRef = useRef<boolean>(false);
   const listen247Ref = useRef<boolean>(false);
   const phraseGatePendingRef = useRef<boolean>(false);
@@ -975,37 +963,6 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [cleanupAudioPipeline]
   );
 
-  // Disable and clean up patient Voice AI whenever Receptionist is logged in or on /receptionist
-  useEffect(() => {
-    const syncRoleGuard = () => {
-      const activeRec = isReceptionistSession(pathname);
-      const wasRec = isReceptionistRef.current;
-      isReceptionistRef.current = activeRec;
-      if (activeRec) {
-        setIsCallActive(false);
-        isCallActiveRef.current = false;
-        setIsHearingUser(false);
-        setLiveTranscript('');
-        setCallStatus('MUTED');
-        cancelCurrentTTS();
-        isSpeakingRef.current = false;
-        isProcessingRef.current = false;
-        cleanupAudioPipeline();
-      } else if (wasRec) {
-        setCallStatus(isMutedRef.current ? 'MUTED' : isCallActiveRef.current ? 'STANDBY' : 'IDLE');
-      }
-    };
-
-    syncRoleGuard();
-    if (typeof window === 'undefined') return;
-    window.addEventListener('storage', syncRoleGuard);
-    window.addEventListener('mediverse-role-change', syncRoleGuard);
-    return () => {
-      window.removeEventListener('storage', syncRoleGuard);
-      window.removeEventListener('mediverse-role-change', syncRoleGuard);
-    };
-  }, [pathname, cleanupAudioPipeline]);
-
   // Sync AI Mode settings; keep Listen 24/7 permanently disabled (Notes-first voice input)
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1041,9 +998,8 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   // Ensure no background audio stream remains open on mount/unmount
   useEffect(() => {
-    isReceptionistRef.current = isReceptionistSession(pathname);
     cleanupAudioPipeline();
-    setCallStatus(isReceptionistRef.current ? 'MUTED' : 'IDLE');
+    setCallStatus('IDLE');
     return () => {
       cleanupAudioPipeline();
     };
@@ -1066,7 +1022,6 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const startCall = useCallback((options?: { skipGreet?: boolean; afterGate?: boolean }) => {
-    if (isReceptionistRef.current || isReceptionistSession(pathname)) return;
     setIsCallActive(true);
     isCallActiveRef.current = true;
     setCallStatus(isMutedRef.current ? 'MUTED' : 'STANDBY');
@@ -1337,7 +1292,6 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const startNoteRecording = useCallback(async () => {
     if (typeof window === 'undefined') return;
     if (isRecordingNoteRef.current || isDecodingNoteRef.current) return;
-    if (isReceptionistRef.current || isReceptionistSession(pathname)) return;
 
     const mySeq = ++noteSeqRef.current;
     // Stop any AI TTS playback so note microphone captures clean speech immediately

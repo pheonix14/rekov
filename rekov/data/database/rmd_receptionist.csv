@@ -1,0 +1,6 @@
+id,receptionist_id,name,desk_label,username,password_hash,role,is_active,created_at
+1,rec_1,Anjali Mehta,Main Front Desk,rec.anjali,pbkdf2_sha256$600000$f3bed873e001a1adcdaa7403df63cc50$e7bebe02e9936bcb490949c80c5ee34013c291532781ee1376203becb8daa2b0,RECEPTIONIST,1,2026-12-16T07:17:07.503867
+2,rec_2,Rohan Kulkarni,Billing & Registration Desk,rec.rohan,pbkdf2_sha256$600000$5bf9a7c7c98fe0f27a85888c6960c660$289a9d25f0523ec85290feb52b54965d61f504d8e40ca31fe1ca29ce8e2fe3fa,RECEPTIONIST,1,2026-12-16T07:17:07.503873
+3,rec_3,Sneha Nair,Emergency Intake Desk,rec.sneha,pbkdf2_sha256$600000$6762e5aa2b5ac6788445fdac252e86c8$32954865f8edb7cdc0497db22f6470bdb9032b8f4ffb1464235d8560063858f0,RECEPTIONIST,1,2026-12-16T07:17:07.503877
+4,rec_4,Vikram Deshmukh,Night Shift Control Desk,rec.vikram,pbkdf2_sha256$600000$0ff3578cc147c18c16ce9cf0bb50cd6e$c9732a7b3f3a0f66b847e6bb814955afab264cfecb543480a2ebc69d4c297307,RECEPTIONIST,1,2026-12-16T07:17:07.503879
+5,rec_5,Rekov Manager Tester,Supervisor & QA Desk,rekovm,pbkdf2_sha256$600000$f1f5405ed045de5760e7f1404391ace4$245ecaf602083b534a879f3adf429372ce6edeb708ce1dd58ef042fc311a5aa4,RECEPTIONIST,1,2026-12-16T07:20:47.149372

@@ -1,0 +1,10 @@
+.git
+.gitignore
+.worktrees
+**/node_modules
+rekoviu/.next
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.log
+*.tmp
