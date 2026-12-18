@@ -42,8 +42,9 @@ COPY --from=frontend-builder /app/rekoviu/public ./rekoviu/public
 COPY --from=frontend-builder /app/rekoviu/node_modules ./rekoviu/node_modules
 COPY rekoviu/ ./rekoviu/
 
-# Copy standalone rekovMD portal bundle, system launcher, modules and data
+# Copy standalone rekovMD portal bundle, Gradio UI, system launcher, modules and data
 COPY rekovMD/ ./rekovMD/
+COPY rekovMD_gradio/ ./rekovMD_gradio/
 COPY --from=rekovmd-builder /app/rekovMD/dist ./rekovMD/dist
 COPY awake/ ./awake/
 COPY rss/ ./rss/

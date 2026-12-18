@@ -289,8 +289,6 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
     toggleMute,
     sendTextMessage,
     sendFileInChat,
-    speechLang,
-    setSpeechLang,
     intakeStage,
     flushSpeech,
     processingText,
@@ -579,8 +577,8 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         data-testid="voice-ai-chat-card"
         style={{
           width: 'min(558px, calc(100vw - 114px))',
-          height: 'min(786px, calc(100vh - 114px))',
-          maxHeight: 'calc(100vh - 114px)',
+          height: 'min(786px, calc(100vh - 48px))',
+          maxHeight: 'calc(100vh - 48px)',
           background: 'rgba(13, 14, 18, 0.78)',
           border: `1.5px solid ${modalBorder}`,
           borderRadius: 28,
@@ -1772,86 +1770,6 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           }}
         />
       </button>
-
-      {/* ── Big Circular Language Dock bordering the Bottom Outer Edge (+50% larger) ── */}
-      <div
-        aria-label="Speech language circular controls"
-        style={{
-          position: 'absolute',
-          top: 'calc(100% + 14px)',
-          left: 0,
-          right: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 18,
-          zIndex: 5,
-        }}
-      >
-        {([
-          { id: 'auto', label: 'IN+HI', title: 'Bilingual Auto (English + Hindi)' },
-          { id: 'en-IN', label: 'EN-IN', title: 'English (India)' },
-          { id: 'hi-IN', label: 'HI', title: 'Hindi' },
-        ] as const).map(opt => {
-          const active = speechLang === opt.id;
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setSpeechLang(opt.id)}
-              title={`Speech Language: ${opt.title}`}
-              aria-label={`Speech Language: ${opt.label}`}
-              style={{
-                width: 69,
-                height: 69,
-                borderRadius: '50%',
-                background: active ? 'rgba(48, 209, 88, 0.24)' : 'rgba(13, 14, 18, 0.88)',
-                border: `2px solid ${active ? '#30d158' : 'rgba(255, 255, 255, 0.22)'}`,
-                color: active ? '#63e6be' : 'rgba(255, 255, 255, 0.82)',
-                boxShadow: active
-                  ? '0 10px 26px rgba(0,0,0,0.65), 0 0 18px rgba(48, 209, 88, 0.35)'
-                  : '0 10px 24px rgba(0,0,0,0.65)',
-                backdropFilter: 'blur(14px)',
-                WebkitBackdropFilter: 'blur(14px)',
-                fontSize: 16,
-                fontWeight: 800,
-                fontFamily: "'Space Grotesk', sans-serif",
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: 0,
-              }}
-            >
-              {opt.label}
-            </button>
-          );
-        })}
-        {speechLang !== 'en-IN' && speechLang !== 'hi-IN' && speechLang !== 'auto' && (
-          <div
-            title={`Active Language: ${speechLang}`}
-            style={{
-              width: 69,
-              height: 69,
-              borderRadius: '50%',
-              background: 'rgba(48, 209, 88, 0.24)',
-              border: '2px solid #30d158',
-              color: '#63e6be',
-              boxShadow: '0 10px 26px rgba(0,0,0,0.65), 0 0 18px rgba(48, 209, 88, 0.35)',
-              backdropFilter: 'blur(14px)',
-              WebkitBackdropFilter: 'blur(14px)',
-              fontSize: 16,
-              fontWeight: 800,
-              fontFamily: "'Space Grotesk', sans-serif",
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            {speechLang.split('-')[0].toUpperCase()}
-          </div>
-        )}
-      </div>
     </div>
   );
 };

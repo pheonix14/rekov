@@ -379,23 +379,56 @@ async def _rekovmd_redirect():
     return RedirectResponse(url="/rekovmd/", status_code=307)
 
 
-@app.api_route("/rekovmd/", methods=["GET", "HEAD"], include_in_schema=False)
-async def _rekovmd_index():
-    return _serve_rekovmd_response("index.html")
+REKOVMD_UI_ACTIVE = "react"
+if os.environ.get("REKOVMD_UI_MODE", "gradio").strip().lower() != "react":
+    try:
+        import gradio as gr
+        from rekovMD_gradio.app import build_rekovmd_gradio, get_gradio_mount_kwargs
 
+        _gradio_blocks = build_rekovmd_gradio()
+        gr.mount_gradio_app(
+            app,
+            _gradio_blocks,
+            path="/rekovmd",
+            blocked_paths=[
+                os.path.join(ROOT_DIR, ".env"),
+                os.path.join(ROOT_DIR, "config.json"),
+                os.path.join(ROOT_DIR, "package.json"),
+                os.path.join(ROOT_DIR, "rekov", ".env"),
+                os.path.join(ROOT_DIR, "rekov", "config.json"),
+                os.path.join(ROOT_DIR, "rekovMD", "package.json"),
+            ],
+            **get_gradio_mount_kwargs(),
+        )
+        REKOVMD_UI_ACTIVE = "gradio"
+        print("[OK]  Mounted rekovMD Gradio UI at /rekovmd/")
+    except Exception as _gradio_exc:
+        print(f"[WRN] rekovMD Gradio UI unavailable ({_gradio_exc}); falling back to static bundle.")
 
-@app.api_route("/rekovmd/{asset_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
-async def _rekovmd_asset(asset_path: str):
-    return _serve_rekovmd_response(asset_path)
+if REKOVMD_UI_ACTIVE != "gradio":
+    @app.api_route("/rekovmd/", methods=["GET", "HEAD"], include_in_schema=False)
+    async def _rekovmd_index():
+        return _serve_rekovmd_response("index.html")
+
+    @app.api_route("/rekovmd/{asset_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+    async def _rekovmd_asset(asset_path: str):
+        return _serve_rekovmd_response(asset_path)
 
 
 # Clean URL & SPA Fallback Middleware
 @app.middleware("http")
 async def static_clean_urls_middleware(request, call_next):
+    if request.url.path == "/rekovmd" or request.url.path.startswith("/rekovmd/"):
+        from urllib.parse import unquote
+        from fastapi.responses import JSONResponse
+
+        decoded_path = unquote(request.url.path).replace("\\", "/")
+        if any(seg == ".." for seg in decoded_path.split("/")):
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+        return await call_next(request)
+
     if (
         request.url.path.startswith("/api")
-        or request.url.path == "/rekovmd"
-        or request.url.path.startswith("/rekovmd/")
         or request.url.path.rstrip("/") == "/health"
     ):
         return await call_next(request)
@@ -450,8 +483,10 @@ if os.path.isdir(NEXT_EXPORT):
     # Production static export
     app.mount("/", StaticFiles(directory=NEXT_EXPORT, html=True), name="frontend")
     print(f"[OK]  Serving Next.js static export from {NEXT_EXPORT}")
-    if os.path.isfile(os.path.join(os.path.realpath(REKOVMD_DIST), "index.html")):
-        print(f"[OK]  Serving rekovMD web app at /rekovmd/ from {REKOVMD_DIST}")
+    if REKOVMD_UI_ACTIVE == "gradio":
+        print("[OK]  Serving rekovMD Gradio portal at /rekovmd/")
+    elif os.path.isfile(os.path.join(os.path.realpath(REKOVMD_DIST), "index.html")):
+        print(f"[OK]  Serving rekovMD static bundle at /rekovmd/ from {REKOVMD_DIST}")
     else:
         print(f"[WRN] rekovMD bundle not built yet ({REKOVMD_DIST}). Run 'npm run build' in rekovMD/.")
 else:
