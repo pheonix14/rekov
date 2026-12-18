@@ -380,7 +380,7 @@ async def _rekovmd_redirect():
 
 
 REKOVMD_UI_ACTIVE = "react"
-if os.environ.get("REKOVMD_UI_MODE", "gradio").strip().lower() != "react":
+if os.environ.get("REKOVMD_UI_MODE", "react").strip().lower() == "gradio":
     try:
         import gradio as gr
         from rekovMD_gradio.app import build_rekovmd_gradio, get_gradio_mount_kwargs

@@ -550,7 +550,7 @@ def launch_webui():
     print()
     print(_cyan("    http://localhost:3000          (App)"))
     print(_cyan("    http://localhost:3000/kiosk    (Kiosk)"))
-    print(_cyan("    http://localhost:3000/rekovmd/ (rekovMD Gradio)"))
+    print(_cyan("    http://localhost:3000/rekovmd/ (rekovMD Portal)"))
     print(_cyan("    http://localhost:3000/api/v1   (API)"))
     print()
     print(_dim("  GREEN = ready   RED = error   Ctrl+C to stop"))

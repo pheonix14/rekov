@@ -54,18 +54,21 @@ class TestRekovMdWebappMount(unittest.TestCase):
         res = self.client.get("/rekovmd/")
         self.assertEqual(res.status_code, 200)
         self.assertIn("text/html", res.headers.get("content-type", ""))
-        self.assertEqual(self.conn_server.REKOVMD_UI_ACTIVE, "gradio")
-        self.assertIn("<gradio-app", res.text)
-        self.assertIn("rekovMD", res.text)
+        self.assertEqual(self.conn_server.REKOVMD_UI_ACTIVE, "react")
+        self.assertIn("<title>rekovMD", res.text)
+        self.assertIn("app.js", res.text)
+        self.assertIn("app.css", res.text)
 
     def test_rekovmd_static_assets_and_404(self):
-        cfg_res = self.client.get("/rekovmd/config")
-        self.assertEqual(cfg_res.status_code, 200)
-        cfg = cfg_res.json()
-        self.assertEqual(cfg.get("mode"), "blocks")
-        self.assertIn("rekovMD", str(cfg.get("title", "")))
+        js_res = self.client.get("/rekovmd/app.js")
+        self.assertEqual(js_res.status_code, 200)
+        self.assertIn("javascript", js_res.headers.get("content-type", "").lower())
 
-        missing_res = self.client.get("/rekovmd/nonexistent-gradio-file.js")
+        css_res = self.client.get("/rekovmd/app.css")
+        self.assertEqual(css_res.status_code, 200)
+        self.assertIn("text/css", css_res.headers.get("content-type", "").lower())
+
+        missing_res = self.client.get("/rekovmd/missing.js")
         self.assertEqual(missing_res.status_code, 404)
 
     def test_rekovmd_blocks_path_traversal(self):

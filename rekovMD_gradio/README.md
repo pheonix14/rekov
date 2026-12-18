@@ -8,7 +8,13 @@ Standalone **Gradio 6.28.0** Clinical & Operations portal for **rekovMD**, style
 - `services.py` — Direct adapter connecting UI actions cleanly to `auth`, `queue_service`, `sync_service`, `ai`, `settings` (masked API Vault), `doctor_router`, `receptionist_router`, and `rekovbot.hub_router`.
 - `views/doctor_view.py` — Doctor Consultation Desk (`PRESENT`/`ABSENT` lock, queue controls, dossier inspector, webcam/upload QR scanner + upgraded PDF generator, `Ask Assistant` chat + doc analysis).
 - `views/receptionist_view.py` — Receptionist Control Desk (`Overview & Queue`, `Ask Assistant + Schema Inspector`, editable `RDB CSV Dataframe`, `Masked API Vault`, `Dept Staff Directory`, `Timetables`, `Chat Bots`, `QR Scanner`, `File Manager`, `Offline Backup & Audit Logs`).
-- `app.py` — `build_rekovmd_gradio()` + `get_gradio_mount_kwargs()` mounted at `/rekovmd/` in `connection/server.py` (or standalone via `python rekovMD_gradio/app.py`).
+- `app.py` — `build_rekovmd_gradio()` + `get_gradio_mount_kwargs()` optionally mounted at `/rekovmd/` when `REKOVMD_UI_MODE=gradio` in `connection/server.py` (default `/rekovmd/` serves the React `rekovMD/dist` portal; standalone Gradio runs via `python rekovMD_gradio/app.py`).
+
+## Run with Unified Server (Opt-In)
+```bash
+set REKOVMD_UI_MODE=gradio
+python connection/server.py
+```
 
 ## Tester Credentials
 - **Doctor:** `rekovd` / `rekovd` (quick-access button included on Login screen)
