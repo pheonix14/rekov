@@ -14,7 +14,7 @@ export async function downloadReceiptAsPdf(
 ): Promise<void> {
   const safeName = (ticket.token_number || ticket.ticket_id || 'receipt')
     .replace(/[^a-zA-Z0-9._-]/g, '_');
-  const filename = `MediVERSE-receipt-${safeName}.pdf`;
+  const filename = `REKOV-receipt-${safeName}.pdf`;
 
   if (element) {
     try {
@@ -48,7 +48,7 @@ export async function downloadReceiptAsPdf(
 
   if (typeof window !== 'undefined' && ticket.ticket_id) {
     window.open(
-      `${getApiBase()}/queue/ticket/${encodeURIComponent(ticket.ticket_id)}/pdf`,
+      `${getApiBase()}/doctors/receipt/${encodeURIComponent(ticket.ticket_id)}/pdf`,
       '_blank'
     );
   }

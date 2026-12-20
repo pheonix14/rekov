@@ -289,6 +289,8 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
     toggleMute,
     sendTextMessage,
     sendFileInChat,
+    speechLang,
+    setSpeechLang,
     intakeStage,
     flushSpeech,
     processingText,
@@ -572,25 +574,23 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         </button>
       </div>
 
-      {/* ── Main Glassmorphic Voice Modal Card (+50% width/height/chat scale) ── */}
+      {/* ── Main Glassmorphic Voice Modal Card (+push-left focus & elevated shadows) ── */}
       <div
         data-testid="voice-ai-chat-card"
+        className="voice-ai-chat-card"
         style={{
-          width: 'min(558px, calc(100vw - 114px))',
-          height: 'min(786px, calc(100vh - 48px))',
-          maxHeight: 'calc(100vh - 48px)',
-          background: 'rgba(13, 14, 18, 0.78)',
+          background: 'rgba(13, 14, 18, 0.86)',
           border: `1.5px solid ${modalBorder}`,
           borderRadius: 28,
-          boxShadow: modalGlow,
-          backdropFilter: 'blur(24px)',
-          WebkitBackdropFilter: 'blur(24px)',
+          boxShadow: `${modalGlow}, 0 28px 80px rgba(0, 0, 0, 0.92), -16px 0 46px rgba(0, 0, 0, 0.68)`,
+          backdropFilter: 'blur(26px)',
+          WebkitBackdropFilter: 'blur(26px)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
-          animation: 'slideInDown 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
+          animation: 'aiPanelReveal 0.36s cubic-bezier(0.16, 1, 0.3, 1)',
           position: 'relative',
-          transition: 'border 0.3s ease, box-shadow 0.3s ease',
+          transition: 'border 0.3s ease, box-shadow 0.35s ease, width 0.32s cubic-bezier(0.16, 1, 0.3, 1)',
         }}
       >
       {/* ── Header ── */}
@@ -608,7 +608,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, overflow: 'hidden' }}>
           <img
             src="/ai-avatar.jpg"
-            alt="MediVERSE AI"
+            alt="REKOV AI"
             data-testid="voice-modal-ai-avatar"
             style={{
               width: 44,
@@ -711,10 +711,10 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         </div>
       </div>
 
-      {/* ── Compact Clickable Mic / Notes Recorder Bar ── */}
+      {/* ── Slim Audio Level & Active Engine Status Strip ── */}
       <div
         style={{
-          padding: '13px 18px',
+          padding: '8px 18px 10px',
           borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
           background: isRecordingNote
             ? 'linear-gradient(180deg, rgba(255, 69, 58, 0.1) 0%, transparent 100%)'
@@ -727,170 +727,9 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
         }}
       >
         <style>{`@keyframes ritualSpin { to { transform: rotate(360deg); } } @keyframes ritualSweep { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } } @keyframes notePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }`}</style>
-        {isRecordingNote ? (
-          <div
-            data-testid="voice-notes-recorder-panel"
-            style={{
-              background: 'rgba(255, 69, 58, 0.12)',
-              border: '1px solid rgba(255, 69, 58, 0.6)',
-              borderRadius: 14,
-              padding: '10px 14px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 9,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
-                <span
-                  style={{
-                    width: 10,
-                    height: 10,
-                    borderRadius: '50%',
-                    background: '#ff453a',
-                    boxShadow: '0 0 10px #ff453a',
-                    animation: 'notePulse 1s infinite ease-in-out',
-                    flexShrink: 0,
-                  }}
-                />
-                <span
-                  style={{
-                    color: '#ffb4ae',
-                    fontFamily: "'Space Grotesk', sans-serif",
-                    fontSize: 15,
-                    fontWeight: 700,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  REC {formatNoteTimer(noteDurationSec)} · Tap Decode &amp; Send when done
-                </span>
-              </div>
-              <span style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.65)', flexShrink: 0 }}>
-                Speak clearly at your own pace
-              </span>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                data-testid="voice-notes-send-btn"
-                onClick={() => { void handleStopNote(true); }}
-                title="Stop recording, decode full audio, and send directly to MediVERSE AI"
-                style={{
-                  flex: 1,
-                  minWidth: 130,
-                  padding: '8px 12px',
-                  borderRadius: 10,
-                  border: 'none',
-                  background: '#30d158',
-                  color: '#031d0b',
-                  fontSize: 13.5,
-                  fontWeight: 800,
-                  fontFamily: "'Space Grotesk', sans-serif",
-                  cursor: 'pointer',
-                }}
-              >
-                Decode &amp; Send
-              </button>
-              <button
-                type="button"
-                data-testid="voice-notes-cancel-btn"
-                onClick={() => { void cancelNoteRecording(); }}
-                title="Discard recording"
-                style={{
-                  padding: '8px 12px',
-                  borderRadius: 10,
-                  border: '1px solid rgba(255, 255, 255, 0.22)',
-                  background: 'rgba(255, 255, 255, 0.08)',
-                  color: '#f4f4f5',
-                  fontSize: 13,
-                  fontWeight: 600,
-                  fontFamily: "'Space Grotesk', sans-serif",
-                  cursor: 'pointer',
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        ) : isDecodingNote ? (
-          <div
-            data-testid="voice-notes-decoding-panel"
-            style={{
-              background: 'rgba(56, 189, 248, 0.14)',
-              border: '1px solid rgba(56, 189, 248, 0.55)',
-              borderRadius: 14,
-              padding: '12px 16px',
-              minHeight: 50,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 10,
-              color: '#7dd3fc',
-              fontFamily: "'Space Grotesk', sans-serif",
-              fontSize: 15.5,
-              fontWeight: 700,
-            }}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" style={{ animation: 'ritualSpin 0.9s linear infinite', flexShrink: 0 }}>
-              <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-            </svg>
-            <span>Decoding recorded voice note...</span>
-          </div>
-        ) : (
-          <button
-            type="button"
-            data-testid="voice-notes-btn"
-            onClick={() => { if (!isDecodingNote && !isThinking) void startNoteRecording(); }}
-            disabled={isDecodingNote || isThinking}
-            title="Notes: record your audio cleanly, then decode"
-            style={{
-              width: '100%',
-              minHeight: 50,
-              padding: '11px 18px',
-              borderRadius: 14,
-              background: isThinking
-                ? 'rgba(255, 159, 10, 0.14)'
-                : isSpeaking
-                ? 'rgba(191, 90, 242, 0.14)'
-                : 'rgba(56, 189, 248, 0.14)',
-              border: `1px solid ${isThinking ? '#ff9f0a' : isSpeaking ? '#bf5af2' : 'rgba(56, 189, 248, 0.55)'}`,
-              color: isThinking ? '#ff9f0a' : isSpeaking ? '#bf5af2' : '#7dd3fc',
-              fontFamily: "'Space Grotesk', sans-serif",
-              fontSize: 16,
-              fontWeight: 700,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 10,
-              cursor: isDecodingNote || isThinking ? 'wait' : 'pointer',
-              opacity: isDecodingNote || isThinking ? 0.55 : 1,
-              transition: 'all 0.2s',
-            }}
-          >
-            {isThinking ? (
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" style={{ animation: 'ritualSpin 0.9s linear infinite', flexShrink: 0 }}>
-                <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-              </svg>
-            ) : (
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="9" />
-                <circle cx="12" cy="12" r="3.5" fill="currentColor" />
-              </svg>
-            )}
-            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {isThinking
-                ? `Processing${processingText ? ` "${processingText}"` : ''}${processingElapsed > 0 ? ` (${processingElapsed}s)` : ''}...`
-                : isSpeaking
-                ? 'AI speaking — tap Notes to record'
-                : 'Notes · Tap to record & decode'}
-            </span>
-          </button>
-        )}
 
         {/* Live RMS Audio Level Bar / Animated Processing Progress + Active Engine */}
-        <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div style={{ flex: 1, height: 6, borderRadius: 99, background: 'rgba(255,255,255,0.08)', overflow: 'hidden', position: 'relative' }}>
             {isThinking || isDecodingNote ? (
               <div
@@ -1093,7 +932,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           >
             <img
               src="/ai-avatar.jpg"
-              alt="MediVERSE AI"
+              alt="REKOV AI"
               style={{
                 width: 92,
                 height: 92,
@@ -1104,7 +943,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
               }}
             />
             <div style={{ color: '#e2e8f0', fontWeight: 700, fontSize: 20 }}>
-              Hello! Welcome to MediVERSE Hospital.
+              Hello! Welcome to REKOV Hospital.
             </div>
             <div>
               Ask about symptoms, doctors, fees, or tap <span style={{ color: '#7dd3fc' }}>Notes</span> to record your voice.
@@ -1408,6 +1247,14 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
                               chatFileInputRef.current?.click();
                               return;
                             }
+                            const valLow = (qr.value || '').trim().toLowerCase();
+                            if (valLow === 'hindi' || /हिंदी|हिन्दी/.test(qr.label || '')) {
+                              window.dispatchEvent(new CustomEvent('rekov-request-lang', { detail: 'HI' }));
+                              setSpeechLang('hi-IN');
+                            } else if (valLow === 'english' && (qr.label || '').toLowerCase().includes('english')) {
+                              window.dispatchEvent(new CustomEvent('rekov-request-lang', { detail: 'EN' }));
+                              setSpeechLang('en-IN');
+                            }
                             sendTextMessage(qr.value);
                           }}
                           style={{
@@ -1613,7 +1460,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             e.target.value = '';
           }}
         />
-        <form onSubmit={handleSendText} style={{ display: 'flex', gap: 9, alignItems: 'center' }}>
+        <form id="rekov-voice-chat-form" onSubmit={handleSendText} style={{ display: 'flex', gap: 9, alignItems: 'center' }}>
           <button
             type="button"
             disabled={isAiBusy}
@@ -1657,6 +1504,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
             disabled={isAiBusy}
             style={{
               flex: 1,
+              minWidth: 0,
               background: showFloatingBoard ? 'rgba(48, 209, 88, 0.08)' : 'rgba(255, 255, 255, 0.05)',
               border: `1px solid ${showFloatingBoard ? 'rgba(48, 209, 88, 0.6)' : 'rgba(255, 255, 255, 0.15)'}`,
               borderRadius: 16,
@@ -1697,23 +1545,6 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           >
             KB
           </button>
-          <button
-            type="submit"
-            disabled={isAiBusy}
-            style={{
-              background: isAiBusy ? 'rgba(255, 159, 10, 0.35)' : '#30d158',
-              border: 'none',
-              borderRadius: 16,
-              padding: '12px 20px',
-              color: isAiBusy ? '#ffd166' : '#000',
-              fontWeight: 700,
-              fontSize: 16,
-              cursor: isAiBusy ? 'wait' : 'pointer',
-              fontFamily: "'Space Grotesk', sans-serif",
-            }}
-          >
-            {isDecodingNote ? 'Decoding...' : isThinking ? 'Wait...' : isSpeaking ? 'Speaking' : 'Send'}
-          </button>
         </form>
       </div>
 
@@ -1731,8 +1562,8 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
       <button
         type="button"
         data-testid="voice-modal-corner-avatar"
-        aria-label="MediVERSE AI Bot Profile"
-        title={isCallActive ? 'MediVERSE AI Assistant active' : 'Tap to start Voice AI Assistant'}
+        aria-label="REKOV AI Bot Profile"
+        title={isCallActive ? 'REKOV AI Assistant active' : 'Tap to start Voice AI Assistant'}
         onClick={() => {
           if (!isCallActive && !isMuted) startCall();
           inputRef.current?.focus();
@@ -1761,7 +1592,7 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
       >
         <img
           src="/ai-avatar.jpg"
-          alt="MediVERSE AI Bot"
+          alt="REKOV AI Bot"
           style={{
             width: '100%',
             height: '100%',
@@ -1770,6 +1601,220 @@ export const VoiceAIChatModal: React.FC<VoiceAIChatModalProps> = ({ onMinimize }
           }}
         />
       </button>
+
+      {/* ── Bottom Outer Dock: Language Pills Left + Notes Center-Right + Send Far Right ── */}
+      <div
+        data-testid="voice-bottom-dock"
+        className={`voice-bottom-dock${isRecordingNote ? ' voice-bottom-dock--recording' : ''}`}
+        aria-label="Speech language, Notes recorder, and Send controls"
+      >
+        <div data-testid="voice-lang-dock" className="voice-lang-dock">
+          {([
+            { id: 'auto', label: 'IN+HI', title: 'Bilingual Auto (English + Hindi)' },
+            { id: 'en-IN', label: 'EN-IN', title: 'English (India)' },
+            { id: 'hi-IN', label: 'HI', title: 'Hindi' },
+          ] as const).map(opt => {
+            const active = speechLang === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                className="voice-lang-pill"
+                onClick={() => setSpeechLang(opt.id)}
+                title={`Speech Language: ${opt.title}`}
+                aria-label={`Speech Language: ${opt.label}`}
+                style={{
+                  background: active ? 'rgba(48, 209, 88, 0.24)' : 'rgba(13, 14, 18, 0.88)',
+                  border: `2px solid ${active ? '#30d158' : 'rgba(255, 255, 255, 0.22)'}`,
+                  color: active ? '#63e6be' : 'rgba(255, 255, 255, 0.82)',
+                  boxShadow: active
+                    ? '0 10px 26px rgba(0,0,0,0.65), 0 0 18px rgba(48, 209, 88, 0.35)'
+                    : '0 10px 24px rgba(0,0,0,0.65)',
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+          {speechLang !== 'en-IN' && speechLang !== 'hi-IN' && speechLang !== 'auto' && (
+            <div
+              className="voice-lang-pill"
+              title={`Active Language: ${speechLang}`}
+              style={{
+                background: 'rgba(48, 209, 88, 0.24)',
+                border: '2px solid #30d158',
+                color: '#63e6be',
+                boxShadow: '0 10px 26px rgba(0,0,0,0.65), 0 0 18px rgba(48, 209, 88, 0.35)',
+              }}
+            >
+              {speechLang.split('-')[0].toUpperCase()}
+            </div>
+          )}
+        </div>
+
+        {/* Moved Notes Button / Recorder Slot */}
+        <div className="voice-notes-slot" style={{ flex: '1 1 0', minWidth: 0 }}>
+          {isRecordingNote ? (
+            <div
+              data-testid="voice-notes-recorder-panel"
+              style={{
+                minHeight: 52,
+                background: 'rgba(30, 12, 14, 0.94)',
+                border: '1.5px solid rgba(255, 69, 58, 0.72)',
+                borderRadius: 16,
+                padding: '6px 10px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                backdropFilter: 'blur(14px)',
+                WebkitBackdropFilter: 'blur(14px)',
+                boxShadow: '0 10px 24px rgba(0,0,0,0.65)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    background: '#ff453a',
+                    boxShadow: '0 0 8px #ff453a',
+                    animation: 'notePulse 1s infinite ease-in-out',
+                    flexShrink: 0,
+                  }}
+                />
+                <span
+                  style={{
+                    color: '#ffb4ae',
+                    fontFamily: "'Space Grotesk', sans-serif",
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {formatNoteTimer(noteDurationSec)}
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  data-testid="voice-notes-send-btn"
+                  onClick={() => { void handleStopNote(true); }}
+                  title="Stop recording, decode full audio, and send directly to REKOV AI"
+                  style={{
+                    padding: '6px 9px',
+                    borderRadius: 10,
+                    border: 'none',
+                    background: '#30d158',
+                    color: '#031d0b',
+                    fontSize: 12,
+                    fontWeight: 800,
+                    fontFamily: "'Space Grotesk', sans-serif",
+                    cursor: 'pointer',
+                  }}
+                >
+                  Decode
+                </button>
+                <button
+                  type="button"
+                  data-testid="voice-notes-cancel-btn"
+                  onClick={() => { void cancelNoteRecording(); }}
+                  title="Discard recording"
+                  style={{
+                    padding: '6px 8px',
+                    borderRadius: 10,
+                    border: '1px solid rgba(255, 255, 255, 0.22)',
+                    background: 'rgba(255, 255, 255, 0.08)',
+                    color: '#f4f4f5',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    fontFamily: "'Space Grotesk', sans-serif",
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : isDecodingNote ? (
+            <div
+              data-testid="voice-notes-decoding-panel"
+              className="voice-notes-btn"
+              style={{
+                background: 'rgba(13, 24, 34, 0.92)',
+                border: '1.5px solid rgba(56, 189, 248, 0.65)',
+                color: '#7dd3fc',
+              }}
+            >
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" style={{ animation: 'ritualSpin 0.9s linear infinite', flexShrink: 0 }}>
+                <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+              </svg>
+              <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                Decoding...
+              </span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              data-testid="voice-notes-btn"
+              className="voice-notes-btn"
+              onClick={() => { if (!isDecodingNote && !isThinking) void startNoteRecording(); }}
+              disabled={isDecodingNote || isThinking}
+              title="Notes: record your audio cleanly, then decode"
+              style={{
+                background: isThinking
+                  ? 'rgba(32, 22, 8, 0.92)'
+                  : isSpeaking
+                  ? 'rgba(28, 16, 36, 0.92)'
+                  : 'rgba(11, 24, 34, 0.92)',
+                border: `1.5px solid ${isThinking ? '#ff9f0a' : isSpeaking ? '#bf5af2' : 'rgba(56, 189, 248, 0.62)'}`,
+                color: isThinking ? '#ff9f0a' : isSpeaking ? '#bf5af2' : '#7dd3fc',
+                cursor: isDecodingNote || isThinking ? 'wait' : 'pointer',
+                opacity: isDecodingNote || isThinking ? 0.6 : 1,
+              }}
+            >
+              {isThinking ? (
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" style={{ animation: 'ritualSpin 0.9s linear infinite', flexShrink: 0 }}>
+                  <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                </svg>
+              ) : (
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                  <circle cx="12" cy="12" r="9" />
+                  <circle cx="12" cy="12" r="3.5" fill="currentColor" />
+                </svg>
+              )}
+              <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {isThinking ? (
+                  <>
+                    Processing{processingElapsed > 0 ? ` (${processingElapsed}s)` : ''}...
+                  </>
+                ) : (
+                  <>
+                    Notes<span className="voice-notes-sub"> · Tap to record</span>
+                  </>
+                )}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {/* Send Button anchored right side of Notes */}
+        <button
+          type="submit"
+          form="rekov-voice-chat-form"
+          data-testid="voice-send-btn"
+          className="voice-send-btn"
+          disabled={isAiBusy}
+          style={{
+            background: isAiBusy ? 'rgba(255, 159, 10, 0.35)' : '#30d158',
+            color: isAiBusy ? '#ffd166' : '#000',
+            cursor: isAiBusy ? 'wait' : 'pointer',
+          }}
+        >
+          {isDecodingNote ? 'Decoding...' : isThinking ? 'Wait...' : isSpeaking ? 'Speaking' : 'Send'}
+        </button>
+      </div>
     </div>
   );
 };

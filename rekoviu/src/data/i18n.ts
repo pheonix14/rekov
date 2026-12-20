@@ -52,7 +52,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'Processing',
     understood: 'Understood',
     network_error: 'Network Error. Please try again.',
-    welcome: 'Welcome to MediVERSE',
+    welcome: 'Welcome to REKOV',
     hospital_system: 'Hospital Self-Service System',
     select_language: 'SELECT LANGUAGE',
     choose_pref: 'Choose your preferred language to continue.',
@@ -99,7 +99,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'प्रोसेसिंग',
     understood: 'समझ गया',
     network_error: 'नेटवर्क त्रुटि। कृपया पुनः प्रयास करें।',
-    welcome: 'MediVERSE में आपका स्वागत है',
+    welcome: 'REKOV में आपका स्वागत है',
     hospital_system: 'अस्पताल स्वयं-सेवा प्रणाली',
     select_language: 'भाषा चुनें',
     choose_pref: 'जारी रखने के लिए अपनी पसंदीदा भाषा चुनें।',
@@ -146,7 +146,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'প্রসেসিং',
     understood: 'বুঝেছি',
     network_error: 'নেটওয়ার্ক ত্রুটি। আবার চেষ্টা করুন।',
-    welcome: 'MediVERSE-এ স্বাগতম',
+    welcome: 'REKOV-এ স্বাগতম',
     hospital_system: 'হাসপাতাল স্ব-সেবা সিস্টেম',
     select_language: 'ভাষা নির্বাচন করুন',
     choose_pref: 'চালিয়ে যেতে আপনার পছন্দের ভাষা চয়ন করুন।',
@@ -193,7 +193,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'ᱯᱨᱚᱥᱮᱥᱤᱝ',
     understood: 'ᱵᱩᱡᱷᱟᱹᱣ ᱮᱱᱟ',
     network_error: 'ᱱᱮᱴᱣᱟᱨᱠ ᱮᱨᱚᱨ᱾',
-    welcome: 'MediVERSE ᱨᱮ ᱥᱟᱹᱜᱩᱱ ᱫᱟᱨᱟᱢ',
+    welcome: 'REKOV ᱨᱮ ᱥᱟᱹᱜᱩᱱ ᱫᱟᱨᱟᱢ',
     hospital_system: 'ᱦᱟᱥᱯᱟᱛᱟᱞ ᱥᱮᱞᱯᱷ-ᱥᱟᱨᱵᱷᱤᱥ ᱥᱤᱥᱴᱟᱢ',
     select_language: 'ᱯᱟᱹᱨᱥᱤ ᱵᱟᱪᱷᱟᱣ ᱢᱮ',
     choose_pref: 'ᱢᱟᱲᱟᱝ ᱥᱮᱱᱚᱜ ᱞᱟᱹᱜᱤᱫ ᱟᱢᱟᱜ ᱯᱟᱹᱨᱥᱤ ᱵᱟᱪᱷᱟᱣ ᱢᱮ᱾',
@@ -240,7 +240,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'प्रोसेसिंग',
     understood: 'समझ गया',
     network_error: 'नेटवर्क त्रुटि। कृपया पुनः प्रयास करें।',
-    welcome: 'MediVERSE में आपका स्वागत है',
+    welcome: 'REKOV में आपका स्वागत है',
     hospital_system: 'अस्पताल स्वयं-सेवा प्रणाली',
     select_language: 'भाषा चुनें',
     choose_pref: 'जारी रखने के लिए अपनी पसंदीदा भाषा चुनें।',
@@ -283,7 +283,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'प्रोसेसिंग',
     understood: 'समझ गया',
     network_error: 'नेटवर्क त्रुटि।',
-    welcome: 'MediVERSE में आपका स्वागत है',
+    welcome: 'REKOV में आपका स्वागत है',
     hospital_system: 'अस्पताल स्वयं-सेवा प्रणाली',
     select_language: 'भाषा चुनें',
     choose_pref: 'जारी रखने के लिए अपनी पसंदीदा भाषा चुनें।',
@@ -326,7 +326,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'प्रोसेसिंग',
     understood: 'समझ गया',
     network_error: 'नेटवर्क त्रुटि।',
-    welcome: 'MediVERSE में आपका स्वागत है',
+    welcome: 'REKOV में आपका स्वागत है',
     hospital_system: 'अस्पताल स्वयं-सेवा प्रणाली',
     select_language: 'भाषा चुनें',
     choose_pref: 'जारी रखने के लिए अपनी पसंदीदा भाषा चुनें।',
@@ -369,7 +369,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'செயலாக்கப்படுகிறது',
     understood: 'புரிந்தது',
     network_error: 'நெட்வொர்க் பிழை.',
-    welcome: 'MediVERSEக்கு வரவேற்கிறோம்',
+    welcome: 'REKOVக்கு வரவேற்கிறோம்',
     hospital_system: 'மருத்துவமனை சுய சேவை அமைப்பு',
     select_language: 'மொழியைத் தேர்ந்தெடுக்கவும்',
     choose_pref: 'தொடர உங்கள் விருப்ப மொழியைத் தேர்ந்தெடுக்கவும்.',
@@ -416,7 +416,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'ప్రాసెసింగ్',
     understood: 'అర్థమైంది',
     network_error: 'నెట్‌వర్క్ లోపం.',
-    welcome: 'MediVERSEకు స్వాగతం',
+    welcome: 'REKOVకు స్వాగతం',
     hospital_system: 'ఆసుపత్రి స్వయం-సేవ వ్యవస్థ',
     select_language: 'భాషను ఎంచుకోండి',
     choose_pref: 'కొనసాగించడానికి మీకు ఇష్టమైన భాషను ఎంచుకోండి.',
@@ -463,7 +463,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'प्रक्रिया करत आहे',
     understood: 'समजले',
     network_error: 'नेटवर्क त्रुटी.',
-    welcome: 'MediVERSE मध्ये आपले स्वागत आहे',
+    welcome: 'REKOV मध्ये आपले स्वागत आहे',
     hospital_system: 'रुग्णालय स्व-सेवा प्रणाली',
     select_language: 'भाषा निवडा',
     choose_pref: 'पुढे जाण्यासाठी तुमची पसंतीची भाषा निवडा.',
@@ -510,7 +510,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'પ્રક્રિયા થઈ રહી છે',
     understood: 'સમજી ગયા',
     network_error: 'નેટવર્ક ભૂલ.',
-    welcome: 'MediVERSE માં આપનું સ્વાગત છે',
+    welcome: 'REKOV માં આપનું સ્વાગત છે',
     hospital_system: 'હોસ્પિટલ સ્વ-સેવા સિસ્ટમ',
     select_language: 'ભાષા પસંદ કરો',
     choose_pref: 'ચાલુ રાખવા માટે તમારી પસંદગીની ભાષા પસંદ કરો.',
@@ -557,7 +557,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'پروسیسنگ',
     understood: 'سمجھ گیا',
     network_error: 'نیٹ ورک کی خرابی۔',
-    welcome: 'MediVERSE میں خوش آمدید',
+    welcome: 'REKOV میں خوش آمدید',
     hospital_system: 'اسپتال سیلف سروس سسٹم',
     select_language: 'زبان منتخب کریں',
     choose_pref: 'جاری رکھنے کے لئے اپنی پسندیدہ زبان منتخب کریں۔',
@@ -604,7 +604,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'ಸಂಸ್ಕರಿಸಲಾಗುತ್ತಿದೆ',
     understood: 'ಅರ್ಥವಾಗಿದೆ',
     network_error: 'ನೆಟ್‌ವರ್ಕ್ ದೋಷ.',
-    welcome: 'MediVERSE ಗೆ ಸ್ವಾಗತ',
+    welcome: 'REKOV ಗೆ ಸ್ವಾಗತ',
     hospital_system: 'ಆಸ್ಪತ್ರೆ ಸ್ವಯಂ ಸೇವಾ ವ್ಯವಸ್ಥೆ',
     select_language: 'ಭಾಷೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ',
     choose_pref: 'ಮುಂದುವರಿಯಲು ನಿಮ್ಮ ಆದ್ಯತೆಯ ಭಾಷೆಯನ್ನು ಆರಿಸಿ.',
@@ -651,7 +651,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'പ്രോസസ്സ് ചെയ്യുന്നു',
     understood: 'മനസ്സിലായി',
     network_error: 'നെറ്റ്‌വർക്ക് പിശക്.',
-    welcome: 'MediVERSE-ലേക്ക് സ്വാഗതം',
+    welcome: 'REKOV-ലേക്ക് സ്വാഗതം',
     hospital_system: 'ആശുപത്രി സ്വയം സേവന സംവിധാനം',
     select_language: 'ഭാഷ തിരഞ്ഞെടുക്കുക',
     choose_pref: 'തുടരുന്നതിന് നിങ്ങളുടെ പ്രിയപ്പെട്ട ഭാഷ തിരഞ്ഞെടുക്കുക.',
@@ -698,7 +698,7 @@ export const CORE_TRANSLATIONS: Record<Language, Record<string, string>> = {
     processing: 'ਕਾਰਵਾਈ ਹੋ ਰਹੀ ਹੈ',
     understood: 'ਸਮਝ ਗਿਆ',
     network_error: 'ਨੈੱਟਵਰਕ ਗਲਤੀ.',
-    welcome: 'MediVERSE ਵਿੱਚ ਤੁਹਾਡਾ ਸੁਆਗਤ ਹੈ',
+    welcome: 'REKOV ਵਿੱਚ ਤੁਹਾਡਾ ਸੁਆਗਤ ਹੈ',
     hospital_system: 'ਹਸਪਤਾਲ ਸਵੈ-ਸੇਵਾ ਸਿਸਟਮ',
     select_language: 'ਭਾਸ਼ਾ ਚੁਣੋ',
     choose_pref: 'ਜਾਰੀ ਰੱਖਣ ਲਈ ਆਪਣੀ ਪਸੰਦੀਦਾ ਭਾਸ਼ਾ ਚੁਣੋ.',
@@ -918,6 +918,562 @@ const SITE_PHRASES: Array<[string, LangDict]> = [
   ['Loading next step...', { HI: 'अगला चरण लोड हो रहा है...', BN: 'পরবর্তী ধাপ লোড হচ্ছে...', TA: 'அடுத்த படி ஏற்றப்படுகிறது...', TE: 'తదుపరి దశ లోడ్ అవుతోంది...', MR: 'पुढील टप्पा लोड होत आहे...', GU: 'આગલું પગલું લોડ થાય છે...', UR: 'اگلا مرحلہ لوڈ ہو رہا ہے...', KN: 'ಮುಂದಿನ ಹಂತ ಲೋಡ್ ಆಗುತ್ತಿದೆ...', ML: 'അടുത്ത ഘട്ടം ലോഡുചെയ്യുന്നു...', PA: 'ਅਗਲਾ ਪੜਾਅ ਲੋਡ ਹੋ ਰਿਹਾ ਹੈ...' }],
 ];
 
+// Comprehensive English -> Hindi phrase pairs covering every route, kiosk step, receipt, staff portal, awake monitor, and Voice AI overlay
+const HINDI_EXTENDED_PHRASES: Array<[string, string]> = [
+  ['ABSENT', 'अनुपस्थित'],
+  ['AVAILABLE', 'उपलब्ध'],
+  ['AWAY', 'बाहर'],
+  ['PRESENT', 'उपस्थित'],
+  ['ADD CUSTOM MENU SHORTCUT', 'कस्टम मेनू शॉर्टकट जोड़ें'],
+  ['ADD NEW CATEGORY TO CSV', 'CSV में नई श्रेणी जोड़ें'],
+  ['ADD NEW DOCTOR TO CSV', 'CSV में नया डॉक्टर जोड़ें'],
+  ['ADD NEW PRICE TAG / PACKAGE', 'नया मूल्य टैग / पैकेज जोड़ें'],
+  ['ADV TRACKING', 'उन्नत ट्रैकिंग'],
+  ['AI PATIENT SUMMARY', 'AI रोगी सारांश'],
+  ['AI SPEAKING — PLEASE WAIT...', 'AI बोल रहा है — कृपया प्रतीक्षा करें...'],
+  ['AI speaking — tap Notes to record', 'AI बोल रहा है — रिकॉर्ड करने के लिए नोट्स टैप करें'],
+  ['ai speaking · please wait...', 'AI बोल रहा है · कृपया प्रतीक्षा करें...'],
+  ['audio muted · notes ready', 'ऑडियो म्यूट · नोट्स तैयार'],
+  ['ready · tap notes or type', 'तैयार · नोट्स टैप करें या टाइप करें'],
+  ['processing query...', 'अनुरोध प्रोसेस हो रहा है...'],
+  ['notes ready · tap to record', 'नोट्स तैयार · रिकॉर्ड करने के लिए टैप करें'],
+  ['tap mic to speak', 'बोलने के लिए माइक टैप करें'],
+  ['decoding voice note...', 'वॉइस नोट डिकोड हो रहा है...'],
+  ['AUTOSAVE: OFF', 'ऑटो-सेव: बंद'],
+  ['AUTOSAVE: ON', 'ऑटो-सेव: चालू'],
+  ['AWAKE DAEMON LIVE', 'अवेक सिस्टम सक्रिय'],
+  ['DAEMON STANDBY', 'सिस्टम स्टैंडबाय'],
+  ['Action', 'कार्रवाई'],
+  ['Actions', 'कार्रवाइयां'],
+  ['Active Categories', 'सक्रिय श्रेणियां'],
+  ['Active Doctors', 'सक्रिय डॉक्टर'],
+  ['Active Qwen AI Runtime (best available online or offline)', 'सक्रिय Qwen AI रनटाइम (सर्वश्रेष्ठ ऑनलाइन या ऑफलाइन)'],
+  ['Add / Preview documents or scan QR with phone', 'दस्तावेज़ जोड़ें / देखें या फ़ोन से QR स्कैन करें'],
+  ['Add shift handover note or manual audit entry...', 'शिफ्ट हैंडओवर नोट या मैन्युअल ऑडिट प्रविष्टि जोड़ें...'],
+  ['Advance Gesture activation closeness', 'उन्नत संकेत सक्रियण दूरी'],
+  ['Age', 'उम्र'],
+  ['Age / Gender', 'उम्र / लिंग'],
+  ['All Audit Actions', 'सभी ऑडिट कार्रवाइयां'],
+  ['All Doctors (All Patients)', 'सभी डॉक्टर (सभी रोगी)'],
+  ['All Statuses', 'सभी स्थितियां'],
+  ['Ask Qwen about whole database...', 'पूरे डेटाबेस के बारे में Qwen से पूछें...'],
+  ['Assigned Doctors', 'नियुक्त डॉक्टर'],
+  ['Avg Consultation Fee', 'औसत परामर्श शुल्क'],
+  ['Avg Fee', 'औसत शुल्क'],
+  ['Awake', 'अवेक'],
+  ['Awake System by', 'अवेक सिस्टम निर्माता'],
+  ['Keep-Alive Monitor', 'कीप-अलाइव मॉनिटर'],
+  ['Keeps Cloud DB active and Render alive 24/7 via /health.', 'Cloud DB और Render को /health के ज़रिए 24/7 सक्रिय रखता है।'],
+  ['Send Manual Ping', 'मैन्युअल पिंग भेजें'],
+  ['Pinging...', 'पिंग हो रहा है...'],
+  ['About REKOV Awake System', 'REKOV अवेक सिस्टम के बारे में'],
+  ['prevents free-tier infrastructure from entering idle/sleep/paused states.', 'फ़्री-टियर सर्वर और डेटाबेस को निष्क्रिय या स्लीप मोड में जाने से रोकता है।'],
+  ['Cloud Database', 'क्लाउड डेटाबेस'],
+  ['Cloud DB', 'क्लाउड DB'],
+  ['free projects pause after ~1 week of inactivity. REKOV Awake pings the REST API every 5 minutes to keep the project active.', 'निष्क्रिय रहने पर रुक जाते हैं। REKOV Awake हर 5 मिनट में REST API को पिंग करके प्रोजेक्ट को सक्रिय रखता है।'],
+  ['free dynos sleep after 15 minutes of inactivity. REKOV Awake pings', '15 मिनट की निष्क्रियता के बाद सो जाते हैं। REKOV Awake पिंग करता है'],
+  ['System', 'सिस्टम'],
+  ['Uptime', 'अपटाइम'],
+  ['Total Packets', 'कुल पैकेट'],
+  ['pings sent', 'भेजे गए पिंग'],
+  ['auto every 10s', 'हर 10 सेकंड में स्वचालित'],
+  ['Last Refresh', 'अंतिम रिफ्रेश'],
+  ['Last latency', 'अंतिम लेटेंसी'],
+  ['Last OK', 'अंतिम सफल'],
+  ['FAILING', 'विफल'],
+  ['(retrying every 10s)', '(हर 10 सेकंड में पुनः प्रयास)'],
+  ['BACK CAM', 'पीछे का कैमरा'],
+  ['FRONT CAM', 'आगे का कैमरा'],
+  ['FRONT', 'सामने'],
+  ['BACK TO HOME', 'होम पर वापस जाएं'],
+  ['Balanced (1.0x)', 'संतुलित (1.0x)'],
+  ['Billing Currency', 'बिलिंग मुद्रा'],
+  ['Burger Menu Edits', 'बर्गर मेनू बदलाव'],
+  ['CALL ACTIVE • NOTES MODE', 'कॉल सक्रिय • नोट्स मोड'],
+  ['CATEGORY PRICING & WORKFORCE DISTRIBUTION', 'श्रेणी मूल्य और स्टाफ़ वितरण'],
+  ['CONFIGURED', 'कॉन्फ़िगर किया गया'],
+  ['CONNECTED & LIVE', 'कनेक्टेड और लाइव'],
+  ['Connected', 'कनेक्टेड'],
+  ['CSV INTEGRITY & DATA HEALTH ANALYZER', 'CSV अखंडता और डेटा स्वास्थ्य विश्लेषक'],
+  ['Call', 'कॉल करें'],
+  ['Cancel', 'रद्द करें'],
+  ['Cancel Chat', 'चैट रद्द करें'],
+  ['Category', 'श्रेणी'],
+  ['Category *', 'श्रेणी *'],
+  ['Category / Department', 'श्रेणी / विभाग'],
+  ['Category / Department *', 'श्रेणी / विभाग *'],
+  ['Category / Department Name *', 'श्रेणी / विभाग का नाम *'],
+  ['Category Name', 'श्रेणी का नाम'],
+  ['Category Name (e.g. Radiology)', 'श्रेणी का नाम (जैसे रेडियोलॉजी)'],
+  ['Change (Before -> After)', 'बदलाव (पहले -> बाद में)'],
+  ['Channel', 'चैनल'],
+  ['Choose .CSV File to Upload', 'अपलोड करने के लिए .CSV फ़ाइल चुनें'],
+  ['Clear Chat', 'चैट साफ़ करें'],
+  ['Click to open Voice AI Notes & Chat', 'वॉइस AI नोट्स और चैट खोलने के लिए क्लिक करें'],
+  ['Click transparent box to upload document', 'दस्तावेज़ अपलोड करने के लिए पारदर्शी बॉक्स पर क्लिक करें'],
+  ['Close', 'बंद करें'],
+  ['Close Floating Board', 'फ़्लोटिंग कीबोर्ड बंद करें'],
+  ['Close gesture preview', 'हस्त संकेत प्रीव्यू बंद करें'],
+  ['Close scanner', 'स्कैनर बंद करें'],
+  ['Close ticket modal', 'टिकट विंडो बंद करें'],
+  ['Closer (~36cm)', 'नज़दीक (~36 सेमी)'],
+  ['Very Close (~36 cm)', 'बहुत नज़दीक (~36 सेमी)'],
+  ['Desk (~73 cm)', 'डेस्क (~73 सेमी)'],
+  ['Far (~160 cm)', 'दूर (~160 सेमी)'],
+  ['Further (~160cm)', 'अधिक दूर (~160 सेमी)'],
+  ['Code', 'कोड'],
+  ['CODE', 'कोड'],
+  ['Complete', 'पूर्ण करें'],
+  ['Complete preventative checkup', 'पूर्ण निवारक स्वास्थ्य जांच'],
+  ['Consolidated CSV Tables', 'एकीकृत CSV तालिकाएं'],
+  ['Consult', 'परामर्श'],
+  ['Consultation Price Tag *', 'परामर्श मूल्य टैग *'],
+  ['Copied', 'कॉपी हो गया'],
+  ['COPIED', 'कॉपी हो गया'],
+  ['Copy', 'कॉपी करें'],
+  ['COPY NOTE', 'नोट कॉपी करें'],
+  ['Create & Sync', 'बनाएं और सिंक करें'],
+  ['Current Fee', 'वर्तमान शुल्क'],
+  ['Custom Price Tag (Base Unit)', 'कस्टम मूल्य टैग (मूल इकाई)'],
+  ['DATABASE SYNC COMPLETE', 'डेटाबेस सिंक पूर्ण'],
+  ['Encounter record confirmed. Dispensing queue ticket...', 'मुलाक़ात रिकॉर्ड की पुष्टि हो गई। कतार टिकट जारी हो रहा है...'],
+  ['DECODING NOTE...', 'वॉइस नोट डिकोड हो रहा है...'],
+  ['DIAGNOSIS', 'निदान (Diagnosis)'],
+  ['DOCTOR ADVICE / NOTES', 'डॉक्टर की सलाह / नोट्स'],
+  ['DOCTOR TIMETABLES & ROSTER', 'डॉक्टर समय-सारणी और रोस्टर'],
+  ['DONE EDITING', 'संपादन पूर्ण'],
+  ['EDIT BURGER MENU', 'बर्गर मेनू संपादित करें'],
+  ['EDIT CATEGORY', 'श्रेणी संपादित करें'],
+  ['EDIT DOCTOR PROFILE', 'डॉक्टर प्रोफ़ाइल संपादित करें'],
+  ['EDIT PRICE TAG PACKAGE', 'मूल्य पैकेज संपादित करें'],
+  ['COMPLETE PAGES 1 & 2 FIRST', 'पहले पेज 1 और 2 पूरे करें'],
+  ['DISPATCH TO SERVER NOW', 'अभी सर्वर पर भेजें'],
+  ['END CALL', 'कॉल समाप्त करें'],
+  ['End', 'समाप्त'],
+  ['End Call and Close', 'कॉल समाप्त करें और बंद करें'],
+  ['End Voice Call', 'वॉइस कॉल समाप्त करें'],
+  ['Edit', 'संपादित करें'],
+  ['Entity', 'इकाई'],
+  ['Est. Wait', 'अनुमानित प्रतीक्षा'],
+  ['Est. Wait (mins)', 'अनुमानित प्रतीक्षा (मिनट)'],
+  ['Est. wait (mins)', 'अनुमानित प्रतीक्षा (मिनट)'],
+  ['Experience (Years)', 'अनुभव (वर्ष)'],
+  ['Extra Notes...', 'अतिरिक्त नोट्स...'],
+  ['Fast (2.5x)', 'तेज़ (2.5x)'],
+  ['Slow (0.4x)', 'धीमा (0.4x)'],
+  ['Ultra (200%)', 'अल्ट्रा (200%)'],
+  ['Normal (100%)', 'सामान्य (100%)'],
+  ['Steady (30%)', 'स्थिर (30%)'],
+  ['Fee Scale Visual', 'शुल्क पैमाना'],
+  ['Female (F)', 'महिला (F)'],
+  ['Male (M)', 'पुरुष (M)'],
+  ['Other (O)', 'अन्य (O)'],
+  ['File Name', 'फ़ाइल का नाम'],
+  ['Filter by Doctor', 'डॉक्टर के अनुसार फ़िल्टर करें'],
+  ['Filter by Status', 'स्थिति के अनुसार फ़िल्टर करें'],
+  ['Filter keys...', 'कुंजी फ़िल्टर करें...'],
+  ['Floating Calculator Keyboard', 'फ़्लोटिंग कीबोर्ड'],
+  ['Full Executive Health Panel', 'पूर्ण स्वास्थ्य जांच पैनल'],
+  ['Generate fresh WhatsApp & Telegram registration IDs', 'नई WhatsApp और Telegram पंजीकरण आईडी बनाएं'],
+  ['Generate new QR now', 'अभी नया QR बनाएं'],
+  ['OPEN WHATSAPP', 'WHATSAPP खोलें'],
+  ['OPEN TELEGRAM', 'TELEGRAM खोलें'],
+  ['QUICK CHAT REGISTRATION QR', 'त्वरित चैट पंजीकरण QR'],
+  ['WHATSAPP BOT', 'WHATSAPP बॉट'],
+  ['TELEGRAM BOT', 'TELEGRAM बॉट'],
+  ['Register & get User PDF', 'पंजीकरण करें और PDF पाएं'],
+  ['Chat & upload docs + PDF', 'चैट करें और दस्तावेज़ + PDF अपलोड करें'],
+  ['SCAN TO REGISTER', 'पंजीकरण के लिए स्कैन करें'],
+  ['5 MIN VALID', '5 मिनट मान्य'],
+  ['One QR code stays active for 5 minutes to fill details on your phone', 'फ़ोन पर विवरण भरने के लिए एक QR कोड 5 मिनट तक सक्रिय रहता है'],
+  ['Generate tickets or export shift reports to populate this folder.', 'इस फ़ोल्डर को भरने के लिए टिकट बनाएं या शिफ्ट रिपोर्ट एक्सपोर्ट करें।'],
+  ['Generating summary via HuggingFace...', 'HuggingFace से सारांश तैयार हो रहा है...'],
+  ['Gesture Sensitivity', 'हस्त संकेत संवेदनशीलता'],
+  ['Gesture Speed', 'हस्त संकेत गति'],
+  ['Group', 'समूह'],
+  ['HF API Token', 'HF API टोकन'],
+  ['HIDDEN', 'छिपा हुआ'],
+  ['VISIBLE', 'दृश्यमान'],
+  ['PINNED', 'पिन किया गया'],
+  ['UNPINNED', 'अनपिन'],
+  ['HIDE LIVE DISTANCE PREVIEW', 'लाइव दूरी प्रीव्यू छुपाएं'],
+  ['OPEN LIVE DISTANCE PREVIEW', 'लाइव दूरी प्रीव्यू खोलें'],
+  ['HIDE SERVER PAYLOAD', 'सर्वर पेलोड छुपाएं'],
+  ['VIEW SERVER PAYLOAD JSON', 'सर्वर पेलोड JSON देखें'],
+  ['HOSPITAL DEPARTMENTS & LIVE DIRECTORY', 'अस्पताल विभाग और लाइव निर्देशिका'],
+  ['IN CONSULTATION', 'परामर्श में'],
+  ['IN_CONSULTATION', 'परामर्श में'],
+  ['WAITING', 'प्रतीक्षा में'],
+  ['COMPLETED', 'पूर्ण'],
+  ['REJECTED', 'अस्वीकृत'],
+  ['CANCELLED', 'रद्द'],
+  ['SKIPPED', 'छोड़ा गया'],
+  ['NO-SHOW / SKIPPED', 'अनुपस्थित / छोड़ा गया'],
+  ['IDLE', 'निष्क्रिय'],
+  ['MUTED', 'म्यूट'],
+  ['STANDBY', 'स्टैंडबाय'],
+  ['LISTENING...', 'सुन रहा हूँ...'],
+  ['TALK', 'बोलें'],
+  ['Speaking', 'बोल रहा है'],
+  ['Included Tests', 'शामिल जांचें'],
+  ['Included Tests (comma or semicolon separated)', 'शामिल जांचें (अल्पविराम से अलग)'],
+  ['Increase age', 'उम्र बढ़ाएं'],
+  ['Decrease age', 'उम्र घटाएं'],
+  ['Enter age...', 'उम्र दर्ज करें...'],
+  ['Language Selector', 'भाषा चयनकर्ता'],
+  ['Live Hot-Reload', 'लाइव हॉट-रीलोड'],
+  ['Loading Digital Receipt...', 'डिजिटल रसीद लोड हो रही है...'],
+  ['Loading Voice Assistant...', 'वॉइस असिस्टेंट लोड हो रहा है...'],
+  ['Loading Kiosk System...', 'कियोस्क सिस्टम लोड हो रहा है...'],
+  ['Loading Desk...', 'डेस्क लोड हो रहा है...'],
+  ['Loading encrypted API vault...', 'एन्क्रिप्टेड API वॉल्ट लोड हो रहा है...'],
+  ['Loading next step interface...', 'अगला चरण लोड हो रहा है...'],
+  ['Loading...', 'लोड हो रहा है...'],
+  ['LOADING...', 'लोड हो रहा है...'],
+  ['LOADING QR...', 'QR लोड हो रहा है...'],
+  ['LOCKED', 'लॉक'],
+  ['Local CSV Backup Folder', 'लोकल CSV बैकअप फ़ोल्डर'],
+  ['Local CSV Backups', 'लोकल CSV बैकअप'],
+  ['Look up your past visits and queue tickets without needing an account.', 'बिना अकाउंट के अपनी पिछली विज़िट और कतार टिकट देखें।'],
+  ['Enter Phone Number or Token ID (e.g. 555-1234 or GEN-101)', 'फ़ोन नंबर या टोकन आईडी दर्ज करें (जैसे 555-1234 या GEN-101)'],
+  ['DISPENSER SLOT • TICKET ISSUED', 'टिकट स्लॉट • टिकट जारी हुआ'],
+  ['CHECK-IN COMPLETE', 'चेक-इन पूर्ण हुआ'],
+  ['Please take your ticket', 'कृपया अपना टिकट लें'],
+  ['TOTAL BILL', 'कुल शुल्क'],
+  ['Need help or directions? Proceed to AI Voice Assistant?', 'क्या मदद या दिशा-निर्देश चाहिए? AI वॉइस असिस्टेंट पर जाएं?'],
+  ['YES → VOICE ASSISTANT', 'हाँ → वॉइस असिस्टेंट'],
+  ['NO, FINISH', 'नहीं, समाप्त करें'],
+  ['SAVE RECEIPT PDF', 'रसीद PDF सहेजें'],
+  ['SAVING PDF...', 'PDF सहेजा जा रहा है...'],
+  ['DOWNLOAD PDF', 'PDF डाउनलोड करें'],
+  ['DOWNLOAD PDF RECEIPT', 'PDF रसीद डाउनलोड करें'],
+  ['LIVE QUEUE', 'लाइव कतार'],
+  ['LIVE QUEUE BOARD', 'लाइव कतार बोर्ड'],
+  ['REFRESH', 'रिफ्रेश करें'],
+  ['REFRESHING...', 'रिफ्रेश हो रहा है...'],
+  ['Refresh', 'रिफ्रेश करें'],
+  ['Refreshing...', 'रिफ्रेश हो रहा है...'],
+  ['Refresh Files', 'फ़ाइलें रिफ्रेश करें'],
+  ['Refresh Logs', 'लॉग रिफ्रेश करें'],
+  ['REKOV Official Digital Ticket', 'REKOV आधिकारिक डिजिटल टिकट'],
+  ['RECIEPT NOT FOUND', 'रसीद नहीं मिली'],
+  ['RECEIPT NOT FOUND', 'रसीद नहीं मिली'],
+  ['This ticket reference could not be located. Please return to the kiosk home screen.', 'यह टिकट संदर्भ नहीं मिला। कृपया कियोस्क होम स्क्रीन पर लौटें।'],
+  ['GO TO REKOV HOME', 'REKOV होम पर जाएं'],
+  ['LOCAL KIOSK ACTIVE — Render is in User Management Mode', 'लोकल कियोस्क सक्रिय — Render उपयोगकर्ता प्रबंधन मोड में है'],
+  ['OPEN USER MANAGEMENT', 'उपयोगकर्ता प्रबंधन खोलें'],
+  ['OPEN LIVE KIOSK', 'लाइव कियोस्क खोलें'],
+  ['TOUCHLESS HAND GESTURE GUIDANCE', 'बिना छुए हस्त संकेत मार्गदर्शन'],
+  ['[GUIDE] English Instructions', '[गाइड] अंग्रेज़ी निर्देश'],
+  ['[निर्देश] हिन्दी गाइड (Hindi)', '[निर्देश] हिन्दी गाइड (Hindi)'],
+  ['1. Palm Touchpad:', '1. हथेली टचपैड:'],
+  ['Glide open palm like a laptop touchpad (flick fast to cross screen; close fist or re-enter to clutch).', 'खुली हथेली से लैपटॉप टचपैड की तरह कर्सर चलाएं (तेज़ मूवमेंट से पूरी स्क्रीन पार करें; मुट्ठी बंद कर रीसेट करें)।'],
+  ['2. Pinch to Click:', '2. पिंच क्लिक:'],
+  ['Pinch thumb and index fingertips together to click.', 'क्लिक करने के लिए अंगूठे और तर्जनी को आपस में मिलाएं।'],
+  ['3. Swipe / Drag:', '3. स्वाइप / ड्रैग:'],
+  ['Drag hand vertically or horizontally to scroll pages.', 'पेज स्क्रॉल करने के लिए हाथ को ऊपर-नीचे या दाएं-बाएं ले जाएं।'],
+  ['[Privacy] 100% on-device vision processing. No video streams stored or uploaded.', '[गोपनीयता] 100% ऑन-डिवाइस प्रोसेसिंग। कोई वीडियो रिकॉर्ड या अपलोड नहीं होता।'],
+  ['Manage', 'प्रबंधित करें'],
+  ['Managed ID', 'प्रबंधित आईडी'],
+  ['Manual Desk Notes', 'मैन्युअल डेस्क नोट्स'],
+  ['Menu', 'मेनू'],
+  ['Min / Max', 'न्यूनतम / अधिकतम'],
+  ['Minimize Qwen Mini Chat', 'Qwen मिनी चैट छोटा करें'],
+  ['Minimize to floating button (keeps call active)', 'फ़्लोटिंग बटन में छोटा करें (कॉल सक्रिय रहेगी)'],
+  ['Mode: Append New Rows', 'मोड: नई पंक्तियां जोड़ें'],
+  ['Mode: Replace Table', 'मोड: तालिका बदलें'],
+  ['Mute', 'म्यूट'],
+  ['Muted', 'म्यूट किया गया'],
+  ['Mute AI Audio', 'AI ऑडियो म्यूट करें'],
+  ['Unmute AI Audio', 'AI ऑडियो अनम्यूट करें'],
+  ['Mute Mic', 'माइक म्यूट करें'],
+  ['Unmute Mic', 'माइक अनम्यूट करें'],
+  ['MUTE AUDIO', 'ऑडियो म्यूट करें'],
+  ['UNMUTE AUDIO', 'ऑडियो अनम्यूट करें'],
+  ['Notes', 'नोट्स'],
+  ['Notes · Tap to record & decode', 'नोट्स · रिकॉर्ड और डिकोड करने के लिए टैप करें'],
+  ['Notes: record your audio cleanly, then decode', 'नोट्स: अपनी आवाज़ साफ़ रिकॉर्ड करें, फिर डिकोड करें'],
+  ['Recording voice note (or type here)...', 'वॉइस नोट रिकॉर्ड हो रहा है (या यहाँ लिखें)...'],
+  ['Stop recording, decode full audio, and send directly to REKOV AI', 'रिकॉर्डिंग रोकें, ऑडियो डिकोड करें और सीधे REKOV AI को भेजें'],
+  ['Discard recording', 'रिकॉर्डिंग रद्द करें'],
+  ['Decoding recorded voice note...', 'रिकॉर्ड किया वॉइस नोट डिकोड हो रहा है...'],
+  ['Type symptoms or question...', 'लक्षण या प्रश्न लिखें...'],
+  ['Type your message or record a Note...', 'अपना संदेश लिखें या वॉइस नोट रिकॉर्ड करें...'],
+  ['Type allergies, medications, symptoms, or special notes...', 'एलर्जी, दवाइयां, लक्षण या विशेष नोट्स लिखें...'],
+  ['Send', 'भेजें'],
+  ['Yes, Continue', 'हाँ, आगे बढ़ें'],
+  ['Ask to Qwen', 'Qwen से पूछें'],
+  ['No, Change', 'नहीं, बदलें'],
+  ['Yes, Confirm Registration', 'हाँ, पंजीकरण की पुष्टि करें'],
+  ['Show All Doctors (All Departments)', 'सभी डॉक्टर दिखाएं (सभी विभाग)'],
+  ['AVAILABLE NOW', 'अभी उपलब्ध'],
+  ['BUSY (ACTIVE QUEUE)', 'व्यस्त (सक्रिय कतार)'],
+  ['OTHERS / OFF-DUTY', 'अन्य / ऑफ-ड्यूटी'],
+  ['Open Document Upload Page', 'दस्तावेज़ अपलोड पेज खोलें'],
+  ['Open Digital Receipt', 'डिजिटल रसीद खोलें'],
+  ['Download PDF Receipt', 'PDF रसीद डाउनलोड करें'],
+  ['Try Manual Mode', 'मैन्युअल मोड आज़माएं'],
+  ['Reset conversation history', 'चैट इतिहास रीसेट करें'],
+  ['Reset chat', 'चैट रीसेट करें'],
+  ['Toggle floating keyboard', 'फ़्लोटिंग कीबोर्ड खोलें/बंद करें'],
+  ['Open floating keyboard', 'फ़्लोटिंग कीबोर्ड खोलें'],
+  ['Hide floating keyboard', 'फ़्लोटिंग कीबोर्ड छुपाएं'],
+  ['Open floating keyboard on left', 'बाईं ओर फ़्लोटिंग कीबोर्ड खोलें'],
+  ['Upload PDF document or QR receipt photo in chat', 'चैट में PDF दस्तावेज़ या QR रसीद फोटो अपलोड करें'],
+  ['Start', 'शुरू करें'],
+  ['Start Chat', 'चैट शुरू करें'],
+  ['Open Voice Chat UI', 'वॉइस चैट खोलें'],
+  ['Open Voice AI Notes & Chat', 'वॉइस AI नोट्स और चैट खोलें'],
+  ['Click to open Voice AI Notes & Chat', 'वॉइस AI नोट्स और चैट खोलने के लिए क्लिक करें'],
+  ['Tap to open Voice AI', 'वॉइस AI खोलने के लिए टैप करें'],
+  ['Tap to start Voice AI Assistant', 'वॉइस AI असिस्टेंट शुरू करने के लिए टैप करें'],
+  ['Speech language circular controls', 'भाषण भाषा नियंत्रण'],
+  ['Voice assistant quick controls', 'वॉइस असिस्टेंट त्वरित नियंत्रण'],
+  ['PATIENT REGISTRATION & SYNC QUEUE', 'रोगी पंजीकरण और सिंक कतार'],
+  ['PURE-CSV OFFLINE BACKUP & SUPABASE SYNC', 'ऑफ़लाइन CSV बैकअप और Supabase सिंक'],
+  ['Package Title', 'पैकेज का शीर्षक'],
+  ['Packages', 'पैकेज'],
+  ['Packages:', 'पैकेज:'],
+  ['Patient', 'रोगी'],
+  ['Patient & Extra Notes', 'रोगी और अतिरिक्त नोट्स'],
+  ['Patient Autosaves', 'रोगी ऑटो-सेव'],
+  ['Patient Documents Manager', 'रोगी दस्तावेज़ प्रबंधक'],
+  ['Patient Name', 'रोगी का नाम'],
+  ['Patient Name (Autosave)', 'रोगी का नाम (ऑटो-सेव)'],
+  ['Pending name', 'नाम लंबित'],
+  ['Phone (Autosave)', 'फ़ोन (ऑटो-सेव)'],
+  ['Phone QR Upload', 'फ़ोन QR अपलोड'],
+  ['Pick PDF or image', 'PDF या इमेज चुनें'],
+  ['Open documents and QR upload popup', 'दस्तावेज़ और QR अपलोड पॉपअप खोलें'],
+  ['Open documents popup', 'दस्तावेज़ पॉपअप खोलें'],
+  ['Show Documents or QR Upload with Phone', 'दस्तावेज़ या फ़ोन QR अपलोड दिखाएं'],
+  ['Hide Phone QR', 'फ़ोन QR छुपाएं'],
+  ['Please proceed to', 'कृपया जाएँ'],
+  ['Price Packages', 'मूल्य पैकेज'],
+  ['Price Tag', 'मूल्य टैग'],
+  ['Price Tag *', 'मूल्य टैग *'],
+  ['Priority Boost', 'प्राथमिकता वृद्धि'],
+  ['QUICK DOCTOR PRICE TAG CUSTOMIZER', 'त्वरित डॉक्टर शुल्क कस्टमाइज़र'],
+  ['QWEN DB POPUP', 'Qwen डेटाबेस चैट'],
+  ['OPEN', 'खोलें'],
+  ['RDB / CSV Changes', 'RDB / CSV बदलाव'],
+  ['RDB Manager', 'RDB प्रबंधक'],
+  ['READY', 'तैयार'],
+  ['RECORDED', 'रिकॉर्ड किया गया'],
+  ['REQUIRED', 'आवश्यक'],
+  ['OPTIONAL', 'वैकल्पिक'],
+  ['Room & Shift', 'कमरा और शिफ्ट'],
+  ['Room Number *', 'कमरा नंबर *'],
+  ['Rooms & Fees', 'कमरे और शुल्क'],
+  ['Running CSV Backup & Sync...', 'CSV बैकअप और सिंक चल रहा है...'],
+  ['SCAN PATIENT QR', 'रोगी QR स्कैन करें'],
+  ['SCAN QR TO OPEN THIS DIGITAL RECEIPT', 'यह डिजिटल रसीद खोलने के लिए QR स्कैन करें'],
+  ['Scan QR to open this digital receipt', 'यह डिजिटल रसीद खोलने के लिए QR स्कैन करें'],
+  ['Scan QR to view digital receipt', 'डिजिटल रसीद देखने के लिए QR स्कैन करें'],
+  ['SCANNING & CLASSIFYING...', 'स्कैन और वर्गीकरण हो रहा है...'],
+  ['SEARCH RESULT', 'खोज परिणाम'],
+  ['SEARCHING...', 'खोज रहे हैं...'],
+  ['SEND RECEIPT TO WHATSAPP', 'WHATSAPP पर रसीद भेजें'],
+  ['SENDING WHATSAPP RECEIPT...', 'WhatsApp रसीद भेजी जा रही है...'],
+  ['WHATSAPP RECEIPT SENT', 'WhatsApp रसीद भेजी गई'],
+  ['SEND TO SERVER ->', 'सर्वर पर भेजें →'],
+  ['SENT IN CHAT', 'चैट में भेजा गया'],
+  ['SERVICE PACKAGES & ADD-ON PRICE TAGS', 'सेवा पैकेज और ऐड-ऑन शुल्क'],
+  ['STAFF DESK LOGIN', 'स्टाफ़ डेस्क लॉगिन'],
+  ['LOGIN TO DOCTOR DESK ->', 'डॉक्टर डेस्क पर लॉगिन करें →'],
+  ['LOGIN TO RECEPTION DESK ->', 'रिसेप्शन डेस्क पर लॉगिन करें →'],
+  ['USERNAME (reception or doctor)', 'उपयोगकर्ता नाम (reception या doctor)'],
+  ['PASSWORD (reception or doctor)', 'पासवर्ड (reception या doctor)'],
+  ['reception or doctor', 'reception या doctor'],
+  ['START IDENTITY ->', 'पहचान शुरू करें →'],
+  ['NEXT', 'अगला'],
+  ['MILD (3)', 'हल्का (3)'],
+  ['MODERATE (5)', 'मध्यम (5)'],
+  ['SEVERE (10)', 'गंभीर (10)'],
+  ['NO PAIN (0)', 'कोई दर्द नहीं (0)'],
+  ['NEXT VITAL', 'अगली जांच'],
+  ['SYNC TO CLOUD & BACKUP NOW', 'क्लाउड और बैकअप अभी सिंक करें'],
+  ['SYNCING DATA...', 'डेटा सिंक हो रहा है...'],
+  ['Syncing...', 'सिंक हो रहा है...'],
+  ['SYNCING...', 'सिंक हो रहा है...'],
+  ['SYNC CLOUD', 'क्लाउड सिंक'],
+  ['Sync Cloud', 'क्लाउड सिंक'],
+  ['Sync CSVs', 'CSV सिंक करें'],
+  ['Supabase Bidirectional Sync', 'Supabase दो-तरफ़ा सिंक'],
+  ['Trigger Full CSV Backup & Supabase Sync', 'पूर्ण CSV बैकअप और Supabase सिंक चलाएं'],
+  ['Save', 'सहेजें'],
+  ['Saving...', 'सहेज रहे हैं...'],
+  ['Save & Done', 'सहेजें और पूर्ण करें'],
+  ['Save CSV & Sync Live', 'CSV सहेजें और लाइव सिंक करें'],
+  ['Save Category', 'श्रेणी सहेजें'],
+  ['Save Price Tag', 'मूल्य टैग सहेजें'],
+  ['Save to CSV', 'CSV में सहेजें'],
+  ['Search audit logs...', 'ऑडिट लॉग खोजें...'],
+  ['Search by ID, Name, Phone...', 'आईडी, नाम या फ़ोन से खोजें...'],
+  ['Search doctors by name, specialty, room...', 'नाम, विशेषज्ञता या कमरे से डॉक्टर खोजें...'],
+  ['Search files by name...', 'फ़ाइल नाम से खोजें...'],
+  ['Search history by token, name, phone...', 'टोकन, नाम या फ़ोन से इतिहास खोजें...'],
+  ['Select', 'चुनें'],
+  ['Send User PDF', 'यूज़र PDF भेजें'],
+  ['Sending...', 'भेज रहे हैं...'],
+  ['Shift Schedule', 'शिफ्ट समय-सारणी'],
+  ['Shortcut label (e.g. Shift Reports)', 'शॉर्टकट लेबल (जैसे Shift Reports)'],
+  ['Show', 'दिखाएं'],
+  ['Hide', 'छुपाएं'],
+  ['Show Token', 'टोकन दिखाएं'],
+  ['Hide Token', 'टोकन छुपाएं'],
+  ['Sign Out Doctor', 'डॉक्टर साइन आउट'],
+  ['Sign Out Doctor Desk', 'डॉक्टर डेस्क साइन आउट'],
+  ['Sign Out Receptionist', 'रिसेप्शनिस्ट साइन आउट'],
+  ['Sign Out Receptionist (Restore Normal AI Chat)', 'रिसेप्शनिस्ट साइन आउट (सामान्य AI चैट बहाल करें)'],
+  ['Sign out Doctor Desk session', 'डॉक्टर डेस्क सत्र साइन आउट करें'],
+  ['Sign out Receptionist and restore normal user AI voice chat', 'रिसेप्शनिस्ट साइन आउट करें और सामान्य वॉइस AI चैट बहाल करें'],
+  ['Sign out Receptionist and restore normal user Voice AI chat', 'रिसेप्शनिस्ट साइन आउट करें और सामान्य वॉइस AI चैट बहाल करें'],
+  ['Sign out Receptionist and return AI chat to normal user mode', 'रिसेप्शनिस्ट साइन आउट करें और AI चैट को सामान्य उपयोगकर्ता मोड में लौटाएं'],
+  ['Size', 'आकार'],
+  ['Skip', 'छोड़ें'],
+  ['Specialty', 'विशेषज्ञता'],
+  ['Specialty *', 'विशेषज्ञता *'],
+  ['Stage / Token', 'चरण / टोकन'],
+  ['Status / Sync', 'स्थिति / सिंक'],
+  ['Status Changes', 'स्थिति बदलाव'],
+  ['Step 5: Record Vitals', 'चरण 5: स्वास्थ्य जांच दर्ज करें'],
+  ['TAP ANYWHERE TO TALK', 'बोलने के लिए कहीं भी टैप करें'],
+  ['TAP BOX TO UPLOAD DOCUMENT', 'दस्तावेज़ अपलोड करने के लिए बॉक्स टैप करें'],
+  ['UPLOAD FILE', 'फ़ाइल अपलोड करें'],
+  ['UPLOADING TO DATABASE', 'डेटाबेस में अपलोड हो रहा है'],
+  ['Writing ticket record to SQLite & Cloud database cluster in real time', 'SQLite और क्लाउड डेटाबेस में टिकट रिकॉर्ड रीयल-टाइम में सहेजा जा रहा है'],
+  ['TRACKING', 'ट्रैकिंग'],
+  ['TRACKING...', 'ट्रैकिंग...'],
+  ['Tap to turn tracking OFF', 'ट्रैकिंग बंद करने के लिए टैप करें'],
+  ['Tap to turn tracking ON', 'ट्रैकिंग चालू करने के लिए टैप करें'],
+  ['Turn hand tracking off', 'हाथ ट्रैकिंग बंद करें'],
+  ['Turn hand tracking on', 'हाथ ट्रैकिंग चालू करें'],
+  ['Tap to start voice recognition', 'वॉइस पहचान शुरू करने के लिए टैप करें'],
+  ['Website Language', 'वेबसाइट की भाषा'],
+  ['Wait', 'प्रतीक्षा'],
+  ['WAIT', 'प्रतीक्षा'],
+  ['Wait Time', 'प्रतीक्षा समय'],
+  ['Waiting for next patient', 'अगले रोगी की प्रतीक्षा हो रही है'],
+  ['The next token will appear here', 'अगला टोकन यहाँ दिखाई देगा'],
+  ['Word Detected:', 'पहचाना गया शब्द:'],
+  ['Total Doctors', 'कुल डॉक्टर'],
+  ['Total Patients Registered', 'कुल पंजीकृत रोगी'],
+  ['Token #', 'टोकन #'],
+  ['Token & Time', 'टोकन और समय'],
+  ['Token Prefix Code *', 'टोकन प्रीफ़िक्स कोड *'],
+  ['Title *', 'शीर्षक *'],
+  ['Timestamp', 'समय'],
+  ['Unassigned / Duty', 'ड्यूटी पर / असाइन नहीं'],
+  ['Upload new file(s) and replace all previously attached documents', 'नई फ़ाइल अपलोड करें और पिछले दस्तावेज़ बदलें'],
+  ['Uploaded', 'अपलोड हुआ'],
+  ['Uploading & Parsing...', 'अपलोड और विश्लेषण हो रहा है...'],
+  ['User PDF', 'रोगी PDF'],
+  ['VISIT VERIFIED BY DOCTOR', 'डॉक्टर द्वारा मुलाक़ात सत्यापित'],
+  ['Verification failed', 'सत्यापन विफल'],
+  ['Selected Clinic', 'चयनित क्लिनिक'],
+  ['Kiosk / Diagnostics', 'कियोस्क / जांच'],
+  ['Department:', 'विभाग:'],
+  ['Date:', 'तिथि:'],
+  ['Doctor:', 'डॉक्टर:'],
+  ['Clinic:', 'क्लिनिक:'],
+  ['Diagnosis:', 'निदान:'],
+  ['Rx:', 'दवाइयां (Rx):'],
+  ['Notes:', 'नोट्स:'],
+  ['Symptoms:', 'लक्षण:'],
+  ['Meds:', 'दवाइयां:'],
+  ['Medications:', 'दवाइयां:'],
+  ['Vitals:', 'जांच माप:'],
+  ['Extra Notes:', 'अतिरिक्त नोट्स:'],
+  ['PRESCRIPTION (Rx)', 'नुस्खा (Rx)'],
+  ['SELECTED PATIENT', 'चयनित रोगी'],
+  ['NEXT IN QUEUE', 'कतार में अगला'],
+  ['Patient Present (In Consultation)', 'रोगी उपस्थित (परामर्श में)'],
+  ['Mark Present', 'उपस्थित चिह्नित करें'],
+  ['ALL HOSPITAL PATIENTS', 'अस्पताल के सभी रोगी'],
+  ['UPCOMING QUEUE', 'आगामी कतार'],
+  ['EXPAND QUEUE', 'कतार फैलाएं'],
+  ['CONTRACT QUEUE', 'कतार संक्षिप्त करें'],
+  ['My Doctor Queue', 'मेरी डॉक्टर कतार'],
+  ['Show All Patients (All Doctors)', 'सभी रोगी दिखाएं (सभी डॉक्टर)'],
+  ['My Patients Only', 'केवल मेरे रोगी'],
+  ['Profile', 'प्रोफ़ाइल'],
+  ['STAR MENU', 'स्टार मेनू'],
+  ['Doctor Star Menu', 'डॉक्टर स्टार मेनू'],
+  ['Star Menu', 'स्टार मेनू'],
+  ['Desk locked while marked ABSENT', 'अनुपस्थित चिह्नित होने पर डेस्क लॉक है'],
+  ['Currently PRESENT — click to mark ABSENT', 'अभी उपस्थित — अनुपस्थित चिह्नित करने के लिए क्लिक करें'],
+  ['Marked ABSENT — click to mark PRESENT and unlock desk', 'अनुपस्थित चिह्नित — उपस्थित करने और डेस्क खोलने के लिए क्लिक करें'],
+  ['GENERATE UPGRADED RECEIPT', 'अपग्रेडेड रसीद बनाएं'],
+  ['GENERATING UPGRADED RECEIPT...', 'अपग्रेडेड रसीद बन रही है...'],
+  ['ALIGN RECEIPT QR IN SQUARE', 'वर्ग के भीतर रसीद QR रखें'],
+  ['VERIFYING QR...', 'QR सत्यापित हो रहा है...'],
+  ['PRESENT (On Duty)', 'उपस्थित (ड्यूटी पर)'],
+  ['ABSENT (Locked)', 'अनुपस्थित (लॉक)'],
+  ['Active Shift', 'सक्रिय शिफ्ट'],
+  ['Not Logged', 'लॉगिन नहीं'],
+  ['Offline Mode', 'ऑफ़लाइन मोड'],
+  ['Doctor Qwen Assistant Overlay', 'डॉक्टर Qwen सहायक पैनल'],
+  ['Re-analyze patient & queue', 'रोगी और कतार का पुनः विश्लेषण करें'],
+  ['Minimize Qwen overlay', 'Qwen पैनल छोटा करें'],
+  ['Talk to Qwen in real time', 'रियल-टाइम में Qwen से बात करें'],
+  ['Stop listening', 'सुनना बंद करें'],
+  ['Receptionist Qwen Mini DB Chat', 'रिसेप्शनिस्ट Qwen मिनी DB चैट'],
+  ['Target: API & Keys Vault', 'लक्ष्य: API और कुंजी वॉल्ट'],
+  ['Target: Doctor Timetables', 'लक्ष्य: डॉक्टर समय-सारणी'],
+  ['Target: File Manager', 'लक्ष्य: फ़ाइल प्रबंधक'],
+  ['Target: History & Audit Log', 'लक्ष्य: इतिहास और ऑडिट लॉग'],
+  ['Target: Live Queue & Sync', 'लक्ष्य: लाइव कतार और सिंक'],
+  ['Target: Offline Backup', 'लक्ष्य: ऑफ़लाइन बैकअप'],
+  ['Target: RDB Manager', 'लक्ष्य: RDB प्रबंधक'],
+  ['Target: Scan QR', 'लक्ष्य: QR स्कैन'],
+  ['Target: Staff Logins', 'लक्ष्य: स्टाफ़ लॉगिन'],
+  ['Target: Auto-Detect Schema', 'लक्ष्य: ऑटो-डिटेक्ट स्कीमा'],
+  ['Target: Categories (departments.csv)', 'लक्ष्य: श्रेणियां (departments.csv)'],
+  ['Target: Doctors (doctors.csv)', 'लक्ष्य: डॉक्टर (doctors.csv)'],
+  ['Target: Price Packages (combos.csv)', 'लक्ष्य: मूल्य पैकेज (combos.csv)'],
+  ['Target: Keep As Custom CSV', 'लक्ष्य: कस्टम CSV के रूप में रखें'],
+  ['Diagnostics', 'डायग्नोस्टिक्स'],
+  ['Document loaded', 'दस्तावेज़ लोड हुआ'],
+  ['Documents', 'दस्तावेज़'],
+  ['Documents and QR Upload', 'दस्तावेज़ और QR अपलोड'],
+  ['No files found in this category.', 'इस श्रेणी में कोई फ़ाइल नहीं मिली।'],
+  ['DID YOU SAY SOMETHING? SHOULD WE CONTINUE?', 'क्या आपने कुछ कहा? क्या हम आगे बढ़ें?'],
+  ['FACE DETECTED • SHOULD I HELP YOU REGISTER?', 'चेहरा पहचाना गया • क्या मैं पंजीकरण में मदद करूं?'],
+  ['PLEASE WAIT UNTIL AI FINISHES', 'कृपया AI के पूरा होने तक प्रतीक्षा करें'],
+  ['REKOV Awake System', 'REKOV अवेक सिस्टम'],
+  ['Close QR Scanner', 'QR स्कैनर बंद करें'],
+  ['Close Doctor Profile', 'डॉक्टर प्रोफ़ाइल बंद करें'],
+  ['Or type Ticket / Token...', 'या टिकट / टोकन लिखें...'],
+  ['Item description', 'आइटम विवरण'],
+  ['API tokens are hidden — restricted to Receptionist desk only.', 'API टोकन छिपे हुए हैं — केवल रिसेप्शनिस्ट डेस्क के लिए सीमित।'],
+  ['Test Token with Hugging Face API', 'Hugging Face API से टोकन जांचें'],
+  ['Requeue', 'फिर से कतार में लगाएं'],
+  ['Del', 'हटाएं'],
+  ['Reveal', 'दिखाएं'],
+  ['ENABLED — Auto-sending QR Alerts', 'सक्रिय — QR अलर्ट स्वतः भेजे जा रहे हैं'],
+  ['DISABLED', 'निष्क्रिय'],
+  ['EMPTY', 'खाली'],
+];
+
+const HI_DYNAMIC_STATUS: Record<string, string> = {
+  WAITING: 'प्रतीक्षा में',
+  CALLED: 'बुलाया गया',
+  IN_CONSULTATION: 'परामर्श में',
+  'IN CONSULTATION': 'परामर्श में',
+  COMPLETED: 'पूर्ण',
+  SKIPPED: 'छोड़ा गया',
+  REJECTED: 'अस्वीकृत',
+  CANCELLED: 'रद्द',
+  ARRIVED: 'उपस्थित',
+  ONLINE: 'ऑनलाइन',
+  DEGRADED: 'धीमा / आंशिक',
+  OFFLINE: 'ऑफ़लाइन',
+  LIVE: 'लाइव',
+  STANDBY: 'स्टैंडबाय',
+  CONNECTED: 'कनेक्टेड',
+};
+
 // Build fast lowercase lookup tables per language (Jharkhand languages inherit Hindi terms cleanly for extended UI text)
 const PHRASE_MAPS: Partial<Record<Language, Map<string, string>>> = {};
 
@@ -944,6 +1500,14 @@ for (const opt of SUPPORTED_LANGUAGES) {
       map.set(enPhrase.trim().toLowerCase(), translated);
     }
   }
+  if (opt.code === 'HI' || fallbackLang === 'HI') {
+    for (const [enPhrase, hiPhrase] of HINDI_EXTENDED_PHRASES) {
+      const key = enPhrase.trim().toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, hiPhrase);
+      }
+    }
+  }
   PHRASE_MAPS[opt.code] = map;
 }
 
@@ -957,33 +1521,111 @@ export function translateUiPhrase(raw: string, lang: Language): string | null {
   if (!dict) return null;
 
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 140) return null;
+  if (!trimmed || trimmed.length > 1200) return null;
+  const leadWs = raw.slice(0, raw.indexOf(trimmed[0]));
+  const trailWs = raw.slice(raw.lastIndexOf(trimmed[trimmed.length - 1]) + 1);
+  const norm = trimmed.replace(/\s+/g, ' ');
 
-  // Match optional directional decorations like "<- HOME", "CONTINUE ->", "[ GO HOME ]", "◎ Status Check", "Location:"
-  const m = trimmed.match(/^((?:\[|<-|->|→|◀|▶|◉|◈|◎|◍|▣|✓|\[OK\]|\[INFO\])?\s*)(.*?)(\s*(?:\]|<-|->|→|:|\.\.\.)?)$/);
-  if (!m) return null;
-  const [, prefix, core, suffix] = m;
-  if (!core) return null;
-
-  const exact = dict.get(core.trim().toLowerCase());
-  if (exact) {
-    const leadWs = raw.slice(0, raw.indexOf(trimmed[0]));
-    const trailWs = raw.slice(raw.lastIndexOf(trimmed[trimmed.length - 1]) + 1);
-    return `${leadWs}${prefix}${exact}${suffix}${trailWs}`;
+  // 1. Exact full match first (preserves exact punctuation like `[GUIDE] English Instructions`)
+  const fullExact = dict.get(norm.toLowerCase());
+  if (fullExact) {
+    return `${leadWs}${fullExact}${trailWs}`;
   }
 
-  // Templated numeric badges like "0 Selected" / "Diagnostic Add-ons (0)"
-  const selMatch = core.match(/^(\d+)\s+Selected$/i);
+  // 2. Match optional directional/bullet decorations like "<- HOME", "CONTINUE ->", "[ GO HOME ]", "◎ Status Check", "Location:"
+  const m = norm.match(/^((?:\[|<-|->|→|←|◀|▶|◉|◈|◎|◍|▣|●|•|✓|★|\[OK\]|\[INFO\])?\s*)(.*?)(\s*(?:\]|<-|->|→|←|:|\.\.\.)?)$/);
+  if (m) {
+    const [, prefix, core, suffix] = m;
+    if (core) {
+      const exact = dict.get(core.trim().toLowerCase());
+      if (exact) {
+        return `${leadWs}${prefix}${exact}${suffix}${trailWs}`;
+      }
+    }
+  }
+
+  // 3. Templated numeric & dynamic UI patterns
+  const selMatch = norm.match(/^(\d+)\s+Selected$/i);
   if (selMatch) {
-    const num = selMatch[1];
     const lbl = dict.get('selected');
-    if (lbl) return raw.replace(core, `${num} ${lbl}`);
+    if (lbl) return `${leadWs}${selMatch[1]} ${lbl}${trailWs}`;
   }
 
-  const addOnMatch = core.match(/^Diagnostic Add-ons \((\d+)\)$/i);
+  const addOnMatch = norm.match(/^Diagnostic Add-ons \((\d+)\)$/i);
   if (addOnMatch) {
     const base = dict.get('diagnostic add-ons');
-    if (base) return raw.replace(core, `${base} (${addOnMatch[1]})`);
+    if (base) return `${leadWs}${base} (${addOnMatch[1]})${trailWs}`;
+  }
+
+  // Hindi & Jharkhand dynamic UI strings
+  if (lang === 'HI' || lang === 'KVN' || lang === 'HOC' || lang === 'UNW' || lang === 'SAT') {
+    const validQr = norm.match(/^Valid for (\d+:\d+)\s*\(New QR at (\d+:\d+)\)$/i);
+    if (validQr) {
+      return `${leadWs}${validQr[1]} तक मान्य (नया QR ${validQr[2]} पर)${trailWs}`;
+    }
+
+    const dirMatch = norm.match(/^Get live directions to (.+?) or manual step-by-step guidance\.?$/i);
+    if (dirMatch) {
+      return `${leadWs}${dirMatch[1]} का लाइव रास्ता या चरण-दर-चरण मैन्युअल मार्गदर्शन प्राप्त करें।${trailWs}`;
+    }
+
+    const statusSyncMatch = norm.match(/^Status synced:\s*(.+)$/i);
+    if (statusSyncMatch) {
+      const rawSt = statusSyncMatch[1].trim();
+      const trSt = HI_DYNAMIC_STATUS[rawSt.toUpperCase()] || rawSt;
+      return `${leadWs}स्थिति सिंक हुई: ${trSt}${trailWs}`;
+    }
+
+    const upFilesMatch = norm.match(/^Uploaded Files \((\d+)\):?$/i);
+    if (upFilesMatch) {
+      return `${leadWs}अपलोड की गई फ़ाइलें (${upFilesMatch[1]}):${trailWs}`;
+    }
+
+    const upgPdfMatch = norm.match(/^DOWNLOAD UPGRADED PDF \(v(\d+)\)$/i);
+    if (upgPdfMatch) {
+      return `${leadWs}अपग्रेडेड PDF डाउनलोड करें (v${upgPdfMatch[1]})${trailWs}`;
+    }
+
+    const recNoteMatch = norm.match(/^recording note \(([^)]+)\)$/i);
+    if (recNoteMatch) {
+      return `${leadWs}वॉइस नोट रिकॉर्ड हो रहा है (${recNoteMatch[1]})${trailWs}`;
+    }
+
+    const procTimeMatch = norm.match(/^processing \(([^)]+)\)\.\.\.$/i);
+    if (procTimeMatch) {
+      return `${leadWs}प्रोसेसिंग (${procTimeMatch[1]})...${trailWs}`;
+    }
+
+    const awakeIntervalMatch = norm.match(/^Sends keep-alive packets every (.+?), automatically\.$/i);
+    if (awakeIntervalMatch) {
+      return `${leadWs}हर ${awakeIntervalMatch[1].replace(/\bminutes?\b/i, 'मिनट')} में स्वचालित रूप से कीप-अलाइव पैकेट भेजता है।${trailWs}`;
+    }
+
+    const sinceMatch = norm.match(/^since (.+)$/i);
+    if (sinceMatch) {
+      return `${leadWs}प्रारंभ: ${sinceMatch[1]}${trailWs}`;
+    }
+
+    const daemonLineMatch = norm.match(/^(AWAKE DAEMON LIVE|DAEMON STANDBY)\s*·\s*(.+)$/i);
+    if (daemonLineMatch) {
+      const left = daemonLineMatch[1].toUpperCase() === 'AWAKE DAEMON LIVE' ? 'अवेक सिस्टम सक्रिय' : 'सिस्टम स्टैंडबाय';
+      return `${leadWs}${left} · ${daemonLineMatch[2]}${trailWs}`;
+    }
+
+    const minsMatch = norm.match(/^~?(\d+)\s*(mins?|m)$/i);
+    if (minsMatch) {
+      return `${leadWs}~${minsMatch[1]} मिनट${trailWs}`;
+    }
+
+    const waitMinsMatch = norm.match(/^(Est\.\s*Wait|Wait|Wait Time):?\s*~?(\d+)\s*(mins?|m)$/i);
+    if (waitMinsMatch) {
+      return `${leadWs}अनुमानित प्रतीक्षा: ~${waitMinsMatch[2]} मिनट${trailWs}`;
+    }
+
+    const callCntMatch = norm.match(/^CALL (\d+\/\d+)(\s*·\s*PROMOTED)?$/i);
+    if (callCntMatch) {
+      return `${leadWs}कॉल ${callCntMatch[1]}${callCntMatch[2] ? ' · प्राथमिकता प्राप्त' : ''}${trailWs}`;
+    }
   }
 
   return null;

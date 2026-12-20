@@ -318,8 +318,8 @@ export const ReceptionistTicketDocsModal: FC<ReceptionistTicketDocsModalProps> =
             <div className="rmd-card-elevated" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', gap: 12 }}>
               <div className="rmd-badge rmd-badge-green">Phone QR Upload</div>
               {uploadUrl && (
-                <div style={{ background: '#EDF4EF', padding: 12, borderRadius: 10 }}>
-                  <QRCodeSVG value={uploadUrl} size={164} fgColor="#000000" bgColor="#EDF4EF" />
+                <div style={{ background: '#FFFFFF', padding: 12, borderRadius: 4 }}>
+                  <QRCodeSVG value={uploadUrl} size={164} fgColor="#000000" bgColor="#FFFFFF" />
                 </div>
               )}
               <p className="rmd-muted" style={{ fontSize: 12 }}>

@@ -31,14 +31,14 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     // 1. Check localStorage for user preference
-    const saved = localStorage.getItem('MediVERSE_currency') as Currency | null;
+    const saved = localStorage.getItem('REKOV_currency') as Currency | null;
     if (saved && SYMBOL_MAP[saved]) {
       // If the saved value is an old USD default, reset it to INR unless user explicitly picked it
       setCurrencyState(saved);
     } else {
       // Default to INR
       setCurrencyState('INR');
-      localStorage.setItem('MediVERSE_currency', 'INR');
+      localStorage.setItem('REKOV_currency', 'INR');
     }
 
     // 2. Fetch from backend
@@ -49,7 +49,7 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
       .then(d => {
         if (d.currency && SYMBOL_MAP[d.currency as Currency]) {
           setCurrencyState(d.currency as Currency);
-          localStorage.setItem('MediVERSE_currency', d.currency);
+          localStorage.setItem('REKOV_currency', d.currency);
         }
       })
       .catch(() => {});
@@ -58,7 +58,7 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
   const setCurrency = (newCurrency: Currency) => {
     if (!SYMBOL_MAP[newCurrency]) return;
     setCurrencyState(newCurrency);
-    localStorage.setItem('MediVERSE_currency', newCurrency);
+    localStorage.setItem('REKOV_currency', newCurrency);
 
     const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || `${origin}/api/v1`;

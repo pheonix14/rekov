@@ -303,7 +303,7 @@ export default function DoctorAiChatModal({
         data-testid="doctor-ai-chat-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="Ask Assistant"
+        aria-label="Ask Agent"
         onClick={(e) => e.stopPropagation()}
         className="rmd-copilot-popup"
       >
@@ -324,7 +324,7 @@ export default function DoctorAiChatModal({
             </span>
             <div style={{ minWidth: 0, flex: 1 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <h3 className="rmd-section-heading">Ask Assistant</h3>
+                <h3 className="rmd-section-heading">Ask Agent</h3>
                 <span className="rmd-badge rmd-badge-green rmd-num">
                   {attachedDocs.length} doc{attachedDocs.length === 1 ? '' : 's'}
                 </span>
@@ -370,7 +370,7 @@ export default function DoctorAiChatModal({
                   {
                     id: `ai_clear_${Date.now()}`,
                     role: 'assistant',
-                    content: 'Chat cleared. Ask Assistant about this patient, attached documents, or queue.',
+                    content: 'Chat cleared. Ask Agent about this patient, attached documents, or queue.',
                     backend: activeBackend,
                     timestamp: nowTimeLabel(),
                   },
@@ -390,7 +390,7 @@ export default function DoctorAiChatModal({
             >
               {isLoading ? <Spinner size="xs" label="Refreshing" /> : <RefreshCw size={14} strokeWidth={1.6} />}
             </button>
-            <button type="button" onClick={onClose} className="rmd-icon-btn" aria-label="Close Ask Assistant">
+            <button type="button" onClick={onClose} className="rmd-icon-btn" aria-label="Close Ask Agent">
               <X size={16} strokeWidth={1.7} />
             </button>
           </div>

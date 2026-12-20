@@ -1,48 +1,53 @@
-/* Strict Dark Forest Green & Black Material Design 3 tokens for rekovMD */
+/* MediVERSE (http://localhost:3000/) & XTREME Command Center Design System for rekovMD */
 :root {
-  /* Layered black to deep forest pine surfaces */
+  /* Pure obsidian pitch-black surfaces with crisp hairlines */
   --md-bg-canvas: #000000;
-  --md-surface-rail: #050806;
-  --md-surface-card: #090F0B;
-  --md-surface-elevated: #0E1712;
-  --md-surface-hover: #132018;
+  --md-surface-rail: #000000;
+  --md-surface-card: rgba(14, 15, 20, 0.94);
+  --md-surface-elevated: rgba(18, 19, 26, 0.92);
+  --md-surface-hover: rgba(28, 29, 38, 0.96);
 
-  /* 1px translucent hairline edges & top specular bevel (no loud outer glow) */
-  --md-outline: rgba(110, 231, 183, 0.11);
-  --md-outline-strong: rgba(110, 231, 183, 0.22);
-  --md-border-subtle: rgba(255, 255, 255, 0.06);
-  --md-highlight-top: inset 0 1px 0 rgba(167, 243, 208, 0.06);
-  --md-focus-ring: #198043;
+  /* Crisp structural white/slate hairlines + subtle top bevel */
+  --md-outline: rgba(255, 255, 255, 0.14);
+  --md-outline-strong: rgba(255, 255, 255, 0.24);
+  --md-border-subtle: rgba(255, 255, 255, 0.08);
+  --md-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --md-focus-ring: #D91636;
 
-  /* Rich Dark Green accent scale (WCAG AA >= 4.5:1: #ECFDF5 on #146C38 = 6.17:1) */
-  --md-primary: #146C38;
-  --md-primary-hover: #198043;
-  --md-primary-border: #238636;
-  --md-on-primary: #ECFDF5;
-  --md-primary-container: #0B2617;
-  --md-on-primary-container: #6EE7B7;
-  --md-dot-live: #10B981;
-  --md-ambient-wash: radial-gradient(ellipse 80% 42% at 50% -10%, rgba(20, 108, 56, 0.18), transparent 72%);
+  /* MediVERSE Crimson + XTREME Telemetry palette */
+  --c1: #D91636;
+  --c2: #0AFFEA;
+  --md-primary: #D91636;
+  --md-primary-hover: #E81D3F;
+  --md-primary-border: rgba(217, 22, 54, 0.52);
+  --md-on-primary: #FFFFFF;
+  --md-primary-container: rgba(217, 22, 54, 0.14);
+  --md-on-primary-container: #FF4D6D;
+  --md-dot-live: #4ADE80;
+  --md-accent-cyan: #0AFFEA;
+  --md-ambient-wash: radial-gradient(ellipse 80% 42% at 50% -10%, rgba(217, 22, 54, 0.14), transparent 72%);
 
-  /* High-contrast neutral ink (all >= 5.1:1 across dark surfaces) */
-  --md-text-primary: #EDF4EF;
-  --md-text-secondary: #9BB0A3;
-  --md-text-muted: #879D8F;
+  /* High-contrast monochrome ink hierarchy */
+  --md-text-primary: #FFFFFF;
+  --md-text-secondary: rgba(255, 255, 255, 0.78);
+  --md-text-muted: rgba(255, 255, 255, 0.56);
 
-  /* Monochrome muted / absent states paired with text & icon */
-  --md-muted-badge-bg: #111613;
-  --md-muted-badge-border: #394A40;
-  --md-muted-badge-text: #D7E0DA;
+  /* Muted & monochrome secondary badges */
+  --md-muted-badge-bg: rgba(18, 19, 26, 0.90);
+  --md-muted-badge-border: rgba(255, 255, 255, 0.20);
+  --md-muted-badge-text: rgba(255, 255, 255, 0.84);
 
-  /* Google Roboto typography & crafted easing curves */
-  --md-font-sans: 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --md-font-mono: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  --md-ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --md-transition: 160ms var(--md-ease);
+  /* MediVERSE / XTREME typography */
+  --md-font-display: 'Bebas Neue', sans-serif;
+  --md-font-serif: 'Playfair Display', serif;
+  --md-font-sans: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+  --md-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --md-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --md-transition: 180ms var(--md-ease);
 
   /* Shell dimensions */
-  --md-topbar-height: 54px;
+  --md-topbar-height: 56px;
   --md-statusbar-height: 30px;
   --md-rail-collapsed: 76px;
-  --md-rail-expanded: 232px;
+  --md-rail-expanded: 236px;
 }

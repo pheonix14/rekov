@@ -284,7 +284,7 @@ def ingest_telegram_document(
     department_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Run MediVERSE document scanner metadata extraction and persist the document into
+    Run REKOV document scanner metadata extraction and persist the document into
     `rekov/data/patient_docs/{session_id}/`, SQLite `MobileSession`, and Supabase Storage.
     """
     from app.routers.mobile_session import persist_session_document
@@ -469,7 +469,7 @@ def _deliver_telegram_package(record: Dict[str, Any], client: Optional[TelegramB
 
     photo_path = card_path if (card_path and Path(card_path).is_file()) else qr_path
     if photo_path and Path(photo_path).is_file():
-        qr_caption = f"MediVERSE Check-In Receipt — Token **{token}**" + (f" | Reg **#{reg_no}**" if reg_no else "")
+        qr_caption = f"REKOV Check-In Receipt — Token **{token}**" + (f" | Reg **#{reg_no}**" if reg_no else "")
         sent_results.append({"type": "receipt_card", **tg.send_photo(chat_id, photo_path, caption=qr_caption)})
 
     if pdf_path and Path(pdf_path).is_file():
@@ -478,13 +478,13 @@ def _deliver_telegram_package(record: Dict[str, Any], client: Optional[TelegramB
             **tg.send_document(
                 chat_id,
                 pdf_path,
-                filename=f"MediVERSE_Receipt_{token or 'visit'}.pdf",
+                filename=f"REKOV_Receipt_{token or 'visit'}.pdf",
                 caption=f"Digital Consultation Receipt PDF ({token})",
             ),
         })
 
     if not sent_results:
-        fallback_txt = str(record.get("summary_text") or f"MediVERSE Registration Confirmed: Token {token} (Ref #{reg_no})")
+        fallback_txt = str(record.get("summary_text") or f"REKOV Registration Confirmed: Token {token} (Ref #{reg_no})")
         sent_results.append({"type": "text", **tg.send_message(chat_id, fallback_txt)})
 
     ok_count = sum(1 for r in sent_results if r.get("ok"))

@@ -87,9 +87,9 @@ def _banner():
     except Exception:
         pass
     print()
-    lang_line = _lang_badge() + dim(f"  {LM.active.upper()} / MediVERSE Kiosk (CLI)")
+    lang_line = _lang_badge() + dim(f"  {LM.active.upper()} / REKOV Kiosk (CLI)")
     print(teal("  +------------------------------------------------------------+"))
-    print(teal("  |") + white("   REKOV MediVERSE  --  Express Kiosk Check-In (CLI)      ") + teal("|"))
+    print(teal("  |") + white("   REKOV  --  Express Kiosk Check-In (CLI)      ") + teal("|"))
     print(teal("  +------------------------------------------------------------+"))
     print()
     print(lang_line)

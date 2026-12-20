@@ -28,6 +28,15 @@ function copyHtmlShell() {
     fs.mkdirSync(DIST_DIR, { recursive: true });
     fs.copyFileSync(srcHtml, dstHtml);
   }
+  const assetsDir = path.join(WEB_DIR, 'assets');
+  if (fs.existsSync(assetsDir)) {
+    for (const fileName of fs.readdirSync(assetsDir)) {
+      const srcAsset = path.join(assetsDir, fileName);
+      if (fs.statSync(srcAsset).isFile()) {
+        fs.copyFileSync(srcAsset, path.join(DIST_DIR, fileName));
+      }
+    }
+  }
 }
 
 export function getBuildOptions({ serve = false } = {}) {

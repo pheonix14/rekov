@@ -99,11 +99,11 @@ const MAX_POINTER_SPEED = 2.5;
 const DEFAULT_GESTURE_SENSITIVITY = 1.0;
 const MIN_GESTURE_SENSITIVITY = 0.3;
 const MAX_GESTURE_SENSITIVITY = 2.0;
-const GESTURE_STORAGE_KEY = 'MediVERSE_gesture_enabled';
-const ADVANCE_GESTURE_STORAGE_KEY = 'MediVERSE_advance_gesture';
-const PROXIMITY_STORAGE_KEY = 'MediVERSE_advance_gesture_distance';
-const POINTER_SPEED_STORAGE_KEY = 'MediVERSE_gesture_speed';
-const GESTURE_SENSITIVITY_STORAGE_KEY = 'MediVERSE_gesture_sensitivity';
+const GESTURE_STORAGE_KEY = 'REKOV_gesture_enabled';
+const ADVANCE_GESTURE_STORAGE_KEY = 'REKOV_advance_gesture';
+const PROXIMITY_STORAGE_KEY = 'REKOV_advance_gesture_distance';
+const POINTER_SPEED_STORAGE_KEY = 'REKOV_gesture_speed';
+const GESTURE_SENSITIVITY_STORAGE_KEY = 'REKOV_gesture_sensitivity';
 
 function lowPassAlpha(cutoffHz: number, dtSec: number): number {
   const tau = 1 / (2 * Math.PI * cutoffHz);
@@ -228,7 +228,7 @@ function resolveInteractiveElement(el: Element | null): HTMLElement | null {
       cur.classList.contains('kb-key') ||
       cur.classList.contains('fb-calc-key') ||
       cur.classList.contains('abha-card-btn') ||
-      cur.classList.contains('MediVERSE-card') ||
+      cur.classList.contains('REKOV-card') ||
       cur.getAttribute('data-interactive') === 'true';
 
     let hasPointerCursor = false;

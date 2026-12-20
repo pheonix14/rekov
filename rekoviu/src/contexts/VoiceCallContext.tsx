@@ -259,6 +259,11 @@ function matchesThreeWordPhrase(txt: string): boolean {
   return yesLikes >= 2;
 }
 
+function isReceptionistSession(_pathname?: string | null): boolean {
+  // Staff portals live separately at /rekovmd/; patient kiosk must never be muted by /rekovmd/ localStorage.
+  return false;
+}
+
 export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const pathname = usePathname();
   const { hasFace } = useGesture();
@@ -274,13 +279,36 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [isHearingUser, setIsHearingUser] = useState<boolean>(false);
   const [micLevel, setMicLevel] = useState<number>(0);
   const [micMode, setMicMode] = useState<MicMode>('browser_ws');
+  const defaultSpeechLangForUi = (): SpeechLang => {
+    if (typeof window !== 'undefined') {
+      try {
+        if (localStorage.getItem('rekov_lang') === 'HI') return 'hi-IN';
+      } catch {}
+    }
+    return 'en-IN';
+  };
   const [speechLang, setSpeechLangState] = useState<SpeechLang>('en-IN');
+  const speechLangRef = useRef<SpeechLang>('en-IN');
+
+  useEffect(() => {
+    const initial = defaultSpeechLangForUi();
+    setSpeechLangState(initial);
+    speechLangRef.current = initial;
+    if (typeof window === 'undefined') return;
+    const onSyncSpeech = (e: Event) => {
+      const next = (e as CustomEvent)?.detail as SpeechLang | undefined;
+      if (!next) return;
+      setSpeechLangState(next);
+      speechLangRef.current = next;
+    };
+    window.addEventListener('rekov-sync-speech-lang', onSyncSpeech as EventListener);
+    return () => window.removeEventListener('rekov-sync-speech-lang', onSyncSpeech as EventListener);
+  }, []);
   const [micError, setMicError] = useState<string | null>(null);
   const [activeModel, setActiveModel] = useState<string>('Qwen (standby)');
   const [intakeStage, setIntakeStageState] = useState<string>('START');
   const hearingDecayRef = useRef<any>(null);
   const sttWatchdogRef = useRef<any>(null);
-  const speechLangRef = useRef<SpeechLang>('en-IN');
   const intakeStageRef = useRef<string>('START');
 
   const updateIntakeStage = useCallback((nextStage?: string | null) => {
@@ -364,6 +392,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [updateScreenContext]);
 
   // Mutable refs for safe event/async access
+  const isReceptionistRef = useRef<boolean>(false);
   const isCallActiveRef = useRef<boolean>(false);
   const listen247Ref = useRef<boolean>(false);
   const phraseGatePendingRef = useRef<boolean>(false);
@@ -439,11 +468,11 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
-      sessionStorage.removeItem('mediverse_voice_session_id');
-      sessionStorage.removeItem('mediverse_voice_messages');
-      sessionStorage.removeItem('mediverse_voice_ticket');
-      localStorage.removeItem('mediverse_speech_lang');
-      localStorage.removeItem('mediverse_speech_lang_manual');
+      sessionStorage.removeItem('rekov_voice_session_id');
+      sessionStorage.removeItem('rekov_voice_messages');
+      sessionStorage.removeItem('rekov_voice_ticket');
+      localStorage.removeItem('rekov_speech_lang');
+      localStorage.removeItem('rekov_speech_lang_manual');
     } catch {}
 
     const sid = 'call-session-' + Date.now().toString(36) + '-' + Math.random().toString(36).substring(2, 8);
@@ -455,8 +484,9 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     clientManualStateRef.current = null;
     setManualMode(false);
     setActiveModel('Qwen (standby)');
-    setSpeechLangState('en-IN');
-    speechLangRef.current = 'en-IN';
+    const nextUiSpeechLang = defaultSpeechLangForUi();
+    setSpeechLangState(nextUiSpeechLang);
+    speechLangRef.current = nextUiSpeechLang;
 
     const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const initMsgs: ChatMessage[] = [{ role: 'assistant', content: 'Hi', timestamp: ts }];
@@ -581,6 +611,25 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, []);
 
+  const setSpeechLang = useCallback((lang: SpeechLang) => {
+    setSpeechLangState(lang);
+    speechLangRef.current = lang;
+    if (typeof window !== 'undefined') {
+      try {
+        if (lang === 'hi-IN') {
+          window.dispatchEvent(new CustomEvent('rekov-request-lang', { detail: 'HI' }));
+        } else if (lang === 'en-IN') {
+          window.dispatchEvent(new CustomEvent('rekov-request-lang', { detail: 'EN' }));
+        }
+      } catch {}
+    }
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(JSON.stringify({ type: 'config', lang }));
+      } catch {}
+    }
+  }, []);
+
   const processUserMessage = useCallback(
     async (userText: string) => {
       const cleaned = (userText || '').trim();
@@ -626,7 +675,9 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               quickReplies: stepRes.quick_replies,
             },
           ]);
-          if (stepRes.action === 'BOOK_TICKET' && stepRes.action_data) {
+          if (stepRes.action === 'SET_LANGUAGE' && stepRes.action_data?.speech_lang) {
+            setSpeechLang(stepRes.action_data.speech_lang as SpeechLang);
+          } else if (stepRes.action === 'BOOK_TICKET' && stepRes.action_data) {
             const ticket = stepRes.action_data.ticket || stepRes.action_data;
             setLatestTicket(ticket);
             if (typeof window !== 'undefined') {
@@ -775,7 +826,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
     },
-    [speakAIResponse]
+    [speakAIResponse, setSpeechLang]
   );
 
   const startCallRef = useRef<(options?: { skipGreet?: boolean; afterGate?: boolean }) => void>(() => {});
@@ -947,7 +998,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
     },
-    [speakAIResponse]
+    [speakAIResponse, setSpeechLang]
   );
 
   const endCallRef = useRef<() => void>(() => {});
@@ -963,14 +1014,45 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [cleanupAudioPipeline]
   );
 
+  // Disable and clean up patient Voice AI whenever Receptionist is logged in or on /receptionist
+  useEffect(() => {
+    const syncRoleGuard = () => {
+      const activeRec = isReceptionistSession(pathname);
+      const wasRec = isReceptionistRef.current;
+      isReceptionistRef.current = activeRec;
+      if (activeRec) {
+        setIsCallActive(false);
+        isCallActiveRef.current = false;
+        setIsHearingUser(false);
+        setLiveTranscript('');
+        setCallStatus('MUTED');
+        cancelCurrentTTS();
+        isSpeakingRef.current = false;
+        isProcessingRef.current = false;
+        cleanupAudioPipeline();
+      } else if (wasRec) {
+        setCallStatus(isMutedRef.current ? 'MUTED' : isCallActiveRef.current ? 'STANDBY' : 'IDLE');
+      }
+    };
+
+    syncRoleGuard();
+    if (typeof window === 'undefined') return;
+    window.addEventListener('storage', syncRoleGuard);
+    window.addEventListener('rekov-role-change', syncRoleGuard);
+    return () => {
+      window.removeEventListener('storage', syncRoleGuard);
+      window.removeEventListener('rekov-role-change', syncRoleGuard);
+    };
+  }, [pathname, cleanupAudioPipeline]);
+
   // Sync AI Mode settings; keep Listen 24/7 permanently disabled (Notes-first voice input)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     listen247Ref.current = false;
     setListen247(false);
     try {
-      localStorage.removeItem('MediVERSE_listen_24_7');
-      const savedM = localStorage.getItem('MediVERSE_ai_mode') as 'local' | 'huggingface' | 'simple' | null;
+      localStorage.removeItem('REKOV_listen_24_7');
+      const savedM = localStorage.getItem('REKOV_ai_mode') as 'local' | 'huggingface' | 'simple' | null;
       if (savedM && ['local', 'huggingface', 'simple'].includes(savedM)) setAiMode(savedM);
     } catch {}
 
@@ -981,7 +1063,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       .then(d => {
         if (d?.mode && ['local', 'huggingface', 'simple'].includes(d.mode)) {
           setAiMode(d.mode);
-          try { localStorage.setItem('MediVERSE_ai_mode', d.mode); } catch {}
+          try { localStorage.setItem('REKOV_ai_mode', d.mode); } catch {}
         }
       })
       .catch(() => {});
@@ -990,16 +1072,17 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const m = (e as CustomEvent)?.detail?.mode;
       if (m && ['local', 'huggingface', 'simple'].includes(m)) setAiMode(m);
     };
-    window.addEventListener('mediverse-ai-mode-change', onModeEvent);
+    window.addEventListener('rekov-ai-mode-change', onModeEvent);
     return () => {
-      window.removeEventListener('mediverse-ai-mode-change', onModeEvent);
+      window.removeEventListener('rekov-ai-mode-change', onModeEvent);
     };
   }, []);
 
   // Ensure no background audio stream remains open on mount/unmount
   useEffect(() => {
+    isReceptionistRef.current = isReceptionistSession(pathname);
     cleanupAudioPipeline();
-    setCallStatus('IDLE');
+    setCallStatus(isReceptionistRef.current ? 'MUTED' : 'IDLE');
     return () => {
       cleanupAudioPipeline();
     };
@@ -1022,6 +1105,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const startCall = useCallback((options?: { skipGreet?: boolean; afterGate?: boolean }) => {
+    if (isReceptionistRef.current || isReceptionistSession(pathname)) return;
     setIsCallActive(true);
     isCallActiveRef.current = true;
     setCallStatus(isMutedRef.current ? 'MUTED' : 'STANDBY');
@@ -1193,16 +1277,6 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     await processUserMessage(text);
   };
 
-  const setSpeechLang = useCallback((lang: SpeechLang) => {
-    setSpeechLangState(lang);
-    speechLangRef.current = lang;
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      try {
-        wsRef.current.send(JSON.stringify({ type: 'config', lang }));
-      } catch {}
-    }
-  }, []);
-
   const teachSttCorrection = useCallback(
     async (heard: string, corrected: string) => {
       const cleanHeard = (heard || '').trim();
@@ -1292,6 +1366,7 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const startNoteRecording = useCallback(async () => {
     if (typeof window === 'undefined') return;
     if (isRecordingNoteRef.current || isDecodingNoteRef.current) return;
+    if (isReceptionistRef.current || isReceptionistSession(pathname)) return;
 
     const mySeq = ++noteSeqRef.current;
     // Stop any AI TTS playback so note microphone captures clean speech immediately
@@ -1620,17 +1695,18 @@ export const VoiceCallProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     clientManualStateRef.current = null;
     setManualMode(false);
     setActiveModel('Qwen (standby)');
-    setSpeechLangState('en-IN');
-    speechLangRef.current = 'en-IN';
+    const nextUiSpeechLang = defaultSpeechLangForUi();
+    setSpeechLangState(nextUiSpeechLang);
+    speechLangRef.current = nextUiSpeechLang;
     const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const resetMsgs: ChatMessage[] = [{ role: 'assistant', content: 'Hi', timestamp: ts }];
     setMessages(resetMsgs);
     messagesRef.current = resetMsgs;
     if (typeof window !== 'undefined') {
       try {
-        sessionStorage.removeItem('mediverse_voice_session_id');
-        sessionStorage.removeItem('mediverse_voice_messages');
-        sessionStorage.removeItem('mediverse_voice_ticket');
+        sessionStorage.removeItem('rekov_voice_session_id');
+        sessionStorage.removeItem('rekov_voice_messages');
+        sessionStorage.removeItem('rekov_voice_ticket');
       } catch {}
     }
     if (isCallActiveRef.current) {

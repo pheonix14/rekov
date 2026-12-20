@@ -81,6 +81,18 @@ def get_single_ticket(ticket_id: str):
     return t
 
 
+@router.get("/ticket/{ticket_id}/page2")
+def get_single_ticket_page2(ticket_id: str):
+    import sys
+    from pathlib import Path
+
+    _root_dir = str(Path(__file__).resolve().parents[3])
+    if _root_dir not in sys.path:
+        sys.path.append(_root_dir)
+    from rekovMD.doctor.doctor_router import get_doctor_page2
+    return get_doctor_page2(ticket_id)
+
+
 @router.get("/ticket/{ticket_id}/pdf")
 def get_ticket_pdf(ticket_id: str, refresh: bool = False):
     import sys

@@ -101,16 +101,16 @@ export const DigitalTicketCard: React.FC<DigitalTicketCardProps> = ({
         {resolvedQrUrl && (
           <div
             style={{
-              background: '#EDF4EF',
+              background: '#FFFFFF',
               padding: 8,
-              borderRadius: 8,
+              borderRadius: 4,
               border: '1px solid var(--md-outline-strong)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
             }}
           >
-            <QRCodeSVG value={resolvedQrUrl} size={86} fgColor="#000000" bgColor="#EDF4EF" />
+            <QRCodeSVG value={resolvedQrUrl} size={86} fgColor="#000000" bgColor="#FFFFFF" />
           </div>
         )}
       </div>

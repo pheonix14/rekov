@@ -1,11 +1,11 @@
 """
 tgbot/handler.py
 ================
-Full conversational & multimedia Telegram update handler for MediVERSE Hospital.
+Full conversational & multimedia Telegram update handler for REKOV Hospital.
 
 Routes incoming Telegram messages (`text`, slash commands, `contact`, `photo`,
 `document`, `voice`, `audio`) and `callback_query` inline button taps cleanly
-through the shared MediVERSE guided intake & triage engine, Qwen clinical AI,
+through the shared REKOV guided intake & triage engine, Qwen clinical AI,
 document scanner/storage, and instant QR/PDF receipt dispatcher.
 """
 
@@ -46,7 +46,7 @@ _CALLBACK_TO_INPUT = {
 }
 
 _HELP_TEXT = (
-    "**MediVERSE Telegram Assistant Guide**\n\n"
+    "**REKOV Telegram Assistant Guide**\n\n"
     "**Available Commands:**\n"
     "- `/start` or `/register` — Start or restart patient check-in\n"
     "- `/status [TOKEN or REG#]` — Track queue token or ticket status\n"
@@ -142,12 +142,12 @@ def _telegram_main_menu_reply(reg_id: str, prefix: str = "", lang: str = "en", s
     hi = str(lang or "").lower().startswith("hi")
     if stage == "ASK_LANGUAGE":
         return (
-            f"{id_banner}{prefix}Welcome to **MediVERSE** — Developed by **pheonix14**\n\n"
+            f"{id_banner}{prefix}Welcome to **REKOV** — Developed by **pheonix14**\n\n"
             "Please choose your language / कृपया अपनी भाषा चुनें:"
         )
     if hi:
-        return f"{id_banner}{prefix}**MediVERSE** में आपका स्वागत है — **pheonix14** द्वारा विकसित"
-    return f"{id_banner}{prefix}Welcome to **MediVERSE** — Developed by **pheonix14**"
+        return f"{id_banner}{prefix}**REKOV** में आपका स्वागत है — **pheonix14** द्वारा विकसित"
+    return f"{id_banner}{prefix}Welcome to **REKOV** — Developed by **pheonix14**"
 
 
 def _handle_command(

@@ -44,17 +44,19 @@ export const LoginView: FC<LoginViewProps> = ({ onSuccess }) => {
     <div className="rmd-login-wrap">
       <div className="rmd-login-card">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <div className="rmd-brand">
-            <span className="rmd-brand-mark" aria-hidden="true">
-              <ShieldCheck size={16} strokeWidth={1.8} />
-            </span>
-            <span>rekovMD</span>
+          <div className="rmd-brand" aria-label="rekovMD">
+            <img src="./panda-logo.png" alt="rekovMD" className="rmd-panda-logo" style={{ height: 32 }} />
+            <span>REKOVMD</span>
+            <span className="fluid-ui-tag">XTREME · AI</span>
           </div>
-          <span className="rmd-badge rmd-badge-green">Staff Portal</span>
+          <span className="rmd-badge rmd-badge-crimson">Staff Portal</span>
         </div>
 
         <div>
-          <h1 className="rmd-page-heading">Sign in to rekovMD</h1>
+          <span className="xtreme-section-label">◈ Clinical Access</span>
+          <h1 className="rmd-page-heading" style={{ marginTop: 6, fontSize: 36 }}>
+            REKOVMD <em style={{ fontFamily: 'var(--md-font-serif)', fontStyle: 'italic', color: 'var(--md-primary)' }}>PORTAL</em>
+          </h1>
           <p className="rmd-muted" style={{ marginTop: 4 }}>
             Doctor consultation desk &amp; receptionist operations workspace.
           </p>

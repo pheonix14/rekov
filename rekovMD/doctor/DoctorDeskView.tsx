@@ -7,6 +7,7 @@ import {
   ChevronUp,
   ClipboardList,
   Copy,
+  FileSignature,
   QrCode,
   RefreshCw,
   User,
@@ -41,15 +42,17 @@ import { isImageDoc, resolveDocUrl } from '@/services/docs';
 import { copyToClipboardWithToast, emitToast } from '@/services/toast';
 import type { AttachedDocument, Department, Doctor, QueueBoardResponse, QueueTicket } from '@/types';
 import { DoctorReceiptScannerPanel } from './DoctorReceiptScannerPanel';
+import { DoctorPage2SignOffPanel } from './DoctorPage2SignOffPanel';
 import { DoctorStarMenu } from './DoctorStarMenu';
 import { DoctorProfileModal } from './DoctorProfileModal';
 import DoctorAiChatModal from './DoctorAiChatModal';
 
 interface DoctorDeskViewProps {
   onSignOut?: () => void;
+  initialSection?: 'queue' | 'page2';
 }
 
-export function DoctorDeskView({ onSignOut }: DoctorDeskViewProps) {
+export function DoctorDeskView({ onSignOut, initialSection = 'queue' }: DoctorDeskViewProps) {
   const { formatPrice } = useCurrency();
   const [doctor, setDoctor] = useState<Doctor | null>(null);
   const [allDoctors, setAllDoctors] = useState<Doctor[]>([]);
@@ -63,6 +66,25 @@ export function DoctorDeskView({ onSignOut }: DoctorDeskViewProps) {
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [aiChatOpen, setAiChatOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [activeSection, setActiveSection] = useState<'queue' | 'page2'>(initialSection);
+
+  useEffect(() => {
+    setActiveSection(initialSection);
+  }, [initialSection]);
+
+  const navigateDoctorSection = useCallback((sec: 'queue' | 'page2', ticketId?: string) => {
+    setQrScannerOpen(false);
+    setAiChatOpen(false);
+    setProfileOpen(false);
+    if (ticketId) setSelectedTicketId(ticketId);
+    setActiveSection(sec);
+    if (typeof window !== 'undefined') {
+      const nextHash = sec === 'page2' ? '#/doctor-desk/page2' : '#/doctor-desk';
+      if (window.location.hash !== nextHash) {
+        window.location.hash = nextHash;
+      }
+    }
+  }, []);
   const [queueCollapsed, setQueueCollapsed] = useState(false);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [activeConsultId, setActiveConsultId] = useState<string | null>(null);
@@ -364,10 +386,10 @@ export function DoctorDeskView({ onSignOut }: DoctorDeskViewProps) {
     setLoading(true);
     try {
       await updateTicketStatus(ticketId, 'COMPLETED');
-      setActiveConsultId((prev) => (prev === ticketId ? null : prev));
-      setSelectedTicketId((prev) => (prev === ticketId ? null : prev));
-      setNotifyMsg('Consultation completed and queue updated.');
+      setSelectedTicketId(ticketId);
+      setNotifyMsg('Consultation completed — add clinical notes & digital signature on Page 2.');
       await loadBoard();
+      navigateDoctorSection('page2', ticketId);
     } finally {
       setLoading(false);
     }
@@ -468,19 +490,20 @@ export function DoctorDeskView({ onSignOut }: DoctorDeskViewProps) {
 
   const navItems: RailNavItem[] = [
     { id: 'queue', label: 'Queue Workspace', shortLabel: 'Queue', icon: <ClipboardList size={18} strokeWidth={1.6} />, badge: doctorWaitingQueue.length },
+    { id: 'page2', label: 'Page 2 · Sign-Off', shortLabel: 'Page 2', icon: <FileSignature size={18} strokeWidth={1.6} />, disabled: !isPresent },
     { id: 'scanner', label: 'QR Receipt Scanner', shortLabel: 'QR Scan', icon: <QrCode size={18} strokeWidth={1.6} />, disabled: !isPresent },
-    { id: 'copilot', label: 'Ask Assistant', shortLabel: 'Assistant', icon: <Bot size={18} strokeWidth={1.6} />, disabled: !isPresent },
+    { id: 'copilot', label: 'Ask Agent', shortLabel: 'Agent', icon: <Bot size={18} strokeWidth={1.6} />, disabled: !isPresent },
     { id: 'profile', label: 'Doctor Profile', shortLabel: 'Profile', icon: <User size={18} strokeWidth={1.6} />, disabled: !isPresent },
     { id: 'switch', label: 'Switch Account', shortLabel: 'Switch', icon: <ArrowLeftRight size={18} strokeWidth={1.6} /> },
   ];
 
-  const activeNav = qrScannerOpen ? 'scanner' : aiChatOpen ? 'copilot' : profileOpen ? 'profile' : 'queue';
+  const activeNav = qrScannerOpen ? 'scanner' : aiChatOpen ? 'copilot' : profileOpen ? 'profile' : activeSection;
 
   const handleSelectNav = (id: string) => {
     if (id === 'queue') {
-      setQrScannerOpen(false);
-      setAiChatOpen(false);
-      setProfileOpen(false);
+      navigateDoctorSection('queue');
+    } else if (id === 'page2' && isPresent) {
+      navigateDoctorSection('page2');
     } else if (id === 'scanner' && isPresent) {
       setQrScannerOpen(true);
     } else if (id === 'copilot' && isPresent) {
@@ -506,21 +529,15 @@ export function DoctorDeskView({ onSignOut }: DoctorDeskViewProps) {
     <AppShell
       roleLabel="Doctor"
       title={doctor.name}
-      subtitle={doctor.room_number ? `${doctor.room_number} · Clinical Consultation` : 'Clinical Consultation Desk'}
+      subtitle={doctor.room_number ? `${doctor.room_number} · Fluid Graffiti · Clinical Consultation` : 'Fluid Graffiti · Clinical Consultation'}
       navItems={navItems}
       activeNav={activeNav}
       onSelectNav={handleSelectNav}
-      topPills={[
-        { id: 'queue', label: 'Dashboard & Queue', badge: doctorWaitingQueue.length },
-        { id: 'scanner', label: 'QR Scanner', disabled: !isPresent },
-        { id: 'copilot', label: 'Ask Assistant', disabled: !isPresent },
-        { id: 'profile', label: 'Doctor Profile', disabled: !isPresent },
-      ]}
       promoActionLabel={isSyncing ? 'Syncing CSV...' : 'Sync CSV Engine'}
       promoActionLoading={isSyncing}
       onPromoAction={handleManualSync}
       engineOnline={Boolean(syncStatus.supabase_connected)}
-      engineLabel={syncStatus.supabase_connected ? `DOCTOR DESK · ${doctor.id} · LIVE` : `DOCTOR DESK · ${doctor.id} · OFFLINE`}
+      engineLabel={syncStatus.supabase_connected ? `FLUID GRAFFITI · ${doctor.id} · LIVE` : `FLUID GRAFFITI · ${doctor.id} · OFFLINE`}
       commandActions={[
         {
           id: 'doc:presence',
@@ -591,7 +608,18 @@ export function DoctorDeskView({ onSignOut }: DoctorDeskViewProps) {
         </div>
       )}
 
-      {/* Cloned Bento Dashboard Overview */}
+      {activeSection === 'page2' ? (
+        <DoctorPage2SignOffPanel
+          doctor={doctor}
+          ticket={inspectedPatient}
+          availableTickets={uniqueAllPatients}
+          onSelectTicket={(tid) => setSelectedTicketId(tid)}
+          onCompleted={() => handleTicketUpdated()}
+          onBackToQueue={() => navigateDoctorSection('queue')}
+        />
+      ) : (
+        <>
+      {/* MediVERSE / XTREME Bento Dashboard Overview */}
       <div className="rmd-bento-grid" aria-label="Doctor Dashboard Overview">
         <div className="rmd-bento-col">
           <BentoKpiThreeRow
@@ -700,7 +728,7 @@ export function DoctorDeskView({ onSignOut }: DoctorDeskViewProps) {
               },
               {
                 id: 'ask-assistant',
-                label: 'Ask Assistant',
+                label: 'Ask Agent',
                 icon: <Bot size={16} strokeWidth={1.7} />,
                 disabled: !isPresent,
                 onClick: () => setAiChatOpen(true),
@@ -775,7 +803,7 @@ export function DoctorDeskView({ onSignOut }: DoctorDeskViewProps) {
               className="rmd-btn"
             >
               <Bot size={15} strokeWidth={1.7} />
-              <span>Ask Assistant</span>
+              <span>Ask Agent</span>
             </button>
           </div>
 
@@ -895,9 +923,18 @@ export function DoctorDeskView({ onSignOut }: DoctorDeskViewProps) {
                       )}
                       {(p.status === 'IN_CONSULTATION' || p.status === 'NOW_CALLING') && (
                         <button type="button" disabled={loading || !isPresent} onClick={() => handleMarkCompleted(p.ticket_id)} className="rmd-btn rmd-btn-sm" style={{ flex: 1 }}>
-                          Complete
+                          Complete &amp; Sign Page 2
                         </button>
                       )}
+                      <button
+                        type="button"
+                        disabled={!isPresent}
+                        onClick={() => navigateDoctorSection('page2', p.ticket_id)}
+                        className="rmd-btn rmd-btn-sm"
+                        style={{ flex: 1 }}
+                      >
+                        Page 2 · Sign
+                      </button>
                       {(p.status === 'SKIPPED' || p.status === 'REJECTED' || p.status === 'IN_CONSULTATION') && (
                         <button type="button" disabled={loading || !isPresent} onClick={() => handleRequeueWaiting(p.ticket_id)} className="rmd-btn rmd-btn-sm" style={{ flex: 1 }}>
                           Requeue
@@ -1118,6 +1155,8 @@ export function DoctorDeskView({ onSignOut }: DoctorDeskViewProps) {
           </div>
         </section>
       </div>
+        </>
+      )}
 
       <DoctorReceiptScannerPanel
         isOpen={qrScannerOpen}

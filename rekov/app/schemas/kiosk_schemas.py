@@ -168,6 +168,8 @@ class QueueTicket(BaseModel):
     diagnosis: Optional[str] = None
     prescription: Optional[str] = None
     doctor_notes: Optional[str] = None
+    digital_signature: Optional[str] = None
+    follow_up_advice: Optional[str] = None
     extra_items: List[dict] = Field(default_factory=list)
     base_fee: Optional[float] = None
     upgraded_at: Optional[str] = None

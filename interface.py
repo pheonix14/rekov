@@ -44,25 +44,9 @@ except ImportError:
 ROOT_DIR     = os.path.dirname(os.path.abspath(__file__))
 BACKEND_DIR  = os.path.join(ROOT_DIR, "rekov")
 FRONTEND_DIR = os.path.join(ROOT_DIR, "rekoviu")
-REKOVMD_DIR  = os.path.join(ROOT_DIR, "rekovMD")
 BASE_DIR     = os.path.join(ROOT_DIR, "base")
 CONN_DIR     = os.path.join(ROOT_DIR, "connection")
 IS_WIN       = sys.platform == "win32"
-
-
-def _ensure_rekovmd_built(npm_cmd: str | None, force_rebuild: bool = False) -> None:
-    """Ensure rekovMD/node_modules and rekovMD/dist are present."""
-    if not os.path.isdir(REKOVMD_DIR) or not npm_cmd:
-        return
-    if not os.path.isdir(os.path.join(REKOVMD_DIR, "node_modules")):
-        subprocess.run([npm_cmd, "install"], cwd=REKOVMD_DIR, check=False, shell=IS_WIN)
-    dist_index = os.path.join(REKOVMD_DIR, "dist", "index.html")
-    if force_rebuild or not os.path.isfile(dist_index):
-        res = subprocess.run([npm_cmd, "run", "build"], cwd=REKOVMD_DIR, check=False, shell=IS_WIN)
-        if res.returncode == 0:
-            print(_green("    [OK] rekovMD Portal bundle ready (rekovMD/dist)."))
-        else:
-            print(_yellow("    [WRN] rekovMD build returned non-zero status."))
 
 # -- ANSI helpers -------------------------------------------------------------
 class _C:
@@ -473,15 +457,13 @@ def launch_webui():
         print(_green("  [OK]  Backend dependencies installed."))
 
     # Install frontend deps
-    npm = shutil.which("npm.cmd") or shutil.which("npm") or ("npm.cmd" if IS_WIN else "npm")
     if os.path.isdir(os.path.join(FRONTEND_DIR, "node_modules")):
         print(_green("  [OK]  Frontend dependencies ready."))
     else:
         print(_yellow("  [UPD] Installing frontend dependencies (first-time)..."))
+        npm = shutil.which("npm.cmd") or shutil.which("npm") or ("npm.cmd" if IS_WIN else "npm")
         subprocess.run([npm, "install"], cwd=FRONTEND_DIR, check=True, shell=IS_WIN)
         print(_green("  [OK]  Frontend dependencies installed."))
-
-    _ensure_rekovmd_built(npm, force_rebuild=False)
 
     # Clear .next cache (skip on Render/headless production)
     next_cache = os.path.join(FRONTEND_DIR, ".next")
@@ -550,7 +532,6 @@ def launch_webui():
     print()
     print(_cyan("    http://localhost:3000          (App)"))
     print(_cyan("    http://localhost:3000/kiosk    (Kiosk)"))
-    print(_cyan("    http://localhost:3000/rekovmd/ (rekovMD Portal)"))
     print(_cyan("    http://localhost:3000/api/v1   (API)"))
     print()
     print(_dim("  GREEN = ready   RED = error   Ctrl+C to stop"))
@@ -722,7 +703,6 @@ def launch_setup_resources():
             print(_green("    [OK] Frontend static build ready (rekoviu/out)."))
         else:
             print(_yellow("    [WRN] Frontend build returned non-zero status; dev fallback will still work."))
-        _ensure_rekovmd_built(npm, force_rebuild=True)
     else:
         print(_yellow("    [WRN] npm not found on PATH — skipping frontend build."))
 

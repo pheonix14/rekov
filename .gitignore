@@ -97,5 +97,4 @@ rekov/data/mobile_sessions_meta/
 rekov/test.pdf
 data/tgbot/
 data/vosk-model-en-in/
-**/revoked_tokens.json
 

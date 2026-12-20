@@ -72,15 +72,19 @@ class TestOmnichannelFlows(unittest.TestCase):
             patch("app.services.whatsapp_service.send_whatsapp_dm", return_value={"ok": True}),
             patch("app.services.whatsapp_service.send_whatsapp_file", return_value={"ok": True}),
         ):
-            # 1. Greet -> MAIN_MENU with 3 popup options
+            # 1. Greet -> ASK_LANGUAGE -> English -> MAIN_MENU with 3 popup options
             g = self.client.post("/api/v1/ai_voice/greet", json={"session_id": sid, "lang": "en-IN", "reset": True}).json()
-            self.assertEqual(g["intake_stage"], "MAIN_MENU")
-            self.assertGreaterEqual(len(g.get("quick_replies") or []), 3)
+            self.assertEqual(g["intake_stage"], "ASK_LANGUAGE")
+            self.assertGreaterEqual(len(g.get("quick_replies") or []), 2)
 
             def _chat(msg: str):
                 r = self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": msg, "screen_context": {"channel": "web"}})
                 self.assertEqual(r.status_code, 200)
                 return r.json()
+
+            m_lang = _chat("English")
+            self.assertEqual(m_lang["intake_stage"], "MAIN_MENU")
+            self.assertGreaterEqual(len(m_lang.get("quick_replies") or []), 3)
 
             self.assertEqual(_chat("1")["intake_stage"], "ASK_NAME")
             r_nm = _chat("Dalwinder Singh")
@@ -170,7 +174,7 @@ class TestOmnichannelFlows(unittest.TestCase):
                 up_status = self.client.post(
                     "/api/v1/ai_voice/upload-chat-file",
                     data={"session_id": sid, "purpose": "status_receipt"},
-                    files={"file": ("MediVERSE_Receipt.pdf", pdf_bytes, "application/pdf")},
+                    files={"file": ("REKOV_Receipt.pdf", pdf_bytes, "application/pdf")},
                 )
                 self.assertEqual(up_status.status_code, 200)
                 st_j = up_status.json()
@@ -240,8 +244,15 @@ class TestOmnichannelFlows(unittest.TestCase):
                 client=mock_tg,
                 send_reply=True,
             )
-            self.assertEqual(r0["intake_stage"], "MAIN_MENU")
+            self.assertEqual(r0["intake_stage"], "ASK_LANGUAGE")
             self.assertIn("inline_keyboard", r0["reply_markup"])
+
+            r0_lang = handle_telegram_update(
+                {"callback_query": {"id": "cb0", "data": "intake:val:English", "from": {"id": 888111, "first_name": "Karan"}, "message": {"chat": {"id": 888111}}}},
+                client=mock_tg,
+                send_reply=True,
+            )
+            self.assertEqual(r0_lang["intake_stage"], "MAIN_MENU")
 
             # Callback click Booking ('intake:val:1')
             r1 = handle_telegram_update(
@@ -334,6 +345,7 @@ class TestOmnichannelFlows(unittest.TestCase):
         ):
             sid = "test-indian-name-chunks"
             self.client.post("/api/v1/ai_voice/greet", json={"session_id": sid, "lang": "en-IN", "reset": True})
+            self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "English"})
             self.client.post("/api/v1/ai_voice/chat", json={"session_id": sid, "message": "1"})
 
             # Noise glitches ('though', 'they will win') are ignored safely without polluting chunks

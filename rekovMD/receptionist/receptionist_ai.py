@@ -483,10 +483,24 @@ def handle_doctor_db_copilot_query(
     waiting_summary: Optional[List[dict]] = None,
     active_ticket_summary: str = "",
     history: Optional[List[dict]] = None,
+    model_override: Optional[str] = None,
 ) -> dict:
     """Answer Doctor Desk queue/database/file-lookup queries via the shared Qwen engine."""
     raw = (query or "").strip()
     q = raw.lower()
+    greet_hit = _match_greeting_reply(raw)
+    if greet_hit is not None:
+        g_reply, g_intent = greet_hit
+        return {
+            "reply": g_reply,
+            "intent": g_intent,
+            "source": "fluidai:qwen-chat",
+            "fallback_used": False,
+            "tickets": [],
+            "doctors": [],
+            "mutated": False,
+        }
+
     tickets, ticket_source = _load_all_tickets_resilient()
     doctors, doctor_source = _load_doctors_resilient()
     departments = _load_departments_resilient()
@@ -545,6 +559,7 @@ def handle_doctor_db_copilot_query(
         history=history,
         max_new_tokens=96,
         max_history=3,
+        model_override=model_override,
     )
     if ans:
         return {
@@ -678,6 +693,7 @@ def run_qwen_chat(
     mask_patient_phone: str = "",
     extra_pii_names: Optional[List[str]] = None,
     offline_only: Optional[bool] = None,
+    model_override: Optional[str] = None,
 ) -> Tuple[Optional[str], str]:
     """Shared Qwen chat invocation used by both Receptionist Qwen DB Chat and Doctor AI Copilot."""
     masked_user = str(user_message or "")
@@ -715,6 +731,7 @@ def run_qwen_chat(
             max_history=max_history,
             force_qwen=True,
             extra_pii_names=extra_pii_names,
+            model_override=model_override,
         )
         _elapsed = _t.perf_counter() - _t0
         print(f"[QWEN-OFFLINE] Finished in {_elapsed:.2f}s | backend={backend_lbl} | reply_chars={len(ans or '')}", flush=True)
@@ -822,13 +839,97 @@ def _build_patient_clinical_profile(t: dict, internet_note: str = "") -> str:
     return "\n".join(lines)
 
 
+_DEVA_RE = re.compile(r"[\u0900-\u097F]")
+_HINGLISH_HINTS = {
+    "namaste", "namaskar", "pranam", "salaam", "kaise", "kya", "haal", "kitne",
+    "kitna", "kitni", "batao", "bataiye", "dikhao", "dikhaiye", "kaun", "chutti",
+    "hai", "hain", "hoon", "ho", "mareez", "mariz", "dawai", "paisa", "paise",
+    "kamai", "intezaar", "madad", "shukriya", "dhanyavaad", "kripaya", "aaj",
+    "abhi", "mera", "hamara", "theek", "thik", "samjhao", "naam", "kahan",
+}
+
+
+def _is_hindi_or_hinglish(text: str) -> bool:
+    s = (text or "").strip()
+    if not s:
+        return False
+    if _DEVA_RE.search(s):
+        return True
+    tokens = re.findall(r"[a-zA-Z]+", s.lower())
+    return any(tok in _HINGLISH_HINTS for tok in tokens)
+
+
+def _match_greeting_reply(raw: str) -> Optional[Tuple[str, str]]:
+    """Handle natural conversational greetings & Hindi/Hinglish hellos without dumping DB tables."""
+    clean = re.sub(r"[^\w\s\u0900-\u097F]", " ", (raw or "").lower()).strip()
+    words = clean.split()
+    if not words or len(words) > 6:
+        return None
+    joined = " ".join(words)
+    hi_style = _is_hindi_or_hinglish(raw)
+
+    thank_pats = {"thanks", "thank", "thankyou", "ty", "shukriya", "dhanyavaad", "dhanyawad", "thx"}
+    if any(w in thank_pats for w in words):
+        reply = (
+            "Shukriya! Agar queue, doctor ya kisi patient record ki zarurat ho to zaroor batayein."
+            if hi_style
+            else "You're welcome! Ask anytime if you need queue updates, doctor schedules, or patient records."
+        )
+        return reply, "CONVERSATION_THANKS"
+
+    bye_pats = {"bye", "goodbye", "alvida", "ok", "okay", "theek", "thik"}
+    if joined in bye_pats or words[0] in ("ok", "okay", "bye"):
+        if len(words) <= 2 and words[0] in ("ok", "okay"):
+            return (
+                ("Theek hai! Main yahin hoon — kuch bhi poochh sakte hain." if hi_style else "Got it! Let me know whenever you need anything."),
+                "CONVERSATION_ACK",
+            )
+        if any(w in {"bye", "goodbye", "alvida"} for w in words):
+            return (
+                ("Alvida! Jab bhi madad chahiye ho bas 'Hi' likhein." if hi_style else "Take care! Say hi anytime you need help."),
+                "CONVERSATION_BYE",
+            )
+
+    greet_tokens = {
+        "hi", "hii", "hiii", "hlo", "helo", "hello", "hey", "heyy", "yo", "sup",
+        "namaste", "namaskar", "pranam", "salaam", "morning", "afternoon", "evening",
+        "kaise", "kya", "haal",
+    }
+    is_small_greet = (
+        words[0] in greet_tokens
+        or any(phrase in joined for phrase in ("good morning", "good afternoon", "good evening", "how are you", "kaise ho", "kya haal"))
+    )
+    has_db_noun = any(w in words for w in ("ticket", "tickets", "patient", "patients", "doctor", "doctors", "fee", "fees", "revenue", "queue", "record", "records"))
+    if is_small_greet and not has_db_noun:
+        if hi_style or any(w in words for w in ("namaste", "namaskar", "pranam", "salaam", "kaise", "kya", "haal")):
+            return (
+                "Namaste! Main Qwen hoon (Fluid AI). Batayein aaj hospital queue, doctors, fees ya patient records mein main aapki kya madad karoon? (Aap Hindi, Hinglish ya English mein poochh sakte hain!)",
+                "GREETING_HI",
+            )
+        return (
+            "Hello! I'm Qwen via Fluid AI. How can I help you with today's queue, patient records, doctors, or clinic stats? (Hindi & Hinglish supported too!)",
+            "GREETING",
+        )
+    return None
+
+
 def _fast_factual_db_answer(
     q: str,
     tickets: List[dict],
     doctors: List[dict],
     metrics: dict,
 ) -> Optional[Tuple[str, List[dict], List[dict]]]:
-    """Typo-tolerant deterministic answers for common factual DB questions so small LLMs never hallucinate."""
+    """Typo-tolerant deterministic answers for common factual DB questions (supports English, Hindi & Hinglish)."""
+    for hi_w, en_w in (
+        ("डॉक्टर", "doctor"), ("मरीज", "patient"), ("फीस", "fee"), ("कतार", "queue"),
+        ("kitne", "how many"), ("kitna", "how much"), ("kaun", "which"),
+        ("mareez", "patient"), ("mariz", "patient"), ("chutti", "absent"),
+        ("nahi hai", "absent"), ("maujood", "available"), ("hazir", "available"),
+        ("kamai", "revenue"), ("paise", "fees"), ("intezaar", "waiting"),
+        ("batao", "show"), ("dikhao", "show"), ("sabhi", "all"),
+    ):
+        if hi_w in q:
+            q = f"{q} {en_w}"
     # 0. Latest / newest / last / recent registered patient
     if (
         any(k in q for k in ("latest", "latets", "last", "newest", "recent", "just"))
@@ -927,6 +1028,7 @@ def handle_receptionist_ai_query(
     query: str,
     history: Optional[List[dict]] = None,
     prefer_qwen: bool = True,
+    model_override: Optional[str] = None,
 ) -> dict:
     """Process receptionist natural-language queries & management commands across the ENTIRE database."""
     raw = (query or "").strip()
@@ -942,6 +1044,19 @@ def handle_receptionist_ai_query(
         }
 
     q = raw.lower()
+    greet_hit = _match_greeting_reply(raw)
+    if greet_hit is not None:
+        g_reply, g_intent = greet_hit
+        return {
+            "reply": g_reply,
+            "intent": g_intent,
+            "source": "fluidai:qwen-chat",
+            "fallback_used": False,
+            "tickets": [],
+            "doctors": [],
+            "mutated": False,
+        }
+
     tickets, ticket_source = _load_all_tickets_resilient()
     doctors, doctor_source = _load_doctors_resilient()
     departments = _load_departments_resilient()
@@ -1044,7 +1159,8 @@ def handle_receptionist_ai_query(
     if not matched_tickets and not matched_doctors and len(q.split()) <= 3:
         matched_doctors = _match_doctors(doctors, departments, raw)
 
-    fast_factual = _fast_factual_db_answer(q=q, tickets=tickets, doctors=doctors, metrics=metrics)
+    explicit_llm_model = bool(model_override and model_override not in ("auto", "simple:deterministic"))
+    fast_factual = None if explicit_llm_model else _fast_factual_db_answer(q=q, tickets=tickets, doctors=doctors, metrics=metrics)
     if fast_factual is not None:
         f_reply, f_tickets, f_doctors = fast_factual
         return {
@@ -1104,6 +1220,7 @@ def handle_receptionist_ai_query(
                     history=history or [],
                     max_new_tokens=96,
                     max_history=2,
+                    model_override=model_override,
                 )
                 if llm_ans:
                     ai_summary = llm_ans.strip()
@@ -1127,8 +1244,9 @@ def handle_receptionist_ai_query(
             "mutated": False,
         }
 
-    is_nl_or_db_question = prefer_qwen and (
-        "?" in raw
+    is_nl_or_db_question = prefer_qwen and model_override != "simple:deterministic" and (
+        explicit_llm_model
+        or "?" in raw
         or len(q.split()) >= 3
         or any(k in q for k in (
             "how", "what", "which", "who", "when", "where", "why", "many", "much",
@@ -1151,11 +1269,16 @@ def handle_receptionist_ai_query(
             matched_doctors=matched_doctors,
         )
         try:
+            lang_rule = (
+                "Language rule: The user wrote in Hindi or Hinglish — respond clearly in friendly, natural Hinglish/Hindi. "
+                if _is_hindi_or_hinglish(raw)
+                else "Language rule: Reply clearly in English (you also understand Hindi & Hinglish if asked). "
+            )
             sys_p = (
-                "You are Qwen, the receptionist's hospital database assistant. "
-                "You have read the ENTIRE live Pure-CSV database below (tickets CSV, doctors CSV, departments CSV, health combos CSV, receipts CSV, offline CSV backups, session events CSV). "
-                "Rules: Use ZERO emojis. Answer accurately and strictly from the database records below — cite exact counts, token numbers, patient names, doctor names, rooms, statuses, and Rs. fees. "
-                "Do NOT invent records. Keep the answer clear and concise (under 110 words).\n\n"
+                "You are Qwen running inside the Fluid AI Orchestrator, helping hospital staff smoothly. "
+                + lang_rule
+                + "You have read the live Pure-CSV database below (tickets, doctors, departments, combos, receipts, backups). "
+                "Rules: Use ZERO emojis. For greetings/chat, reply politely. For data questions, cite exact counts, token numbers, names, rooms, statuses, and Rs. fees strictly from records without inventing anything (under 110 words).\n\n"
                 f"{full_db_ctx}"
             )
             ans, source_lbl = run_qwen_chat(
@@ -1164,6 +1287,7 @@ def handle_receptionist_ai_query(
                 history=history or [],
                 max_new_tokens=80,
                 max_history=3,
+                model_override=model_override,
             )
             if ans:
                 return {

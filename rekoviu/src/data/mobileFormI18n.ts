@@ -119,7 +119,7 @@ export const SPEECH_LOCALES: Record<Language, string> = {
 
 const EN_COPY: MobileFormCopy = {
   title: 'EASY PATIENT CHECK-IN',
-  subtitle: 'MediVERSE Hospital — Tap pictures or speak in your language',
+  subtitle: 'REKOV Hospital — Tap pictures or speak in your language',
   langLabel: 'CHOOSE YOUR LANGUAGE',
   validBadge: '5 MIN QR ACTIVE',
   checking: 'Verifying QR session...',
@@ -217,7 +217,7 @@ const EN_COPY: MobileFormCopy = {
 
 const HI_COPY: MobileFormCopy = {
   title: 'आसान मरीज़ पंजीकरण',
-  subtitle: 'मेडिवर्स अस्पताल — चित्र दबाएं या अपनी भाषा में बोलें',
+  subtitle: 'REKOV अस्पताल — चित्र दबाएं या अपनी भाषा में बोलें',
   langLabel: 'अपनी भाषा चुनें',
   validBadge: '5 मिनट QR सक्रिय',
   checking: 'QR सत्र की जांच हो रही है...',
@@ -316,7 +316,7 @@ const HI_COPY: MobileFormCopy = {
 const BN_COPY: MobileFormCopy = {
   ...EN_COPY,
   title: 'সহজ রোগী নিবন্ধন',
-  subtitle: 'মেডিভার্স হাসপাতাল — ছবিতে চাপ দিন বা আপনার ভাষায় বলুন',
+  subtitle: 'REKOV হাসপাতাল — ছবিতে চাপ দিন বা আপনার ভাষায় বলুন',
   langLabel: 'আপনার ভাষা বেছে নিন',
   validBadge: '5 মিনিট QR সক্রিয়',
   stepBasic: '1. রোগীর তথ্য',
@@ -376,7 +376,7 @@ const BN_COPY: MobileFormCopy = {
 const TA_COPY: MobileFormCopy = {
   ...EN_COPY,
   title: 'எளிய நோயாளி பதிவு',
-  subtitle: 'மெடிவர்ஸ் மருத்துவமனை — படத்தைத் தொடவும் அல்லது பேசவும்',
+  subtitle: 'REKOV மருத்துவமனை — படத்தைத் தொடவும் அல்லது பேசவும்',
   langLabel: 'உங்கள் மொழியைத் தேர்ந்தெடுக்கவும்',
   validBadge: '5 நிமிட QR செயலில்',
   stepBasic: '1. நோயாளி விவரம்',
@@ -410,7 +410,7 @@ const TA_COPY: MobileFormCopy = {
 const TE_COPY: MobileFormCopy = {
   ...EN_COPY,
   title: 'సులభమైన రోగి నమోదు',
-  subtitle: 'మెడివర్స్ ఆసుపత్రి — చిత్రాన్ని తాకండి లేదా మాట్లాడండి',
+  subtitle: 'REKOV ఆసుపత్రి — చిత్రాన్ని తాకండి లేదా మాట్లాడండి',
   langLabel: 'మీ భాషను ఎంచుకోండి',
   validBadge: '5 నిమిషాల QR',
   stepBasic: '1. రోగి వివరాలు',
@@ -444,7 +444,7 @@ const TE_COPY: MobileFormCopy = {
 const MR_COPY: MobileFormCopy = {
   ...EN_COPY,
   title: 'सोपी रुग्ण नोंदणी',
-  subtitle: 'मेडिव्हर्स हॉस्पिटल — चित्र निवडा किंवा बोला',
+  subtitle: 'REKOV हॉस्पिटल — चित्र निवडा किंवा बोला',
   langLabel: 'तुमची भाषा निवडा',
   validBadge: '5 मिनिटे QR सक्रिय',
   stepBasic: '1. रुग्णाची माहिती',
@@ -478,7 +478,7 @@ const MR_COPY: MobileFormCopy = {
 const GU_COPY: MobileFormCopy = {
   ...EN_COPY,
   title: 'સરળ દર્દી નોંધણી',
-  subtitle: 'મેડિવર્સ હોસ્પિટલ — ચિત્ર દબાવો અથવા બોલો',
+  subtitle: 'REKOV હોસ્પિટલ — ચિત્ર દબાવો અથવા બોલો',
   langLabel: 'તમારી ભાષા પસંદ કરો',
   validBadge: '5 મિનિટ QR સક્રિય',
   stepBasic: '1. દર્દીની માહિતી',
@@ -499,7 +499,7 @@ const GU_COPY: MobileFormCopy = {
 const PA_COPY: MobileFormCopy = {
   ...EN_COPY,
   title: 'ਆਸਾਨ ਮਰੀਜ਼ ਰਜਿਸਟ੍ਰੇਸ਼ਨ',
-  subtitle: 'ਮੇਡੀਵਰਸ ਹਸਪਤਾਲ — ਤਸਵੀਰ ਚੁਣੋ ਜਾਂ ਬੋਲੋ',
+  subtitle: 'REKOV ਹਸਪਤਾਲ — ਤਸਵੀਰ ਚੁਣੋ ਜਾਂ ਬੋਲੋ',
   langLabel: 'ਆਪਣੀ ਭਾਸ਼ਾ ਚੁਣੋ',
   validBadge: '5 ਮਿੰਟ QR ਸਰਗਰਮ',
   stepBasic: '1. ਮਰੀਜ਼ ਦੀ ਜਾਣਕਾਰੀ',
@@ -520,7 +520,7 @@ const PA_COPY: MobileFormCopy = {
 const UR_COPY: MobileFormCopy = {
   ...EN_COPY,
   title: 'آسان مریض رجسٹریشن',
-  subtitle: 'میڈی ورس ہسپتال — تصویر دبائیں یا بولیں',
+  subtitle: 'REKOV ہسپتال — تصویر دبائیں یا بولیں',
   langLabel: 'اپنی زبان منتخب کریں',
   validBadge: '5 منٹ QR فعال',
   stepBasic: '1. مریض کی تفصیلات',
@@ -541,7 +541,7 @@ const UR_COPY: MobileFormCopy = {
 const KN_COPY: MobileFormCopy = {
   ...EN_COPY,
   title: 'ಸುಲಭ ರೋಗಿ ನೋಂದಣಿ',
-  subtitle: 'ಮೆಡಿವರ್ಸ್ ಆಸ್ಪತ್ರೆ — ಚಿತ್ರ ಒತ್ತಿ ಅಥವಾ ಮಾತನಾಡಿ',
+  subtitle: 'REKOV ಆಸ್ಪತ್ರೆ — ಚಿತ್ರ ಒತ್ತಿ ಅಥವಾ ಮಾತನಾಡಿ',
   langLabel: 'ನಿಮ್ಮ ಭಾಷೆ ಆಯ್ಕೆಮಾಡಿ',
   validBadge: '5 ನಿಮಿಷ QR ಸಕ್ರಿಯ',
   stepBasic: '1. ರೋಗಿಯ ವಿವರಗಳು',
@@ -562,7 +562,7 @@ const KN_COPY: MobileFormCopy = {
 const ML_COPY: MobileFormCopy = {
   ...EN_COPY,
   title: 'ലളിതമായ രോഗി രജിസ്ട്രേഷൻ',
-  subtitle: 'മെഡിവേഴ്സ് ഹോസ്പിറ്റൽ — ചിത്രം തൊടുക അല്ലെങ്കിൽ സംസാരിക്കുക',
+  subtitle: 'REKOV ഹോസ്പിറ്റൽ — ചിത്രം തൊടുക അല്ലെങ്കിൽ സംസാരിക്കുക',
   langLabel: 'നിങ്ങളുടെ ഭാഷ തിരഞ്ഞെടുക്കുക',
   validBadge: '5 മിനിറ്റ് QR സജീവം',
   stepBasic: '1. രോഗിയുടെ വിവരങ്ങൾ',

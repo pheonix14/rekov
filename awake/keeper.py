@@ -49,7 +49,7 @@ MIN_INTERVAL_S      = 30
 MAX_INTERVAL_S      = 840        # 14 minutes max so pings beat Render's 15m cutoff
 DEFAULT_RENDER_URL  = "https://rekov-6klc.onrender.com"
 DEFAULT_BACKUP_URL  = "https://rekov-1yeg.onrender.com"
-SUPABASE_PING_TABLE = "_awake"   # lightweight table for pings (or use /rest/v1/ check)
+SUPABASE_PING_TABLE = "rekov_departments"   # lightweight REKOV table for keep-alive pings
 CONFIG_PATHS = [
     ROOT_DIR / "config.json",
     ROOT_DIR / "base" / "config.json",
@@ -144,6 +144,20 @@ def _resolve_backup_render(cfg: dict) -> str:
     return DEFAULT_BACKUP_URL
 
 
+def _resolve_remote_llm_url(cfg: dict) -> str:
+    """Return optional external Remote LLM URL (e.g. Free 16GB HF Space) to keep warm alongside Render."""
+    for cand in (
+        os.environ.get("REMOTE_LLM_URL", ""),
+        os.environ.get("REKOV_REMOTE_LLM_URL", ""),
+        cfg.get("REMOTE_LLM_URL"),
+        cfg.get("remote_llm_url"),
+    ):
+        valid = _validate_http_url(cand)
+        if valid:
+            return valid
+    return ""
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 #  Ping functions
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -156,10 +170,10 @@ def _ping_supabase(url: str, key: str) -> tuple[bool, int, str]:
     if not url or not key:
         return False, 0, "Supabase URL or key not configured"
 
-    # Probe Supabase REST root first, then public table endpoint for sb_publishable_* keys
+    # Probe Supabase REST root first, then public rekov_departments table endpoint for sb_publishable_* keys
     for ping_url, ok_codes in (
         (f"{url}/rest/v1/", (200, 204, 406)),
-        (f"{url}/rest/v1/departments?select=id&limit=1", (200, 204)),
+        (f"{url}/rest/v1/{SUPABASE_PING_TABLE}?select=id&limit=1", (200, 204)),
     ):
         try:
             req = urllib.request.Request(
@@ -217,7 +231,7 @@ def _ping_render(render_url: str) -> tuple[bool, int, str]:
                     body = json.loads(raw_str)
                 except Exception:
                     continue
-                if isinstance(body, dict) and body.get("status") == "online":
+                if isinstance(body, dict) and body.get("status") in ("online", "ok"):
                     return True, ms, f"HTTP {r.status} {path}  {ms}ms"
         except Exception:
             continue
@@ -299,6 +313,9 @@ class AwakeKeeper:
                 _stats.record_render_err(msg)
                 if self.verbose:
                     self._log(f"Render    FAIL  {msg}")
+            remote_llm = _resolve_remote_llm_url(_load_config())
+            if remote_llm:
+                _ping_render(remote_llm)
             self._stop_event.wait(self.interval_s)
 
     # ── Control ───────────────────────────────────────────────────────────────

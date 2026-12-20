@@ -144,6 +144,23 @@ export default function Home() {
           </div>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <a
+              href="/rekovmd/"
+              style={{
+                padding: '7px 14px',
+                borderRadius: 8,
+                background: '#10b981',
+                border: 'none',
+                color: '#042f2e',
+                fontSize: 12,
+                fontWeight: 800,
+                textDecoration: 'none',
+                display: 'inline-flex',
+                alignItems: 'center',
+              }}
+            >
+              OPEN USER MANAGEMENT
+            </a>
+            <a
               href={localNodeUrl}
               target="_blank"
               rel="noreferrer"
@@ -183,7 +200,7 @@ export default function Home() {
         {/* SEGMENT 1 (LEFT): Language Selection */}
         <div style={{ flex: '1 1 360px', maxWidth: 460, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: 6 }}>
-            <h2 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 'clamp(34px, 4.2vw, 52px)', lineHeight: 0.95, margin: 0, letterSpacing: '.1em', color: 'var(--text-primary)', textShadow: '0 4px 12px rgba(0,0,0,0.3)' }}>MediVERSE</h2>
+            <h2 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 'clamp(34px, 4.2vw, 52px)', lineHeight: 0.95, margin: 0, letterSpacing: '.1em', color: 'var(--text-primary)', textShadow: '0 4px 12px rgba(0,0,0,0.3)' }}>REKOV</h2>
           </div>
           
           <h1 style={{

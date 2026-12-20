@@ -239,8 +239,18 @@ async def _lifespan(app_instance: FastAPI):
     global _server_lifecycle_logged
     _server_lifecycle_logged = True
     _write_fault_marker("SERVER START")
+    try:
+        init_db()
+    except Exception as exc:
+        print(f"[WRN] Database startup skipped: {exc}")
+    try:
+        from app.services.keys_vault import load_keys_from_supabase
+
+        loaded_keys = load_keys_from_supabase(force=True)
+        print(f"[OK]  Loaded {len(loaded_keys)} runtime key(s) from Supabase rekov_keys.")
+    except Exception as exc:
+        print(f"[WRN] Supabase rekov_keys vault load skipped: {exc}")
     for label, fn in (
-        ("Database", init_db),
         ("Sync service", start_sync_service),
         ("BackupVerifier", start_backup_verifier),
         ("RSS scheduler", start_rss_scheduler),
@@ -295,7 +305,7 @@ async def _lifespan(app_instance: FastAPI):
         pass
 
 
-app = FastAPI(title="REKOV", version="21.8.0", docs_url="/api/docs", lifespan=_lifespan)
+app = FastAPI(title="REKOV", version="21.9.0", docs_url="/api/docs", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -323,6 +333,7 @@ NEXT_EXPORT  = os.path.join(FRONTEND_DIR, "out")
 NEXT_DOT     = os.path.join(FRONTEND_DIR, ".next")
 REKOVMD_DIR  = os.path.join(ROOT_DIR, "rekovMD")
 REKOVMD_DIST = os.environ.get("REKOVMD_DIST") or os.path.join(REKOVMD_DIR, "dist")
+REKOVMD_UI_ACTIVE = "react"
 
 _REKOVMD_MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -362,7 +373,7 @@ def _serve_rekovmd_response(asset_path: str = ""):
     dist_root = os.path.realpath(REKOVMD_DIST)
     if not os.path.isdir(dist_root) or not os.path.isfile(os.path.join(dist_root, "index.html")):
         return HTMLResponse(
-            content="<html><body style='background:#000;color:#86EFAC;font-family:sans-serif;padding:40px;'><h2>rekovMD bundle not built</h2><p>Run <code>npm run build</code> in <code>rekovMD/</code> and refresh.</p></body></html>",
+            content="<html><body style='background:#000;color:#fff;font-family:sans-serif;padding:40px;'><h2>rekovMD bundle not built</h2><p>Run <code>npm run build</code> in <code>rekovMD/</code> and refresh.</p></body></html>",
             status_code=503,
         )
     resolved = _resolve_rekovmd_asset(asset_path)
@@ -379,40 +390,14 @@ async def _rekovmd_redirect():
     return RedirectResponse(url="/rekovmd/", status_code=307)
 
 
-REKOVMD_UI_ACTIVE = "react"
-if os.environ.get("REKOVMD_UI_MODE", "react").strip().lower() == "gradio":
-    try:
-        import gradio as gr
-        from rekovMD_gradio.app import build_rekovmd_gradio, get_gradio_mount_kwargs
+@app.api_route("/rekovmd/", methods=["GET", "HEAD"], include_in_schema=False)
+async def _rekovmd_index():
+    return _serve_rekovmd_response("index.html")
 
-        _gradio_blocks = build_rekovmd_gradio()
-        gr.mount_gradio_app(
-            app,
-            _gradio_blocks,
-            path="/rekovmd",
-            blocked_paths=[
-                os.path.join(ROOT_DIR, ".env"),
-                os.path.join(ROOT_DIR, "config.json"),
-                os.path.join(ROOT_DIR, "package.json"),
-                os.path.join(ROOT_DIR, "rekov", ".env"),
-                os.path.join(ROOT_DIR, "rekov", "config.json"),
-                os.path.join(ROOT_DIR, "rekovMD", "package.json"),
-            ],
-            **get_gradio_mount_kwargs(),
-        )
-        REKOVMD_UI_ACTIVE = "gradio"
-        print("[OK]  Mounted rekovMD Gradio UI at /rekovmd/")
-    except Exception as _gradio_exc:
-        print(f"[WRN] rekovMD Gradio UI unavailable ({_gradio_exc}); falling back to static bundle.")
 
-if REKOVMD_UI_ACTIVE != "gradio":
-    @app.api_route("/rekovmd/", methods=["GET", "HEAD"], include_in_schema=False)
-    async def _rekovmd_index():
-        return _serve_rekovmd_response("index.html")
-
-    @app.api_route("/rekovmd/{asset_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
-    async def _rekovmd_asset(asset_path: str):
-        return _serve_rekovmd_response(asset_path)
+@app.api_route("/rekovmd/{asset_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+async def _rekovmd_asset(asset_path: str):
+    return _serve_rekovmd_response(asset_path)
 
 
 # Clean URL & SPA Fallback Middleware
@@ -427,10 +412,7 @@ async def static_clean_urls_middleware(request, call_next):
             return JSONResponse({"detail": "Not found"}, status_code=404)
         return await call_next(request)
 
-    if (
-        request.url.path.startswith("/api")
-        or request.url.path.rstrip("/") == "/health"
-    ):
+    if request.url.path.startswith("/api") or request.url.path.rstrip("/") == "/health":
         return await call_next(request)
 
     if request.method in ("GET", "HEAD") and os.path.isdir(NEXT_EXPORT):
@@ -483,12 +465,6 @@ if os.path.isdir(NEXT_EXPORT):
     # Production static export
     app.mount("/", StaticFiles(directory=NEXT_EXPORT, html=True), name="frontend")
     print(f"[OK]  Serving Next.js static export from {NEXT_EXPORT}")
-    if REKOVMD_UI_ACTIVE == "gradio":
-        print("[OK]  Serving rekovMD Gradio portal at /rekovmd/")
-    elif os.path.isfile(os.path.join(os.path.realpath(REKOVMD_DIST), "index.html")):
-        print(f"[OK]  Serving rekovMD static bundle at /rekovmd/ from {REKOVMD_DIST}")
-    else:
-        print(f"[WRN] rekovMD bundle not built yet ({REKOVMD_DIST}). Run 'npm run build' in rekovMD/.")
 else:
     # Dev fallback -- proxy to Next.js dev server (npm run dev) on port 3002 (3001 is reserved for WAHA)
     import httpx

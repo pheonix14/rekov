@@ -184,13 +184,13 @@ export const BentoKpiThreeRow: FC<{
 
         <div style={{ position: 'relative', width: 54, height: 54, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <svg width="54" height="54" viewBox="0 0 54 54" aria-hidden="true">
-            <circle cx="27" cy="27" r={r} fill="none" stroke="rgba(110, 231, 183, 0.14)" strokeWidth="6" />
+            <circle cx="27" cy="27" r={r} fill="none" stroke="rgba(255, 255, 255, 0.12)" strokeWidth="6" />
             <circle
               cx="27"
               cy="27"
               r={r}
               fill="none"
-              stroke="#198043"
+              stroke="#D91636"
               strokeWidth="6"
               strokeLinecap="round"
               strokeDasharray={`${dashLen} ${circ}`}
@@ -218,8 +218,8 @@ export const BentoKpiThreeRow: FC<{
         </div>
 
         <svg width="116" height="46" viewBox="0 0 120 46" style={{ flexShrink: 0 }} aria-hidden="true">
-          <polyline fill="none" stroke="#198043" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" points={polyline} />
-          <circle cx={lastPt[0]} cy={lastPt[1]} r="3.5" fill="var(--md-on-primary-container)" />
+          <polyline fill="none" stroke="#D91636" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" points={polyline} />
+          <circle cx={lastPt[0]} cy={lastPt[1]} r="3.5" fill="#FFFFFF" />
         </svg>
       </div>
     </div>
@@ -360,13 +360,13 @@ export const DeskIdentityCard: FC<DeskIdentityCardProps> = ({
               type="button"
               className="rmd-copy-pill"
               onClick={() => copyToClipboardWithToast(cardIdToCopy, 'Staff ID')}
-              style={{ color: '#ECFDF5', padding: '2px 6px', fontSize: 12 }}
+              style={{ color: '#FFFFFF', padding: '2px 6px', fontSize: 12 }}
               title="Copy ID"
             >
               <span>{cardNumberLabel} · {cardIdToCopy}</span>
               <Copy size={11} />
             </button>
-            <span className="rmd-mono" style={{ fontSize: 11.5, color: '#A7F3D0' }}>{metaRightLabel}</span>
+            <span className="rmd-mono" style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.82)' }}>{metaRightLabel}</span>
           </div>
         </div>
       </div>
@@ -461,22 +461,22 @@ export const CapacityGaugeAndBreakdown: FC<{
             <path
               d="M 20 86 A 68 68 0 0 1 156 86"
               fill="none"
-              stroke="rgba(110, 231, 183, 0.14)"
+              stroke="rgba(255, 255, 255, 0.12)"
               strokeWidth="14"
               strokeLinecap="round"
             />
             <path
               d="M 20 86 A 68 68 0 0 1 156 86"
               fill="none"
-              stroke="#198043"
+              stroke="#D91636"
               strokeWidth="14"
               strokeLinecap="round"
               strokeDasharray={`${fillLen} ${arcLen}`}
             />
-            <text x="88" y="66" textAnchor="middle" fill="#EDF4EF" fontSize="22" fontWeight="700" fontFamily="Roboto, sans-serif">
+            <text x="88" y="66" textAnchor="middle" fill="#FFFFFF" fontSize="26" fontWeight="400" fontFamily="Bebas Neue, sans-serif" letterSpacing="1">
               {clamped}%
             </text>
-            <text x="88" y="84" textAnchor="middle" fill="#879D8F" fontSize="11" fontFamily="Roboto, sans-serif">
+            <text x="88" y="84" textAnchor="middle" fill="rgba(255,255,255,0.62)" fontSize="11" fontFamily="Space Grotesk, sans-serif">
               {gauge.centerCaption}
             </text>
           </svg>
@@ -501,8 +501,8 @@ export const CapacityGaugeAndBreakdown: FC<{
               key={seg.id}
               style={{
                 flex: Math.max(8, seg.percent),
-                borderRadius: 4,
-                background: idx === 0 ? 'var(--md-on-primary-container)' : idx < 3 ? '#198043' : '#146C38',
+                borderRadius: 2,
+                background: idx === 0 ? '#D91636' : idx < 3 ? '#FFFFFF' : 'rgba(255,255,255,0.45)',
                 opacity: Math.max(0.45, 1 - idx * 0.11),
               }}
               title={`${seg.label}: ${seg.count}`}
@@ -541,7 +541,7 @@ export const CapacityGaugeAndBreakdown: FC<{
                       width: 8,
                       height: 8,
                       borderRadius: 2,
-                      background: idx === 0 ? 'var(--md-on-primary-container)' : '#198043',
+                      background: idx === 0 ? '#D91636' : 'rgba(255,255,255,0.65)',
                       flexShrink: 0,
                     }}
                   />

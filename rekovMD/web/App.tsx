@@ -10,6 +10,7 @@ import {
 import { LoginView } from './components/LoginView';
 import DoctorDeskView from '../doctor/DoctorDeskView';
 import ReceptionistDeskView from '../receptionist/ReceptionistDeskView';
+import { FluidAiDock } from '@fluidai/FluidAiDock';
 
 function syncRoute(session: StaffSession | null): RekovmdHashRoute {
   const rawHash = typeof window !== 'undefined' ? window.location.hash : '#/login';
@@ -50,8 +51,12 @@ export const App: React.FC = () => {
 
   return (
     <CurrencyProvider>
-      {route === '#/doctor-desk' && session?.role === 'DOCTOR' ? (
-        <DoctorDeskView onSignOut={handleSignOut} />
+      <FluidAiDock showBackground={true} showFolders={Boolean(session && route !== '#/login')} />
+      {(route === '#/doctor-desk' || route === '#/doctor-desk/page2') && session?.role === 'DOCTOR' ? (
+        <DoctorDeskView
+          onSignOut={handleSignOut}
+          initialSection={route === '#/doctor-desk/page2' ? 'page2' : 'queue'}
+        />
       ) : route === '#/receptionist' && session?.role === 'RECEPTIONIST' ? (
         <ReceptionistDeskView onSignOut={handleSignOut} />
       ) : (

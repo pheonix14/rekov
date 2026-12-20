@@ -68,12 +68,12 @@ def _lookup_ticket_status_reply(chat_id: str, query_text: str) -> str:
 
     if not ticket:
         return (
-            f"No active MediVERSE ticket found for '{lookup}'.\n"
+            f"No active REKOV ticket found for '{lookup}'.\n"
             "Send 'hi' to start a new registration or check with your token number (e.g. 'status GEN-101')."
         )
 
     return (
-        f"MediVERSE Ticket Status\n"
+        f"REKOV Ticket Status\n"
         f"Token: {ticket.token_number}\n"
         f"Patient: {ticket.patient_name}\n"
         f"Status: {ticket.status}\n"
@@ -152,7 +152,7 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
         ticket = queue_service.get_ticket(digits[-10:] if len(digits) > 10 else digits)
         if ticket:
             pdf_res = send_ticket_user_pdf_whatsapp(ticket, phone_number=chat_id, ensure_pdf=True, session=session)
-            reply = f"Here is your MediVERSE User PDF receipt for token *{ticket.token_number}*."
+            reply = f"Here is your REKOV User PDF receipt for token *{ticket.token_number}*."
             if not pdf_res.get("ok"):
                 send_whatsapp_dm(chat_id, reply + f"\n(Gateway notice: {pdf_res.get('error') or pdf_res.get('reason')})", session=session)
             return reply
@@ -189,7 +189,7 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
         if not reply:
             from rekovbot.brand_assets import ensure_welcome_greeting_text
             reply = ensure_welcome_greeting_text(
-                "Hello! Welcome to MediVERSE Hospital. How can I assist you?\n\n1. Booking\n2. See Existing Status\n3. Check Doctors"
+                "Hello! Welcome to REKOV Hospital. How can I assist you?\n\n1. Booking\n2. See Existing Status\n3. Check Doctors"
             )
 
         if res.get("action") == "BOOK_TICKET":
@@ -237,7 +237,7 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
         print(f"[WhatsApp] Bot bridge error: {exc}")
         from rekovbot.brand_assets import ensure_welcome_greeting_text
         reply = ensure_welcome_greeting_text(
-            "Hello! Welcome to MediVERSE Hospital! Please share your full name or reply 'status <TOKEN>'."
+            "Hello! Welcome to REKOV Hospital! Please share your full name or reply 'status <TOKEN>'."
         )
 
     result: dict = {}
@@ -253,7 +253,7 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
             chat_id,
             str(res["welcome_photo_path"]),
             caption=reply,
-            filename="mediverse_ai.jpg",
+            filename="rekov_ai.jpg",
             session=session,
         )
     if not result.get("ok") and result.get("status_code") != 429:
@@ -277,7 +277,7 @@ def process_whatsapp_message(chat_id: str, text: str, session: Optional[str] = N
                             chat_id,
                             str(res["welcome_photo_path"]),
                             caption=reply,
-                            filename="mediverse_ai.jpg",
+                            filename="rekov_ai.jpg",
                             session=session,
                         )
                         if not r2.get("ok") and r2.get("status_code") != 429:
@@ -325,7 +325,7 @@ def whatsapp_connect_page():
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MediVERSE WhatsApp Connect</title>
+  <title>REKOV WhatsApp Connect</title>
   <style>
     body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#0b0d12; color:#f1f5f9; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:24px; }
     .card { width:100%; max-width:520px; background:#141821; border:1px solid #262c3a; border-radius:16px; padding:26px; box-shadow:0 20px 50px rgba(0,0,0,.5); text-align:center; }
@@ -346,7 +346,7 @@ def whatsapp_connect_page():
 </head>
 <body>
   <div class="card">
-    <h1>Rekov MediVERSE · WhatsApp</h1>
+    <h1>REKOV · WhatsApp</h1>
     <div id="badge" class="badge">Checking WhatsApp gateway...</div>
     <div id="providerNote" class="note" style="display:none;"></div>
     <p id="qrHelp" style="font-size:13px;color:#94a3b8;margin:0 0 10px;display:none;">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
@@ -379,7 +379,7 @@ def whatsapp_connect_page():
       const r = await fetch('/api/v1/bot/whatsapp/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone_number: phone, message: 'Hello from Rekov MediVERSE! WhatsApp integration check.' })
+        body: JSON.stringify({ phone_number: phone, message: 'Hello from REKOV! WhatsApp integration check.' })
       });
       const d = await r.json();
       log.textContent = r.ok ? ('Sent via ' + (d.provider || 'gateway') + ' to ' + d.chat_id) : ('Error: ' + (d.detail || JSON.stringify(d)));

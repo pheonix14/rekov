@@ -192,6 +192,7 @@ class ReceptionistAiQueryRequest(BaseModel):
     query: str
     history: Optional[List[Dict[str, str]]] = None
     use_qwen: Optional[bool] = True
+    model: Optional[str] = None
 
 @router.get("/doctors", response_model=List[Doctor])
 def get_doctors():
@@ -332,6 +333,302 @@ def _load_all_tickets_resilient() -> tuple[List[dict], str]:
     return tickets, source_used
 
 
+class RecordEditRequest(BaseModel):
+    ticket_id: Optional[str] = None
+    session_id: Optional[str] = None
+    channel: Optional[str] = None
+    chat_id: Optional[str] = None
+    patient_name: Optional[str] = None
+    patient_phone: Optional[str] = None
+    patient_age: Optional[int] = None
+    patient_gender: Optional[str] = None
+    extra_notes: Optional[str] = None
+    doctor_id: Optional[str] = None
+
+    @field_validator("patient_phone")
+    @classmethod
+    def validate_record_phone(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or v.strip() == "":
+            return v
+        digits = "".join(ch for ch in v if ch.isdigit())
+        if len(digits) < 10 or len(digits) > 12:
+            raise ValueError("Phone number must be 10-12 digits")
+        return digits[-10:] if len(digits) >= 10 else digits
+
+    @field_validator("patient_age")
+    @classmethod
+    def validate_record_age(cls, v: Optional[int]) -> Optional[int]:
+        if v is None:
+            return v
+        if not (1 <= int(v) <= 120):
+            raise ValueError("Age must be between 1 and 120")
+        return int(v)
+
+
+def classify_record_channel(
+    session_id: Optional[str],
+    platform: Optional[str] = None,
+    meta: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Classify a clinic record consistently into 'whatsapp', 'telegram', 'phone', or 'kiosk'."""
+    plat = str(platform or "").strip().lower()
+    if plat in ("whatsapp", "telegram", "phone", "kiosk"):
+        return plat
+    if isinstance(meta, dict):
+        mch = str(meta.get("channel") or meta.get("source_channel") or "").strip().lower()
+        if mch in ("whatsapp", "telegram", "phone", "kiosk"):
+            return mch
+    sid = str(session_id or "").strip().lower()
+    if sid.startswith(("wa_", "wa-")):
+        return "whatsapp"
+    if sid.startswith(("tg_", "tg-")):
+        return "telegram"
+    if sid.startswith(("call-session", "phone", "voice-", "ivr")):
+        return "phone"
+    return "kiosk"
+
+
+def _load_unified_channel_records(
+    channel: Optional[str] = None,
+    search: Optional[str] = None,
+    limit: int = 300,
+) -> Dict[str, Any]:
+    """Aggregate WhatsApp, Telegram, Kiosk, and Phone intake records without double-counting."""
+    from pathlib import Path
+    from app.services.pdf_service import USER_DIR as RECEIPTS_USER_DIR
+
+    tickets, source_used = _load_all_tickets_resilient()
+    tickets_by_id: Dict[str, dict] = {}
+    for t in tickets:
+        tid = str(t.get("ticket_id") or "").strip()
+        if tid:
+            tickets_by_id[tid] = t
+
+    records: List[Dict[str, Any]] = []
+    consumed_ticket_ids: set[str] = set()
+
+    try:
+        from rekovbot.hub_router import list_bot_registrations
+
+        bot_data = list_bot_registrations(limit=300)
+        for item in bot_data.get("items") or []:
+            tid = str(item.get("ticket_id") or "").strip()
+            linked = tickets_by_id.get(tid) if tid else None
+            if tid and linked:
+                consumed_ticket_ids.add(tid)
+            ch = classify_record_channel(item.get("session_id"), item.get("platform"))
+            stage = str((linked or {}).get("status") or item.get("stage") or "START").upper()
+            records.append({
+                "record_id": f"{ch}:{item.get('reg_id') or item.get('session_id') or item.get('chat_id')}",
+                "channel": ch,
+                "managed_id": str(item.get("reg_id") or item.get("session_id") or ""),
+                "session_id": str(item.get("session_id") or ""),
+                "chat_id": str(item.get("chat_id") or ""),
+                "username": str(item.get("username") or ""),
+                "patient_name": str((linked or {}).get("patient_name") or item.get("patient_name") or ""),
+                "patient_phone": str((linked or {}).get("patient_phone") or item.get("patient_phone") or ""),
+                "patient_age": (linked or {}).get("patient_age"),
+                "patient_gender": str((linked or {}).get("patient_gender") or ""),
+                "extra_notes": str((linked or {}).get("extra_notes") or item.get("symptoms") or ""),
+                "doctor_id": str((linked or {}).get("doctor_id") or ""),
+                "department_name": str((linked or {}).get("department_name") or ""),
+                "doctor_name": str((linked or {}).get("doctor_name") or ""),
+                "total_fee": float((linked or {}).get("total_fee") or 0),
+                "stage": stage,
+                "status": stage,
+                "ticket_id": tid,
+                "token_number": str((linked or {}).get("token_number") or item.get("token_number") or ""),
+                "reg_number": str(item.get("reg_number") or ""),
+                "pdf_sent": bool(item.get("pdf_sent")),
+                "pdf_exists": bool(item.get("pdf_exists")),
+                "pdf_url": str(item.get("pdf_url") or (f"/api/v1/queue/ticket/{tid}/pdf" if tid else "")),
+                "updated_at": str(item.get("updated_at") or (linked or {}).get("created_at") or ""),
+                "source": "bot_session",
+                "can_reset_bot": True,
+            })
+    except Exception:
+        pass
+
+    for t in tickets:
+        tid = str(t.get("ticket_id") or "").strip()
+        if tid and tid in consumed_ticket_ids:
+            continue
+        sid = str(t.get("session_id") or "").strip()
+        ch = classify_record_channel(sid)
+        pdf_file = Path(RECEIPTS_USER_DIR) / f"{tid}_user.pdf" if tid else None
+        pdf_exists = bool(pdf_file and pdf_file.is_file() and pdf_file.stat().st_size > 0)
+        status_str = str(t.get("status") or "WAITING").upper()
+        records.append({
+            "record_id": f"{ch}:{tid or t.get('token_number')}",
+            "channel": ch,
+            "managed_id": sid or str(t.get("token_number") or tid),
+            "session_id": sid,
+            "chat_id": str(t.get("patient_phone") or ""),
+            "username": "",
+            "patient_name": str(t.get("patient_name") or "Walk-in"),
+            "patient_phone": str(t.get("patient_phone") or ""),
+            "patient_age": t.get("patient_age"),
+            "patient_gender": str(t.get("patient_gender") or ""),
+            "extra_notes": str(t.get("extra_notes") or ""),
+            "doctor_id": str(t.get("doctor_id") or ""),
+            "department_name": str(t.get("department_name") or t.get("department_id") or ""),
+            "doctor_name": str(t.get("doctor_name") or ""),
+            "total_fee": float(t.get("total_fee") or 0),
+            "stage": status_str,
+            "status": status_str,
+            "ticket_id": tid,
+            "token_number": str(t.get("token_number") or ""),
+            "reg_number": "",
+            "pdf_sent": False,
+            "pdf_exists": pdf_exists,
+            "pdf_url": f"/api/v1/queue/ticket/{tid}/pdf" if tid else "",
+            "updated_at": str(t.get("created_at") or ""),
+            "source": source_used,
+            "can_reset_bot": False,
+        })
+
+    records.sort(key=lambda r: str(r.get("updated_at") or ""), reverse=True)
+    counts = {
+        "all": len(records),
+        "whatsapp": sum(1 for r in records if r["channel"] == "whatsapp"),
+        "telegram": sum(1 for r in records if r["channel"] == "telegram"),
+        "kiosk": sum(1 for r in records if r["channel"] == "kiosk"),
+        "phone": sum(1 for r in records if r["channel"] == "phone"),
+        "completed": sum(1 for r in records if r["stage"] in ("DONE", "COMPLETED", "SUCCESS", "CONSUMED", "ARCHIVED")),
+    }
+
+    filtered = records
+    ch_filter = (channel or "").strip().lower()
+    if ch_filter and ch_filter != "all":
+        filtered = [r for r in filtered if r["channel"] == ch_filter]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered = [
+            r for r in filtered
+            if q in f"{r['managed_id']} {r['patient_name']} {r['patient_phone']} {r['token_number']} {r['doctor_name']} {r['department_name']} {r['ticket_id']}".lower()
+        ]
+
+    return {
+        "total": counts["all"],
+        "filtered_count": len(filtered),
+        "counts": counts,
+        "source": source_used,
+        "items": filtered[: max(1, min(limit, 500))],
+    }
+
+
+@router.get("/records")
+def get_all_channel_records(
+    channel: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    limit: int = Query(300, ge=1, le=500),
+):
+    """Return unified intake & consultation records across WhatsApp, Telegram, Kiosk, and Phone."""
+    return _load_unified_channel_records(channel=channel, search=search, limit=limit)
+
+
+@router.put("/records/edit")
+def edit_channel_record(req: RecordEditRequest):
+    """Update patient name and details across All Records (TicketModel & BotSession)."""
+    updated_ticket = None
+    updated_bot = False
+
+    if req.ticket_id:
+        db = SessionLocal()
+        try:
+            t = db.query(TicketModel).filter(TicketModel.ticket_id == req.ticket_id).first()
+            if not t:
+                t = db.query(TicketModel).filter(TicketModel.token_number == req.ticket_id).first()
+            if t:
+                before_snap = f"{t.patient_name} | {t.patient_phone} | age={t.patient_age} | gender={t.patient_gender}"
+                if req.patient_name is not None and req.patient_name.strip():
+                    t.patient_name = req.patient_name.strip()
+                if req.patient_phone is not None and req.patient_phone.strip():
+                    t.patient_phone = req.patient_phone.strip()
+                if req.patient_age is not None:
+                    t.patient_age = req.patient_age
+                if req.patient_gender is not None:
+                    t.patient_gender = req.patient_gender.strip() or None
+                if req.extra_notes is not None:
+                    t.extra_notes = req.extra_notes.strip() or None
+                if req.doctor_id is not None and req.doctor_id.strip():
+                    doc_obj = queue_service.doctors.get(req.doctor_id.strip())
+                    if doc_obj:
+                        t.doctor_id = doc_obj.id
+                        t.doctor_name = doc_obj.name
+                        t.room_number = doc_obj.room_number
+                        if doc_obj.department_id:
+                            t.department_id = doc_obj.department_id
+                            dep_obj = queue_service.departments.get(doc_obj.department_id)
+                            if dep_obj:
+                                t.department_name = dep_obj.name
+                db.commit()
+                db.refresh(t)
+                schema_t = queue_service._model_to_schema(t)
+                t_dict = schema_t.model_dump() if hasattr(schema_t, "model_dump") else (schema_t.dict() if hasattr(schema_t, "dict") else dict(schema_t.__dict__))
+                _archive_ticket_to_receptionist(t_dict)
+                try:
+                    queue_service._sync_archive_snapshot(schema_t)
+                except Exception:
+                    pass
+                after_snap = f"{t.patient_name} | {t.patient_phone} | age={t.patient_age} | gender={t.patient_gender}"
+                _log_receptionist_action(
+                    "ALL_RECORDS_EDIT",
+                    f"Edited record {t.token_number or t.ticket_id}",
+                    entity=t.token_number or t.ticket_id,
+                    before=before_snap,
+                    after=after_snap,
+                )
+                updated_ticket = t_dict
+        finally:
+            db.close()
+
+    if req.session_id or (req.channel in ("whatsapp", "telegram") and req.chat_id):
+        from app.core.database import BotSession
+
+        db_b = SessionLocal()
+        try:
+            q_bot = db_b.query(BotSession)
+            if req.session_id:
+                rec = q_bot.filter(BotSession.session_id == req.session_id).first()
+            else:
+                rec = (
+                    q_bot.filter(BotSession.platform == req.channel, BotSession.chat_id == str(req.chat_id))
+                    .order_by(BotSession.updated_at.desc())
+                    .first()
+                )
+            if rec:
+                try:
+                    st = json.loads(rec.state or "{}")
+                except Exception:
+                    st = {}
+                before_b = f"{st.get('name') or st.get('patient_name') or ''} | {st.get('phone') or ''}"
+                if req.patient_name is not None and req.patient_name.strip():
+                    st["name"] = req.patient_name.strip()
+                    st["patient_name"] = req.patient_name.strip()
+                if req.patient_phone is not None and req.patient_phone.strip():
+                    st["phone"] = req.patient_phone.strip()
+                if req.extra_notes is not None:
+                    st["symptoms"] = req.extra_notes.strip()
+                rec.state = json.dumps(st)
+                db_b.commit()
+                updated_bot = True
+                _log_receptionist_action(
+                    "ALL_RECORDS_BOT_EDIT",
+                    f"Updated {rec.platform} record {rec.session_id}",
+                    entity=rec.session_id,
+                    before=before_b,
+                    after=f"{st.get('name', '')} | {st.get('phone', '')}",
+                )
+        finally:
+            db_b.close()
+
+    if not updated_ticket and not updated_bot:
+        raise HTTPException(status_code=404, detail="Record not found to update")
+
+    return {"ok": True, "ticket": updated_ticket, "bot_updated": updated_bot}
+
+
 @router.get("/tickets/all")
 def get_all_tickets_resilient():
     """Return merged tickets across Pure-CSV stores and CSV backup/archive files."""
@@ -341,12 +638,13 @@ def get_all_tickets_resilient():
 
 @router.post("/ai-helper")
 def receptionist_ai_helper(req: ReceptionistAiQueryRequest):
-    """Natural-language AI Helper & Qwen Whole-Database Q&A endpoint for ReceptionistMiniQwenChat."""
+    """Natural-language AI Helper & Qwen Whole-Database Q&A endpoint for Ask Agent / Receptionist."""
     from rekovMD.receptionist.receptionist_ai import handle_receptionist_ai_query
     res = handle_receptionist_ai_query(
         req.query,
         history=req.history,
         prefer_qwen=True if req.use_qwen is None else bool(req.use_qwen),
+        model_override=req.model,
     )
     _log_receptionist_action("AI_HELPER_QUERY", f"query='{req.query[:80]}' intent={res.get('intent')} source={res.get('source')}")
     return res
@@ -1360,3 +1658,157 @@ def download_rdb_csv(filename: str = Query(..., description="CSV filename in rdb
     if not os.path.isfile(fpath):
         raise HTTPException(status_code=404, detail="CSV file not found")
     return FileResponse(fpath, media_type="text/csv", filename=clean_name)
+
+
+# --- Calendar-Based Timetable & Opening/Closing Overrides ---
+CALENDAR_OVERRIDES_FILE = os.path.join(RDB_MANAGER_DIR, "calendar_overrides.json")
+
+
+def _validate_iso_date(date_str: str) -> str:
+    clean = (date_str or "").strip()
+    try:
+        datetime.datetime.strptime(clean, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format; expected YYYY-MM-DD")
+    return clean
+
+
+def _validate_hhmm(val: Optional[str]) -> Optional[str]:
+    if val is None or str(val).strip() == "":
+        return None
+    clean = str(val).strip()
+    try:
+        datetime.datetime.strptime(clean, "%H:%M")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid time format; expected HH:MM (24-hour)")
+    return clean
+
+
+def _load_calendar_overrides() -> dict:
+    default_store = {"days": {}, "doctors": {}}
+    if not os.path.isfile(CALENDAR_OVERRIDES_FILE):
+        return default_store
+    try:
+        with open(CALENDAR_OVERRIDES_FILE, mode="r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return default_store
+        return {
+            "days": raw.get("days") if isinstance(raw.get("days"), dict) else {},
+            "doctors": raw.get("doctors") if isinstance(raw.get("doctors"), dict) else {},
+        }
+    except Exception:
+        return default_store
+
+
+def _save_calendar_overrides(store: dict) -> None:
+    os.makedirs(RDB_MANAGER_DIR, exist_ok=True)
+    tmp_path = f"{CALENDAR_OVERRIDES_FILE}.tmp"
+    with open(tmp_path, mode="w", encoding="utf-8") as f:
+        json.dump(store, f, indent=2)
+    os.replace(tmp_path, CALENDAR_OVERRIDES_FILE)
+
+
+class CalendarDayOverrideRequest(BaseModel):
+    date: str
+    is_closed: bool = False
+    open_time: Optional[str] = None
+    close_time: Optional[str] = None
+    note: Optional[str] = None
+
+
+class CalendarDoctorOverrideRequest(BaseModel):
+    date: str
+    doctor_id: str
+    is_off: bool = False
+    open_time: Optional[str] = None
+    close_time: Optional[str] = None
+    note: Optional[str] = None
+
+
+@router.get("/calendar/overrides")
+def get_calendar_overrides():
+    """Return persisted clinic day overrides and per-date doctor opening/closing overrides."""
+    store = _load_calendar_overrides()
+    return {"status": "ok", "days": store["days"], "doctors": store["doctors"]}
+
+
+@router.post("/calendar/overrides/day")
+def save_calendar_day_override(req: CalendarDayOverrideRequest):
+    """Save opening/closing hours or holiday closed status for a specific calendar date."""
+    date_key = _validate_iso_date(req.date)
+    open_t = _validate_hhmm(req.open_time)
+    close_t = _validate_hhmm(req.close_time)
+    note_clean = (req.note or "").strip()[:240]
+    store = _load_calendar_overrides()
+    store["days"][date_key] = {
+        "is_closed": bool(req.is_closed),
+        "open_time": None if req.is_closed else open_t,
+        "close_time": None if req.is_closed else close_t,
+        "note": note_clean,
+        "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    _save_calendar_overrides(store)
+    status_desc = "CLOSED" if req.is_closed else f"OPEN {open_t or 'default'}-{close_t or 'default'}"
+    _log_receptionist_action(
+        "CALENDAR_DAY_OVERRIDE",
+        f"{date_key}: {status_desc} {note_clean}".strip(),
+        entity=date_key,
+    )
+    return {"status": "ok", "date": date_key, "override": store["days"][date_key], **store}
+
+
+@router.delete("/calendar/overrides/day/{date_str}")
+def delete_calendar_day_override(date_str: str):
+    """Clear day-level calendar override and restore default clinic schedule."""
+    date_key = _validate_iso_date(date_str)
+    store = _load_calendar_overrides()
+    store["days"].pop(date_key, None)
+    _save_calendar_overrides(store)
+    _log_receptionist_action("CALENDAR_DAY_RESET", f"Cleared clinic day override for {date_key}", entity=date_key)
+    return {"status": "ok", "date": date_key, **store}
+
+
+@router.post("/calendar/overrides/doctor")
+def save_calendar_doctor_override(req: CalendarDoctorOverrideRequest):
+    """Save a date-specific opening/closing shift or day-off override for a single doctor."""
+    date_key = _validate_iso_date(req.date)
+    doc_id = (req.doctor_id or "").strip()
+    if not doc_id:
+        raise HTTPException(status_code=400, detail="doctor_id is required")
+    open_t = _validate_hhmm(req.open_time)
+    close_t = _validate_hhmm(req.close_time)
+    note_clean = (req.note or "").strip()[:240]
+    store = _load_calendar_overrides()
+    day_docs = store["doctors"].setdefault(date_key, {})
+    day_docs[doc_id] = {
+        "is_off": bool(req.is_off),
+        "open_time": None if req.is_off else open_t,
+        "close_time": None if req.is_off else close_t,
+        "note": note_clean,
+        "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    _save_calendar_overrides(store)
+    shift_desc = "OFF" if req.is_off else f"{open_t or 'default'}-{close_t or 'default'}"
+    _log_receptionist_action(
+        "CALENDAR_DOCTOR_OVERRIDE",
+        f"{doc_id} on {date_key}: {shift_desc} {note_clean}".strip(),
+        entity=doc_id,
+    )
+    return {"status": "ok", "date": date_key, "doctor_id": doc_id, "override": day_docs[doc_id], **store}
+
+
+@router.delete("/calendar/overrides/doctor/{date_str}/{doctor_id}")
+def delete_calendar_doctor_override(date_str: str, doctor_id: str):
+    """Clear a single doctor's override on a given date."""
+    date_key = _validate_iso_date(date_str)
+    doc_id = (doctor_id or "").strip()
+    store = _load_calendar_overrides()
+    day_docs = store["doctors"].get(date_key)
+    if isinstance(day_docs, dict):
+        day_docs.pop(doc_id, None)
+        if not day_docs:
+            store["doctors"].pop(date_key, None)
+    _save_calendar_overrides(store)
+    _log_receptionist_action("CALENDAR_DOCTOR_RESET", f"Cleared override for {doc_id} on {date_key}", entity=doc_id)
+    return {"status": "ok", "date": date_key, "doctor_id": doc_id, **store}

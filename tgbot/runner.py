@@ -1,7 +1,7 @@
 """
 tgbot/runner.py
 ===============
-Background long-polling & webhook lifecycle manager for the MediVERSE
+Background long-polling & webhook lifecycle manager for the REKOV
 Telegram Bot (`tgbot`).
 
 Automatically runs Telegram `getUpdates` in a resilient daemon thread when a
@@ -25,7 +25,7 @@ from tgbot.storage import get_telegram_outbox, list_user_profiles
 from rekovbot.brand_assets import sync_telegram_profile_photo_if_needed
 
 BOT_COMMANDS: List[Dict[str, str]] = [
-    {"command": "start", "description": "Start MediVERSE patient registration"},
+    {"command": "start", "description": "Start REKOV patient registration"},
     {"command": "register", "description": "Begin a new hospital check-in"},
     {"command": "status", "description": "Track queue token or ticket status"},
     {"command": "doctors", "description": "View Available, Busy & Off-Duty doctors"},

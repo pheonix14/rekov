@@ -25,6 +25,8 @@ from app.services.pdf_service import generate_receipts
 from app.services.queue_service import queue_service
 from app.services.storage_service import upload_receipt
 from rekovMD.doctor.receipt_upgrade_service import (
+    build_default_doctor_signature_svg,
+    ensure_assumed_page2_payload,
     load_upgraded_receipt,
     now_timestamp_str,
     parse_receipt_qr_payload,
@@ -140,6 +142,8 @@ class UpgradeReceiptRequest(BaseModel):
     diagnosis: Optional[str] = None
     prescription: Optional[str] = None
     doctor_notes: Optional[str] = None
+    digital_signature: Optional[str] = None
+    follow_up_advice: Optional[str] = None
     extra_items: Optional[List[ExtraFeeItem]] = None
     base_fee: Optional[float] = None
     doctor_id: Optional[str] = None
@@ -461,6 +465,12 @@ def upgrade_doctor_receipt(req: UpgradeReceiptRequest):
     diagnosis = req.diagnosis.strip() if req.diagnosis is not None else curr.get("diagnosis")
     prescription = req.prescription.strip() if req.prescription is not None else curr.get("prescription")
     doctor_notes = req.doctor_notes.strip() if req.doctor_notes is not None else curr.get("doctor_notes")
+    follow_up_advice = req.follow_up_advice.strip() if req.follow_up_advice is not None else curr.get("follow_up_advice")
+    digital_signature = (
+        req.digital_signature.strip()
+        if (req.digital_signature is not None and req.digital_signature.strip())
+        else (curr.get("digital_signature") or build_default_doctor_signature_svg(verified_by, ts_now))
+    )
 
     save_upgraded_receipt(
         ticket.ticket_id,
@@ -473,6 +483,8 @@ def upgrade_doctor_receipt(req: UpgradeReceiptRequest):
             "diagnosis": diagnosis,
             "prescription": prescription,
             "doctor_notes": doctor_notes,
+            "digital_signature": digital_signature,
+            "follow_up_advice": follow_up_advice,
             "extra_items": sanitized_items,
             "base_fee": base_fee,
             "total_fee": new_total,
@@ -580,3 +592,29 @@ def download_upgraded_receipt_pdf(ticket_id: str, refresh: bool = False):
         media_type="application/pdf",
         filename=f"MediVERSE_Receipt_{ticket.token_number}.pdf",
     )
+
+
+@router.get("/page2/{ticket_id}")
+def get_doctor_page2(ticket_id: str):
+    """Return Page 1 ticket + Page 2 Doctor Clinical Notes & Digital Signature payload."""
+    ticket = queue_service.get_ticket(ticket_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    page2 = ensure_assumed_page2_payload(ticket)
+    return {
+        "ok": True,
+        "ticket": ticket,
+        "page2": page2,
+    }
+
+
+@router.post("/complete-page2")
+def complete_doctor_page2(req: UpgradeReceiptRequest):
+    """Complete consultation in rekovMD and save Doctor Notes + Digital Signature onto Page 2."""
+    if not (req.mark_status and req.mark_status.strip()):
+        req.mark_status = "COMPLETED"
+    res = upgrade_doctor_receipt(req)
+    t = res.get("ticket")
+    if t is not None:
+        res["page2"] = ensure_assumed_page2_payload(t)
+    return res

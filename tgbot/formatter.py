@@ -2,7 +2,7 @@
 tgbot/formatter.py
 ==================
 Converters, message chunking, and interactive Telegram Inline/Reply Keyboards
-matched directly to MediVERSE's guided intake states.
+matched directly to REKOV's guided intake states.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 def markdown_to_telegram_html(text: str) -> str:
     """
     Safely escape HTML entities and convert `**bold**` / `` `code` `` markdown
-    used by MediVERSE scripts into valid Telegram Bot API HTML.
+    used by REKOV scripts into valid Telegram Bot API HTML.
     """
     raw = (text or "").strip()
     if not raw:
@@ -88,7 +88,7 @@ def build_reply_markup(
     lang: str = "en",
 ) -> Optional[Dict[str, Any]]:
     """
-    Build Telegram Inline/Reply keyboards matching the active MediVERSE intake step & `quick_replies`.
+    Build Telegram Inline/Reply keyboards matching the active REKOV intake step & `quick_replies`.
     Note: Telegram rejects non-HTTPS URLs inside InlineKeyboardButton.url, so URL buttons
     are attached only when `public_url` starts with `https://`.
     """
@@ -229,7 +229,7 @@ def build_reply_markup(
 def format_departments_message(departments: List[dict]) -> str:
     if not departments:
         return "No hospital departments are currently listed."
-    lines = ["**MediVERSE Hospital Departments**", ""]
+    lines = ["**REKOV Hospital Departments**", ""]
     for idx, d in enumerate(departments, start=1):
         name = d.get("name") or d.get("id") or "Department"
         code = d.get("code") or ""
@@ -248,7 +248,7 @@ def format_ticket_status_message(ticket: Any, reg_number: str = "") -> str:
     promo = str(getter("promotion_note", "") or "")
     resolved_reg = reg_number or (promo.split("REG#", 1)[1].strip()[:4] if "REG#" in promo else "")
     lines = [
-        "**MediVERSE Queue Ticket Status**",
+        "**REKOV Queue Ticket Status**",
         f"Token: **{getter('token_number', 'N/A')}**",
         f"Patient: **{getter('patient_name', 'Patient')}**",
         f"Status: **{getter('status', 'WAITING')}**",

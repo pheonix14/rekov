@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://capsule-render.vercel.app/api?type=waving&color=009688&height=200&section=header&text=MediVERSE&fontSize=80&fontAlignY=35&desc=The%20Next-Gen%20Hospital%20Queue%20%26%20AI%20Assistant&descAlignY=55&descAlign=50" />
+  <img src="https://capsule-render.vercel.app/api?type=waving&color=009688&height=200&section=header&text=REKOV&fontSize=80&fontAlignY=35&desc=The%20Next-Gen%20Hospital%20Queue%20%26%20AI%20Assistant&descAlignY=55&descAlign=50" />
   
   <p align="center">
     <strong>Revolutionizing Healthcare Management with AI, Voice, and Seamless Automation</strong>
@@ -16,10 +16,10 @@
 
 ---
 
-## Why MediVERSE?
+## Why REKOV?
 **Imagine a hospital where queues manage themselves and AI triages patients before they even see a doctor.**
 
-MediVERSE (REKOV) is a full-stack, AI-powered hospital management ecosystem. It bridges physical hospital kiosks and digital AI triage across web, voice, Telegram, and WhatsApp. Whether a patient uses the Next.js touch kiosk, chats with the guided AI assistant, or records a voice note in English or Hindi, MediVERSE handles check-in, dynamic per-doctor queuing, clinical document analysis, and QR-verified digital receipts in real time.
+REKOV (REKOV) is a full-stack, AI-powered hospital management ecosystem. It bridges physical hospital kiosks and digital AI triage across web, voice, Telegram, and WhatsApp. Whether a patient uses the Next.js touch kiosk, chats with the guided AI assistant, or records a voice note in English or Hindi, REKOV handles check-in, dynamic per-doctor queuing, clinical document analysis, and QR-verified digital receipts in real time.
 
 ### Key Features
 - **Omnichannel Triage & Intake:**
@@ -79,7 +79,7 @@ MediVERSE (REKOV) is a full-stack, AI-powered hospital management ecosystem. It 
         </a>
         <br />
         <span style="color: #009688">Open Source Team</span><br/>
-        <i>Thanks to everyone who contributed to MediVERSE.</i>
+        <i>Thanks to everyone who contributed to REKOV.</i>
       </td>
     </tr>
   </table>
@@ -138,7 +138,7 @@ rekov/
 ├── interface.py         # Mode launcher & Render PORT handling
 ├── rekov/               # FastAPI Backend, Pure-CSV Store & AI Services
 ├── rekoviu/             # Next.js Frontend (Kiosk, Voice Overlay, QR Status)
-├── rekovMD/             # Doctor Desk & Receptionist Desk (UI + backend)
+├── DD/                  # Doctor Desk & AI Copilot components
 ├── ritmo/               # RITMO AI / Voice Assistant
 ├── tgbot/               # Telegram Bot integration
 ├── connection/          # Tunnel & server connectivity
@@ -149,5 +149,5 @@ rekov/
 
 <div align="center">
   <b>Built for the future of healthcare.</b><br>
-  <sub>MediVERSE v14 (Dyne 4) · Hospital AI Queue Management System</sub>
+  <sub>REKOV v14 (Dyne 4) · Hospital AI Queue Management System</sub>
 </div>

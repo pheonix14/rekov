@@ -44,33 +44,33 @@ from app.services.whatsapp_manager import (
 )
 
 GREETINGS_EN: List[str] = [
-    "Hello and welcome to MediVERSE Hospital! Let's get you checked in quickly. May I know your full name?",
-    "Hi there! Glad to help you at MediVERSE today. To start your registration, what is your name?",
-    "Good day! Welcome to the MediVERSE Care Desk. Please tell me your full name so we can begin.",
-    "Namaste and welcome to MediVERSE! I can guide you straight to the right doctor. What name should I put on your pass?",
-    "Hey! Welcome to MediVERSE Hospital. Before we check symptoms and doctors, could you tell me your full name?",
-    "Warm welcome to MediVERSE! Let's get your visit set up step by step. First, what is your name?",
+    "Hello and welcome to REKOV Hospital! Let's get you checked in quickly. May I know your full name?",
+    "Hi there! Glad to help you at REKOV today. To start your registration, what is your name?",
+    "Good day! Welcome to the REKOV Care Desk. Please tell me your full name so we can begin.",
+    "Namaste and welcome to REKOV! I can guide you straight to the right doctor. What name should I put on your pass?",
+    "Hey! Welcome to REKOV Hospital. Before we check symptoms and doctors, could you tell me your full name?",
+    "Warm welcome to REKOV! Let's get your visit set up step by step. First, what is your name?",
     "Hello! Ready whenever you are. Tell me your full name so I can start your patient file.",
-    "Welcome to MediVERSE Medical Center! To open your registration, please share your good name.",
-    "Hi! I am your MediVERSE registration assistant. Let's keep things quick — what is your full name?",
-    "Greetings from MediVERSE! I'll help you classify your concern and book a doctor. May I have your name first?",
+    "Welcome to REKOV Medical Center! To open your registration, please share your good name.",
+    "Hi! I am your REKOV registration assistant. Let's keep things quick — what is your full name?",
+    "Greetings from REKOV! I'll help you classify your concern and book a doctor. May I have your name first?",
     "Hello! Step one of check-in takes just a moment. Please tell or type your full name.",
-    "Welcome aboard at MediVERSE! Tell me your full name first, and we'll get you taken care of right away.",
+    "Welcome aboard at REKOV! Tell me your full name first, and we'll get you taken care of right away.",
     "Hi and welcome! Let's create your consultation pass. What is your full name?",
-    "Good to see you at MediVERSE! Who am I assisting today? Please share your full name.",
+    "Good to see you at REKOV! Who am I assisting today? Please share your full name.",
 ]
 
 GREETINGS_HI: List[str] = [
-    "Namaste! MediVERSE Hospital mein aapka swagat hai. Shuru karne ke liye kripya apna poora naam bataiye.",
-    "Hello ji! MediVERSE mein aapka swagat hai. Registration shuru karne ke liye apna naam batayein.",
+    "Namaste! REKOV Hospital mein aapka swagat hai. Shuru karne ke liye kripya apna poora naam bataiye.",
+    "Hello ji! REKOV mein aapka swagat hai. Registration shuru karne ke liye apna naam batayein.",
     "Swagat hai! Main aapke doctor booking aur madad ke liye taiyar hoon. Sabse pehle apna poora naam bataiye.",
-    "Namaskar! MediVERSE Care Desk par aapka swagat hai. Kripya apna naam batayein.",
+    "Namaskar! REKOV Care Desk par aapka swagat hai. Kripya apna naam batayein.",
     "Hi! Aapki registration jaldi shuru karte hain. Kripya apna poora naam boliye ya type kijiye.",
-    "MediVERSE Hospital mein khushamdeed! Pehle apna poora naam batayein, phir hum aage badhenge.",
+    "REKOV Hospital mein khushamdeed! Pehle apna poora naam batayein, phir hum aage badhenge.",
 ]
 
 _EXTRA_GREET_WORDS = {
-    "there", "assistant", "mediverse", "ritmo", "hospital", "sir", "madam",
+    "there", "assistant", "rekov", "ritmo", "hospital", "sir", "madam",
     "ji", "bro", "good", "day", "to", "you", "hlo", "helo", "namaste",
 }
 
@@ -764,7 +764,7 @@ def _invoke_qwen_solution(
         include_pii=False,
     )
     clinical_instruction = (
-        f"You are Qwen at MediVERSE Hospital (Privacy-Safe Mode: never ask for or mention personal names, phones, or IDs). "
+        f"You are Qwen at REKOV Hospital (Privacy-Safe Mode: never ask for or mention personal names, phones, or IDs). "
         f"Reply in 2 concise plain sentences using the live hospital doctors/fees/rooms below plus safe immediate self-care & red flags for {department}. "
         f"Match language ({lang}).\n\n{public_db_prompt}"
     )
@@ -937,7 +937,7 @@ def _build_qwen_symptom_review(
     if use_qwen:
         try:
             sys_p = (
-                f"You are Qwen at MediVERSE Hospital (Privacy-Safe Mode: never ask for names, phones, or IDs). "
+                f"You are Qwen at REKOV Hospital (Privacy-Safe Mode: never ask for names, phones, or IDs). "
                 f"A patient wrote symptoms: '{raw_symptoms}' (understood clinically as: '{clinical_understood}', recommended department: '{dept_name}'). "
                 f"Write 2 complete plain sentences: (1) explain what these symptoms indicate & why {dept_name} fits, "
                 f"and (2) give practical immediate self-care & precautions before seeing the doctor. Zero emojis."
@@ -1107,7 +1107,7 @@ def _is_hi(lang: Optional[str]) -> bool:
 
 def _language_prompt_text() -> str:
     return (
-        "Welcome to **MediVERSE** — Developed by **pheonix14**\n\n"
+        "Welcome to **REKOV** — Developed by **pheonix14**\n\n"
         "Please choose your language / कृपया अपनी भाषा चुनें:\n"
         "1. **English**\n"
         "2. **हिंदी (Hindi)**"
@@ -1225,14 +1225,14 @@ CHANGE_FIELD_QUICK_REPLIES: List[dict] = [
 def _menu_reply_text(lang: str = "en") -> str:
     if _is_hi(lang):
         return (
-            "**MediVERSE** में आपका स्वागत है — **pheonix14** द्वारा विकसित\n\n"
+            "**REKOV** में आपका स्वागत है — **pheonix14** द्वारा विकसित\n\n"
             "1. **अपॉइंटमेंट बुक करें (Booking)**\n"
             "2. **मौजूदा स्टेटस देखें (Status)**\n"
             "3. **डॉक्टर और फीस देखें (Doctors)**\n"
             "4. **बुकिंग रद्द करें (Cancel & Erase)**"
         )
     return (
-        "Welcome to **MediVERSE** — Developed by **pheonix14**\n\n"
+        "Welcome to **REKOV** — Developed by **pheonix14**\n\n"
         "1. **Booking**\n"
         "2. **See Existing Status**\n"
         "3. **Check Doctors**\n"
@@ -1780,6 +1780,42 @@ def handle_guided_intake(
             intake_stage="ASK_LANGUAGE",
         )
 
+    if lower in ("hindi", "hindii", "speak hindi", "switch to hindi", "use hindi", "hindi please") or text.strip() in ("हिंदी", "हिन्दी", "हिंदी (Hindi)", "हिन्दी (Hindi)"):
+        intake["lang"] = "hi"
+        intake["lang_locked"] = True
+        sess_data["preferred_lang"] = "hi-IN"
+        if stage in ("ASK_LANGUAGE", "START", ""):
+            intake["stage"] = "MAIN_MENU"
+        cur_next = intake.get("stage") or "MAIN_MENU"
+        return reply_and_save_cb(
+            sid,
+            history,
+            _menu_reply_text("hi") if cur_next == "MAIN_MENU" else "ठीक है, अब पूरी वेबसाइट और सहायक हिंदी में सक्रिय है। आप आगे बोल या लिख सकते हैं।",
+            action="SET_LANGUAGE",
+            action_data={"speech_lang": "hi-IN", "lang": "hi", "label": "Hindi (हिंदी)"},
+            quick_replies=_menu_quick_replies("hi") if cur_next == "MAIN_MENU" else _nav_quick_replies(intake),
+            backend="scripted:set-language-hi",
+            intake_stage=cur_next,
+        )
+
+    if lower in ("english", "speak english", "switch to english", "use english", "english please"):
+        intake["lang"] = "en"
+        intake["lang_locked"] = True
+        sess_data["preferred_lang"] = "en-IN"
+        if stage in ("ASK_LANGUAGE", "START", ""):
+            intake["stage"] = "MAIN_MENU"
+        cur_next = intake.get("stage") or "MAIN_MENU"
+        return reply_and_save_cb(
+            sid,
+            history,
+            _menu_reply_text("en") if cur_next == "MAIN_MENU" else "Okay, language switched back to English across the website and assistant.",
+            action="SET_LANGUAGE",
+            action_data={"speech_lang": "en-IN", "lang": "en", "label": "English"},
+            quick_replies=_menu_quick_replies("en") if cur_next == "MAIN_MENU" else _nav_quick_replies(intake),
+            backend="scripted:set-language-en",
+            intake_stage=cur_next,
+        )
+
     _is_explicit_main_menu_btn = lower in ("main menu", "/menu") or any(w in text for w in ("मुख्य मेनू", "मेनू"))
     _is_in_active_flow = stage not in ("MAIN_MENU", "START", "COMPLETED", "ASK_LANGUAGE")
     _is_soft_start_cmd = lower in ("start", "/start", "restart", "home", "menu", "begin")
@@ -2105,13 +2141,25 @@ def handle_guided_intake(
                 sid,
                 history,
                 _menu_reply_text(chosen_lang),
+                action="SET_LANGUAGE",
+                action_data={
+                    "speech_lang": "hi-IN" if chosen_lang == "hi" else "en-IN",
+                    "lang": chosen_lang,
+                    "label": "Hindi (हिंदी)" if chosen_lang == "hi" else "English",
+                },
                 quick_replies=_menu_quick_replies(chosen_lang),
                 backend="scripted:main-menu",
                 intake_stage="MAIN_MENU",
             )
-        # Allow impatient users typing book/status/doctors directly from Question 0
-        if any(w in lower for w in ("book", "booking", "appointment", "status", "doctor", "doctors")) or any(
-            w in text for w in ("बुक", "अपॉइंटमेंट", "स्टेटस", "डॉक्टर")
+        # Allow impatient users typing book/register/status/doctors directly from Question 0
+        if any(
+            w in lower
+            for w in (
+                "book", "booking", "appointment", "register", "registration",
+                "new patient", "guided registration", "status", "doctor", "doctors",
+            )
+        ) or any(
+            w in text for w in ("बुक", "बुकिंग", "अपॉइंटमेंट", "रजिस्ट्रेशन", "स्टेटस", "डॉक्टर")
         ):
             stage = "MAIN_MENU"
             intake["stage"] = "MAIN_MENU"
@@ -2367,26 +2415,56 @@ def handle_guided_intake(
                 backend="scripted:status-prompt",
                 intake_stage="STATUS_WAIT_RECEIPT",
             )
-        # Check if user picked a doctor right from the doctor cards ("1", "Dr. Amit Sharma")
-        all_roster = build_doctor_roster(depts, docs, show_all=True)
-        picked_from_ai = _match_doctor_selection(text, all_roster)
-        if picked_from_ai and picked_from_ai.get("is_available", True):
-            sess_data["intake"] = {
-                "stage": "ASK_NAME",
-                "lang": lang,
-                "selected_doctor": picked_from_ai,
-                "dept_id": picked_from_ai["department_id"],
-                "department": picked_from_ai["department_name"],
-            }
-            return reply_and_save_cb(
-                sid,
-                history,
-                f"Got it — we'll book you with **{picked_from_ai['name']}** ({picked_from_ai['department_name']}).\n"
-                f"First, please share your **full name** (first and last name).",
-                quick_replies=_nav_quick_replies(),
-                backend="scripted:ask-name",
-                intake_stage="ASK_NAME",
+        from app.services.ai_voice.db_qa_engine import answer_public_db_question, looks_like_informational_question
+        from app.services.queue_service import queue_service
+
+        is_info_q = looks_like_informational_question(text)
+        # Check if user picked a doctor right from the doctor cards ("1", "Dr. Amit Sharma", "book Dr. Priya")
+        # Never hijack informational questions ("What is the room and wait time of Dr. Priya Patel?") into ASK_NAME
+        if not is_info_q:
+            all_roster = build_doctor_roster(depts, docs, show_all=True)
+            picked_from_ai = _match_doctor_selection(text, all_roster)
+            if picked_from_ai and picked_from_ai.get("is_available", True):
+                sess_data["intake"] = {
+                    "stage": "ASK_NAME",
+                    "lang": lang,
+                    "selected_doctor": picked_from_ai,
+                    "dept_id": picked_from_ai["department_id"],
+                    "department": picked_from_ai["department_name"],
+                }
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    f"Got it — we'll book you with **{picked_from_ai['name']}** ({picked_from_ai['department_name']}).\n"
+                    f"First, please share your **full name** (first and last name).",
+                    quick_replies=_nav_quick_replies(),
+                    backend="scripted:ask-name",
+                    intake_stage="ASK_NAME",
+                )
+
+        # Direct answers for health packages/combos or live queue questions while browsing doctors
+        if (
+            is_info_q
+            and (
+                any(k in lower for k in ("combo", "combos", "package", "packages", "wellness", "queue", "waiting", "how many patient"))
+                or any(w in text for w in ("पैकेज", "कॉम्बो", "कतार", "मरीज"))
             )
+        ):
+            live_combos = [c.model_dump() if hasattr(c, "model_dump") else vars(c) for c in getattr(queue_service, "health_combos", {}).values()]
+            live_tickets = queue_service.get_all_tickets() if hasattr(queue_service, "get_all_tickets") else []
+            direct_ans = answer_public_db_question(text, depts, docs, live_combos, queue_tickets=live_tickets, lang=lang)
+            if direct_ans:
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    direct_ans,
+                    quick_replies=[
+                        {"label": "Book Appointment" if not hi else "अपॉइंटमेंट बुक करें", "value": "book", "variant": "primary"},
+                        {"label": "Main Menu" if not hi else "मुख्य मेनू", "value": "main menu", "variant": "secondary"},
+                    ],
+                    backend="db-rag:deterministic",
+                    intake_stage="CHECK_DOCTORS_AI",
+                )
 
         from app.services.receipt_qr_service import answer_doctors_with_qwen
         doc_reply, roster, btag = answer_doctors_with_qwen(
@@ -2465,6 +2543,29 @@ def handle_guided_intake(
                     history=history,
                     name_val=final_nm,
                     reply_and_save_cb=reply_and_save_cb,
+                )
+
+        from app.services.ai_voice.db_qa_engine import answer_public_db_question, looks_like_informational_question
+        from app.services.queue_service import queue_service
+
+        if looks_like_informational_question(text):
+            live_combos = [c.model_dump() if hasattr(c, "model_dump") else vars(c) for c in getattr(queue_service, "health_combos", {}).values()]
+            live_tickets = queue_service.get_all_tickets() if hasattr(queue_service, "get_all_tickets") else []
+            db_ans = answer_public_db_question(text, depts, docs, live_combos, queue_tickets=live_tickets, lang=lang)
+            if db_ans or "?" in text:
+                prompt_tail = (
+                    "बुकिंग जारी रखने के लिए कृपया अपना **पूरा नाम** (पहला और अंतिम नाम) लिखें।"
+                    if hi
+                    else "Whenever you're ready to continue booking, please share your **full name** (first and last name)."
+                )
+                reply_msg = f"{db_ans}\n\n{prompt_tail}" if db_ans else prompt_tail
+                return reply_and_save_cb(
+                    sid,
+                    history,
+                    reply_msg,
+                    quick_replies=_nav_quick_replies(intake),
+                    backend="db-rag:ask-name-question-guard",
+                    intake_stage="ASK_NAME",
                 )
 
         cand = _clean_candidate_name(text, allow_hindi_script=(lang == "hi"))

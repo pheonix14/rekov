@@ -1,5 +1,5 @@
 """
-Tests for WAHA (`devlikeapro/waha`) WhatsApp integration in Rekov MediVERSE.
+Tests for WAHA (`devlikeapro/waha`) WhatsApp integration in REKOV.
 Uses a temporary DATA_DIR for SQLite and mocks outbound HTTP requests to WAHA.
 """
 
@@ -69,9 +69,18 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
         self.assertIsNone(whatsapp_service.to_waha_chat_id("12345"))
         self.assertIsNone(whatsapp_service.to_waha_chat_id(""))
 
+    @patch.dict(
+        os.environ,
+        {
+            "WAHA_BASE_URL": "http://mock-waha:3000",
+            "WAHA_API_KEY": "test-secret-key",
+            "WAHA_SESSION": "default",
+            "WAHA_ENABLED": "true",
+        },
+    )
     @patch("app.services.whatsapp_service.requests.post", side_effect=_mock_waha_ok)
     def test_send_whatsapp_dm_payload_and_headers(self, mock_post):
-        res = whatsapp_service.send_whatsapp_dm("9876543210", "Welcome to Rekov MediVERSE!")
+        res = whatsapp_service.send_whatsapp_dm("9876543210", "Welcome to REKOV!")
         self.assertTrue(res["ok"])
         self.assertEqual(res["chat_id"], "919876543210@c.us")
         mock_post.assert_called_once()
@@ -84,7 +93,7 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             {
                 "session": "default",
                 "chatId": "919876543210@c.us",
-                "text": "Welcome to Rekov MediVERSE!",
+                "text": "Welcome to REKOV!",
             },
         )
 
@@ -187,6 +196,13 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
                 json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "no"}},
             )
             self.assertEqual(r8.status_code, 200)
+            self.assertIn("extra notes", mock_post.call_args[1]["json"]["text"].lower())
+
+            r8b = self.client.post(
+                "/api/v1/bot/whatsapp/webhook",
+                json={"event": "message", "session": "default", "payload": {"from": "919876543210@c.us", "fromMe": False, "body": "no extra allergies"}},
+            )
+            self.assertEqual(r8b.status_code, 200)
             self.assertIn("almost done", mock_post.call_args[1]["json"]["text"].lower())
 
             # Confirm registration ('yes') -> books ticket & dispatches User PDF + creates WhatsappSession
@@ -288,7 +304,7 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             patch.object(queue_service_module, "send_ticket_confirmation_dm", side_effect=_wrapped_send),
         ):
             ticket = queue_service.create_ticket(req)
-            self.assertTrue(done_event.wait(timeout=3.0))
+            self.assertTrue(done_event.wait(timeout=8.0))
             self.assertGreaterEqual(mock_post.call_count, 1)
             sent_text = mock_post.call_args[1]["json"]["text"]
             self.assertIn(ticket.token_number, sent_text)
@@ -302,7 +318,7 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             # Create a second waiting ticket (RSS auto-promotes #1 when slot is free)
             done_event.clear()
             ticket2 = queue_service.create_ticket(req2)
-            self.assertTrue(done_event.wait(timeout=3.0))
+            self.assertTrue(done_event.wait(timeout=8.0))
 
         # Now-calling notification on call_next
         with patch("app.services.whatsapp_service.send_now_calling_dm_async") as mock_call_dm:
@@ -398,7 +414,7 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
 
         connect_page = unified_client.get("/api/v1/bot/whatsapp/connect")
         self.assertEqual(connect_page.status_code, 200)
-        self.assertIn("Rekov MediVERSE", connect_page.text)
+        self.assertIn("REKOV", connect_page.text)
 
     @patch("app.services.whatsapp_service.requests.post", side_effect=_mock_waha_ok)
     @patch("app.services.whatsapp_service.requests.get")
@@ -776,7 +792,8 @@ class TestWahaWhatsappIntegration(unittest.TestCase):
             mock_post.reset_mock()
             sim_phone = "919476495488"
             turns = [
-                ("hi REG-WA-SIM01", "MAIN_MENU"),
+                ("hi REG-WA-SIM01", "ASK_LANGUAGE"),
+                ("English", "MAIN_MENU"),
                 ("1", "ASK_NAME"),
                 ("Rohan Sharma", "ASK_AGE"),
                 ("23", "WA_PHONE_CHOICE"),

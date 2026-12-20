@@ -224,7 +224,7 @@ def _collect_attachment_paths(ticket: Dict[str, Any], docs: List[dict]) -> List[
         if receipt_pdf.is_file() and receipt_pdf.stat().st_size > 0:
             files.append({
                 "path": str(receipt_pdf),
-                "name": ensured_name or f"MediVERSE_Receipt_{token or tid}.pdf",
+                "name": ensured_name or f"REKOV_Receipt_{token or tid}.pdf",
                 "caption": f"Digital Consultation Receipt ({token or tid})",
             })
     for d in docs:

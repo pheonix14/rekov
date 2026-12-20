@@ -258,12 +258,10 @@ export const AppShell: FC<AppShellProps> = ({
             {mobileOpen ? <X size={17} strokeWidth={1.6} /> : <Menu size={17} strokeWidth={1.6} />}
           </button>
 
-          <div className="rmd-brand">
-            <span className="rmd-brand-mark" aria-hidden="true">
-              <ShieldCheck size={15} strokeWidth={1.8} />
-            </span>
-            <span>rekovMD</span>
-            <span className="rmd-badge rmd-badge-green">{roleLabel}</span>
+          <div className="rmd-brand" aria-label="rekovMD">
+            <img src="./panda-logo.png" alt="rekovMD" className="rmd-panda-logo" />
+            <span>REKOVMD</span>
+            <span className="rmd-badge rmd-badge-crimson">{roleLabel}</span>
           </div>
 
           <span className="rmd-topbar-divider" aria-hidden="true" />
@@ -312,11 +310,8 @@ export const AppShell: FC<AppShellProps> = ({
         >
           <div className="rmd-rail-list">
             <div className="rmd-mobile-drawer-head">
-              <div className="rmd-brand">
-                <span className="rmd-brand-mark" aria-hidden="true">
-                  <ShieldCheck size={15} strokeWidth={1.8} />
-                </span>
-                <span>rekovMD</span>
+              <div className="rmd-brand" aria-label="rekovMD">
+                <img src="./panda-logo.png" alt="rekovMD" className="rmd-panda-logo" />
               </div>
               <button
                 type="button"

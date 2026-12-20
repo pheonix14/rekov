@@ -1,7 +1,7 @@
 import type { StaffRole, StaffSession } from '../types';
 export type { StaffRole, StaffSession } from '../types';
 
-export type RekovmdHashRoute = '#/login' | '#/doctor-desk' | '#/receptionist';
+export type RekovmdHashRoute = '#/login' | '#/doctor-desk' | '#/doctor-desk/page2' | '#/receptionist';
 
 export interface AuthLoginResult {
   token: string;
@@ -33,6 +33,12 @@ export function resolveHashRoute(
   const roleRoute: RekovmdHashRoute =
     session.role === 'DOCTOR' ? '#/doctor-desk' : '#/receptionist';
   const normalized = (hash || '').trim().split('?')[0].toLowerCase();
+  if (
+    session.role === 'DOCTOR' &&
+    (normalized === '#/doctor-desk/page2' || normalized === '#/doctor-desk/complete')
+  ) {
+    return '#/doctor-desk/page2';
+  }
   if (normalized === '#/doctor-desk' || normalized === '#/receptionist') {
     return roleRoute;
   }

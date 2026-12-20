@@ -24,9 +24,7 @@
       "@/*": ["./src/*"],
       "react": ["./node_modules/@types/react"],
       "react/*": ["./node_modules/@types/react/*"],
-      "next/*": ["./node_modules/next/*"],
-      "@yudiel/react-qr-scanner": ["./node_modules/@yudiel/react-qr-scanner"],
-      "qrcode.react": ["./node_modules/qrcode.react"]
+      "next/*": ["./node_modules/next/*"]
     }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],

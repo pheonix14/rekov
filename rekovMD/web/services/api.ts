@@ -393,6 +393,78 @@ export async function getBotRegistrations(platform?: string): Promise<BotRegistr
   return api.get<BotRegistrationsResponse>(`/bot/registrations${qs}`);
 }
 
+export type RecordChannelFilter = 'all' | 'whatsapp' | 'telegram' | 'kiosk' | 'phone';
+
+export interface UnifiedChannelRecord {
+  record_id: string;
+  channel: 'whatsapp' | 'telegram' | 'kiosk' | 'phone' | string;
+  managed_id: string;
+  session_id: string;
+  chat_id: string;
+  username?: string;
+  patient_name: string;
+  patient_phone: string;
+  patient_age?: number | null;
+  patient_gender?: string;
+  extra_notes?: string;
+  doctor_id?: string;
+  department_name?: string;
+  doctor_name?: string;
+  total_fee?: number;
+  stage: string;
+  status: string;
+  ticket_id: string;
+  token_number: string;
+  reg_number?: string;
+  pdf_sent: boolean;
+  pdf_exists: boolean;
+  pdf_url: string;
+  updated_at: string;
+  source?: string;
+  can_reset_bot?: boolean;
+}
+
+export interface UnifiedRecordsResponse {
+  total: number;
+  filtered_count: number;
+  counts: {
+    all: number;
+    whatsapp: number;
+    telegram: number;
+    kiosk: number;
+    phone: number;
+    completed: number;
+  };
+  source?: string;
+  items: UnifiedChannelRecord[];
+}
+
+export async function fetchUnifiedChannelRecords(
+  channel: RecordChannelFilter = 'all',
+  search = '',
+): Promise<UnifiedRecordsResponse> {
+  const params = new URLSearchParams();
+  if (channel && channel !== 'all') params.set('channel', channel);
+  if (search.trim()) params.set('search', search.trim());
+  const qs = params.toString();
+  return api.get<UnifiedRecordsResponse>(`/receptionist/records${qs ? `?${qs}` : ''}`);
+}
+
+export async function updateChannelRecord(payload: {
+  ticket_id?: string;
+  session_id?: string;
+  channel?: string;
+  chat_id?: string;
+  patient_name?: string;
+  patient_phone?: string;
+  patient_age?: number;
+  patient_gender?: string;
+  extra_notes?: string;
+  doctor_id?: string;
+}): Promise<any> {
+  return api.put('/receptionist/records/edit', payload);
+}
+
 export async function resendBotRegistrationPdf(
   platform: string,
   chatId: string,
@@ -423,6 +495,8 @@ export interface UpgradeDoctorReceiptPayload {
   diagnosis?: string;
   prescription?: string;
   doctor_notes?: string;
+  digital_signature?: string;
+  follow_up_advice?: string;
   extra_items?: Array<{ label: string; amount: number }>;
   base_fee?: number;
   doctor_id?: string;
@@ -436,6 +510,7 @@ export interface UpgradeDoctorReceiptResponse {
   ok: boolean;
   message: string;
   ticket: QueueTicket;
+  page2?: Record<string, any>;
   pdf_url: string;
   whatsapp_dispatch?: Record<string, any> | null;
   telegram_dispatch?: Record<string, any> | null;
@@ -469,6 +544,16 @@ export async function upgradeDoctorReceipt(
   payload: UpgradeDoctorReceiptPayload,
 ): Promise<UpgradeDoctorReceiptResponse> {
   return api.post('/doctors/receipt/upgrade', payload);
+}
+
+export async function completeDoctorPage2(
+  payload: UpgradeDoctorReceiptPayload,
+): Promise<UpgradeDoctorReceiptResponse> {
+  return api.post('/doctors/complete-page2', payload);
+}
+
+export async function fetchDoctorPage2(ticketId: string): Promise<{ ok: boolean; ticket: QueueTicket; page2: any }> {
+  return api.get(`/doctors/page2/${encodeURIComponent(ticketId)}`);
 }
 
 export function getDoctorReceiptPdfUrl(ticketId: string, refresh = false): string {
@@ -534,6 +619,7 @@ export async function doctorCopilotChat(payload: {
   message?: string;
   mode?: 'brief' | 'chat';
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  model?: string;
 }): Promise<DoctorCopilotResponse> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15000);

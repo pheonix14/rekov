@@ -6,11 +6,11 @@ import {
   ClipboardList,
   Copy,
   Database,
-  FolderOpen,
   HardDrive,
   History,
+  Home,
   KeyRound,
-  MessageSquare,
+  Layers,
   Plus,
   QrCode,
   RefreshCw,
@@ -24,7 +24,6 @@ import {
   DeskIdentityCard,
   FlowAnalyticsCard,
 } from '@/components/BentoWidgets';
-import { QrScannerBox } from '@/components/QrScannerBox';
 import { Spinner } from '@/components/Spinner';
 import {
   api,
@@ -38,26 +37,31 @@ import { clearStaffSession, readStaffSession } from '@/services/auth';
 import { buildDeskBentoMetrics, getInitials } from '@/services/bento';
 import { useCurrency } from '@/services/currency';
 import { copyToClipboardWithToast, emitToast } from '@/services/toast';
+import {
+  FLUID_DATA_MUTATED_EVENT,
+  FLUID_NAVIGATE_HOME_EVENT,
+  openFluidAskAgent,
+  openFluidFolderManager,
+} from '@fluidai/fluidAiStore';
 import type { RmdDoctorAccount, RmdReceptionistAccount } from '@/types';
 import { RdbManagerPanel } from './RdbManagerPanel';
 import { CloudApiKeysPanel } from './CloudApiKeysPanel';
 import { ReceptionistHistoryAudit } from './ReceptionistHistoryAudit';
 import { ReceptionistTicketDocsModal } from './ReceptionistTicketDocsModal';
 import { BotRegistrationsPanel } from './BotRegistrationsPanel';
-import { ReceptionistMiniQwenChat } from './ReceptionistMiniQwenChat';
+import { DeptStaffTabsPanel } from './DeptStaffTabsPanel';
+import { TimetableCalendarPanel } from './TimetableCalendarPanel';
 
 type ReceptionistTabId =
   | 'queue'
-  | 'botchats'
+  | 'records'
   | 'rdb'
   | 'apikeys'
-  | 'files'
-  | 'scanner'
   | 'schedule'
   | 'departments'
   | 'backup'
   | 'history'
-  | 'ai';
+  | 'home';
 
 interface ReceptionistDeskViewProps {
   onSignOut?: () => void;
@@ -245,8 +249,15 @@ export function ReceptionistDeskView({ onSignOut }: ReceptionistDeskViewProps) {
       loadDoctorsAndStaff();
       loadSyncStatus();
     };
+    const onGoHome = () => setActiveTab('home');
     window.addEventListener('receptionist-db-mutated', onDbMutated);
-    return () => window.removeEventListener('receptionist-db-mutated', onDbMutated);
+    window.addEventListener(FLUID_DATA_MUTATED_EVENT, onDbMutated);
+    window.addEventListener(FLUID_NAVIGATE_HOME_EVENT, onGoHome);
+    return () => {
+      window.removeEventListener('receptionist-db-mutated', onDbMutated);
+      window.removeEventListener(FLUID_DATA_MUTATED_EVENT, onDbMutated);
+      window.removeEventListener(FLUID_NAVIGATE_HOME_EVENT, onGoHome);
+    };
   }, []);
 
   useEffect(() => {
@@ -447,46 +458,9 @@ export function ReceptionistDeskView({ onSignOut }: ReceptionistDeskViewProps) {
     setEditingTicket(ticket);
   };
 
-  const loadReceptionistFiles = async () => {
-    setFileLoading(true);
-    try {
-      const res = await api.get('/receptionist/files');
-      if (res && res.files) setReceptionistFiles(res);
-    } catch {} finally {
-      setFileLoading(false);
-    }
-  };
-
   useEffect(() => {
-    if (activeTab === 'files') loadReceptionistFiles();
     if (activeTab === 'departments') loadDoctorsAndStaff();
   }, [activeTab]);
-
-  const handleExportReport = async () => {
-    setIsExportingReport(true);
-    try {
-      const res = await api.post('/receptionist/files/export', {});
-      setSyncFeedback(`Shift report exported to data/receptionist/${res.csv_file}`);
-      loadReceptionistFiles();
-    } catch {
-      showSyncFeedback('[ERR] Failed to generate shift report', 5000);
-    } finally {
-      setIsExportingReport(false);
-    }
-  };
-
-  const handleViewFile = async (relPath: string, fileName: string) => {
-    try {
-      const res = await api.get(`/receptionist/files/content?path=${encodeURIComponent(relPath)}`);
-      setFilePreview({ path: relPath, name: fileName, content: res.content });
-    } catch {
-      showSyncFeedback('[ERR] Could not load file preview', 5000);
-    }
-  };
-
-  const handleDownload = (relPath: string) => {
-    window.open(`${getApiBase()}/receptionist/files/download?path=${encodeURIComponent(relPath)}`, '_blank');
-  };
 
   const navItems: RailNavItem[] = [
     {
@@ -496,20 +470,18 @@ export function ReceptionistDeskView({ onSignOut }: ReceptionistDeskViewProps) {
       icon: <ClipboardList size={18} strokeWidth={1.6} />,
       badge: syncStatus.total_tickets || undefined,
       subItems: [
-        { id: 'queue:all', label: 'All Records' },
+        { id: 'queue:all', label: 'Full Queue' },
         { id: 'queue:live', label: 'Active Queue' },
       ],
     },
-    { id: 'botchats', label: 'Chat Bots', shortLabel: 'Bots', icon: <MessageSquare size={18} strokeWidth={1.6} /> },
+    { id: 'records', label: 'All Records', shortLabel: 'Records', icon: <Layers size={18} strokeWidth={1.6} /> },
     { id: 'rdb', label: 'RDB Manager', shortLabel: 'RDB', icon: <Database size={18} strokeWidth={1.6} /> },
     { id: 'apikeys', label: 'API Vault', shortLabel: 'Keys', icon: <KeyRound size={18} strokeWidth={1.6} /> },
-    { id: 'files', label: 'File Manager', shortLabel: 'Files', icon: <FolderOpen size={18} strokeWidth={1.6} /> },
-    { id: 'scanner', label: 'QR Scanner', shortLabel: 'QR Scan', icon: <QrCode size={18} strokeWidth={1.6} /> },
     { id: 'schedule', label: 'Timetables', shortLabel: 'Roster', icon: <CalendarClock size={18} strokeWidth={1.6} /> },
     { id: 'departments', label: 'Dept Staff', shortLabel: 'Staff', icon: <Building2 size={18} strokeWidth={1.6} /> },
     { id: 'backup', label: 'Offline Backup', shortLabel: 'Backup', icon: <HardDrive size={18} strokeWidth={1.6} /> },
     { id: 'history', label: 'Audit & History', shortLabel: 'Audit', icon: <History size={18} strokeWidth={1.6} /> },
-    { id: 'ai', label: 'Ask Assistant', shortLabel: 'Assistant', icon: <Bot size={18} strokeWidth={1.6} /> },
+    { id: 'home', label: 'Home', shortLabel: 'Home', icon: <Home size={18} strokeWidth={1.6} /> },
   ];
 
   const activeNavTitle = navItems.find((n) => n.id === activeTab)?.label || 'Control Desk';
@@ -517,7 +489,13 @@ export function ReceptionistDeskView({ onSignOut }: ReceptionistDeskViewProps) {
   const bentoMetrics = buildDeskBentoMetrics(recentTicketsList, syncStatus);
 
   const handleSelectNav = (id: string) => {
-    if (id === 'queue:all') {
+    if (id === 'home') {
+      setActiveTab('home');
+      if (typeof window !== 'undefined') {
+        document.querySelector('.rmd-main')?.scrollTo({ top: 0, behavior: 'smooth' });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } else if (id === 'queue:all') {
       setActiveTab('queue');
       setQueueScope('all');
       setStatusFilter('ALL');
@@ -535,32 +513,41 @@ export function ReceptionistDeskView({ onSignOut }: ReceptionistDeskViewProps) {
     <AppShell
       roleLabel="Receptionist"
       title={`Receptionist Control Desk · ${activeNavTitle}`}
-      subtitle={`${staffSessionName} · ${autosaveLabel}`}
+      subtitle={`${staffSessionName} · Fluid Graffiti · ${autosaveLabel}`}
       navItems={navItems}
       activeNav={activeTab}
       activeSubNav={activeTab === 'queue' ? `queue:${queueScope}` : undefined}
       onSelectNav={handleSelectNav}
-      topPills={[
-        { id: 'queue', label: 'Overview & Queue', badge: syncStatus.total_tickets || 0 },
-        { id: 'botchats', label: 'Chat Bots' },
-        { id: 'rdb', label: 'RDB Manager' },
-        { id: 'apikeys', label: 'API Vault' },
-        { id: 'files', label: 'Files', badge: receptionistFiles.total_files || undefined },
-        { id: 'departments', label: 'Dept Staff' },
-        { id: 'ai', label: 'Ask Assistant' },
-      ]}
       promoActionLabel={isSyncing ? 'Syncing CSV...' : 'Sync & Backup'}
       promoActionLoading={isSyncing}
       onPromoAction={handleManualSync}
       onSignOut={handleSignOut}
       engineOnline={Boolean(syncStatus.supabase_connected)}
-      engineLabel={syncStatus.supabase_connected ? 'PURE-CSV · SUPABASE SYNCED' : 'PURE-CSV · LOCAL ENGINE'}
+      engineLabel={syncStatus.supabase_connected ? 'FLUID GRAFFITI · SUPABASE SYNCED' : 'FLUID GRAFFITI · LOCAL ENGINE'}
       commandActions={[
         {
           id: 'action:sync',
           label: 'Trigger Full Sync & CSV Backup',
           hint: 'Sync',
           onRun: handleManualSync,
+        },
+        {
+          id: 'action:ask-agent',
+          label: 'Open Ask Agent (Fluid AI)',
+          hint: 'Agent',
+          onRun: openFluidAskAgent,
+        },
+        {
+          id: 'action:files',
+          label: 'Open File Folder Manager',
+          hint: 'Files',
+          onRun: () => openFluidFolderManager('files'),
+        },
+        {
+          id: 'action:scanner',
+          label: 'Open QR Scanner Folder',
+          hint: 'Scan',
+          onRun: () => openFluidFolderManager('scanner'),
         },
         {
           id: 'action:autosave',
@@ -706,16 +693,16 @@ export function ReceptionistDeskView({ onSignOut }: ReceptionistDeskViewProps) {
                   onClick: handleManualSync,
                 },
                 {
-                  id: 'ask-assistant',
-                  label: 'Ask Assistant',
+                  id: 'ask-agent',
+                  label: 'Ask Agent',
                   icon: <Bot size={16} strokeWidth={1.7} />,
-                  onClick: () => setActiveTab('ai'),
+                  onClick: openFluidAskAgent,
                 },
                 {
                   id: 'qr-scan',
                   label: 'QR Scan',
                   icon: <QrCode size={16} strokeWidth={1.7} />,
-                  onClick: () => setActiveTab('scanner'),
+                  onClick: () => openFluidFolderManager('scanner'),
                 },
                 {
                   id: 'dept-staff',
@@ -755,7 +742,8 @@ export function ReceptionistDeskView({ onSignOut }: ReceptionistDeskViewProps) {
       )}
 
       <div key={activeTab} className="rmd-view-enter" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {activeTab === 'botchats' && <BotRegistrationsPanel />}
+      {activeTab === 'home' && <section data-testid="receptionist-home-empty" className="rmd-home-empty" aria-label="Home" />}
+      {activeTab === 'records' && <BotRegistrationsPanel />}
       {activeTab === 'history' && (
         <ReceptionistHistoryAudit
           autosaveEnabled={autosaveEnabled}
@@ -766,9 +754,6 @@ export function ReceptionistDeskView({ onSignOut }: ReceptionistDeskViewProps) {
       )}
       {activeTab === 'apikeys' && <CloudApiKeysPanel />}
       {activeTab === 'rdb' && <RdbManagerPanel onDataUpdated={loadDoctorsAndStaff} />}
-      {activeTab === 'ai' && (
-        <ReceptionistMiniQwenChat inline={true} backupTables={syncStatus.backup_tables} onMutated={loadSyncStatus} />
-      )}
 
       {activeTab === 'queue' && (
         <section className="rmd-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -1056,372 +1041,22 @@ export function ReceptionistDeskView({ onSignOut }: ReceptionistDeskViewProps) {
           })()}
         </section>
       )}
-
-      {activeTab === 'files' && (
-        <section className="rmd-card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-            <div>
-              <h2 className="rmd-page-heading">Receptionist File Management</h2>
-              <p className="rmd-muted" style={{ marginTop: 4 }}>
-                Repository <span className="rmd-mono">data/receptionist/</span> ({receptionistFiles.total_files || 0} files)
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" onClick={loadReceptionistFiles} disabled={fileLoading} className="rmd-btn rmd-btn-sm">
-                {fileLoading ? <Spinner size="xs" /> : <RefreshCw size={13} strokeWidth={1.7} />}
-                <span>{fileLoading ? 'Refreshing...' : 'Refresh'}</span>
-              </button>
-              <button type="button" onClick={handleExportReport} disabled={isExportingReport} className="rmd-btn rmd-btn-sm rmd-btn-primary">
-                {isExportingReport && <Spinner size="xs" />}
-                <span>{isExportingReport ? 'Generating...' : '+ Export Shift Report CSV'}</span>
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {(['all', 'rdbmanager', 'tickets', 'reports', 'receipts', 'logs'] as const).map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setFileCategory(c)}
-                  className={`rmd-btn rmd-btn-sm ${fileCategory === c ? 'rmd-btn-primary' : ''}`}
-                >
-                  {c.toUpperCase()} ({c === 'all' ? receptionistFiles.total_files : receptionistFiles.counts?.[c] || 0})
-                </button>
-              ))}
-            </div>
-            <input
-              type="text"
-              className="rmd-input"
-              style={{ width: 220 }}
-              placeholder="Search files..."
-              value={fileSearch}
-              onChange={(e) => setFileSearch(e.target.value)}
-            />
-          </div>
-
-          {(() => {
-            const filtered = (receptionistFiles.files || []).filter((f: any) => {
-              const matchesCat = fileCategory === 'all' || f.category === fileCategory;
-              const matchesSearch =
-                !fileSearch ||
-                f.name.toLowerCase().includes(fileSearch.toLowerCase()) ||
-                f.rel_path.toLowerCase().includes(fileSearch.toLowerCase());
-              return matchesCat && matchesSearch;
-            });
-            if (filtered.length === 0) {
-              return (
-                <div className="rmd-card-elevated" style={{ textAlign: 'center', padding: 24 }}>
-                  {fileLoading ? (
-                    <Spinner size="md" label="Loading receptionist repository files..." />
-                  ) : (
-                    <p className="rmd-muted">No files found in this category.</p>
-                  )}
-                </div>
-              );
-            }
-            return (
-              <div className="rmd-table-wrap">
-                <table className="rmd-table">
-                  <thead>
-                    <tr>
-                      <th>File Name</th>
-                      <th>Category</th>
-                      <th>Size</th>
-                      <th>Modified</th>
-                      <th style={{ textAlign: 'right' }}>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filtered.map((f: any) => (
-                      <tr key={f.rel_path}>
-                        <td className="rmd-mono" style={{ fontWeight: 500 }}>{f.name}</td>
-                        <td><span className="rmd-badge">{f.category}</span></td>
-                        <td className="rmd-num rmd-muted">{f.size_formatted}</td>
-                        <td className="rmd-mono rmd-muted">{f.modified_at}</td>
-                        <td style={{ textAlign: 'right' }}>
-                          <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-                            {!f.name.endsWith('.pdf') && (
-                              <button type="button" onClick={() => handleViewFile(f.rel_path, f.name)} className="rmd-btn rmd-btn-sm">
-                                View
-                              </button>
-                            )}
-                            <button type="button" onClick={() => handleDownload(f.rel_path)} className="rmd-btn rmd-btn-sm rmd-btn-primary">
-                              Download
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-          })()}
-
-          {filePreview && (
-            <div onClick={() => setFilePreview(null)} className="rmd-modal-backdrop">
-              <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={filePreview.name} className="rmd-modal-card" style={{ maxWidth: 740 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div>
-                    <h3 className="rmd-section-heading">{filePreview.name}</h3>
-                    <p className="rmd-muted rmd-mono">data/receptionist/{filePreview.path}</p>
-                  </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button type="button" onClick={() => handleDownload(filePreview.path)} className="rmd-btn rmd-btn-sm rmd-btn-primary">
-                      Download
-                    </button>
-                    <button type="button" onClick={() => setFilePreview(null)} className="rmd-btn rmd-btn-sm">
-                      Close
-                    </button>
-                  </div>
-                </div>
-                <pre className="rmd-card-elevated rmd-mono" style={{ maxHeight: '58vh', overflowY: 'auto', fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                  {filePreview.content}
-                </pre>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
-      {activeTab === 'scanner' && (
-        <section className="rmd-card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <h2 className="rmd-page-heading">Scan Patient QR</h2>
-          <div style={{ maxWidth: 380, margin: '0 auto', width: '100%', overflow: 'hidden', borderRadius: 12, border: '1px solid var(--md-primary)' }}>
-            <QrScannerBox onScan={onScan} />
-          </div>
-          {scanResult && (
-            <div className="rmd-card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="rmd-badge rmd-badge-green rmd-mono">Token: {scanResult}</span>
-                <button type="button" onClick={() => window.print()} className="rmd-btn rmd-btn-sm rmd-btn-primary">
-                  Print Final Bill
-                </button>
-              </div>
-              <div>
-                <div className="rmd-label">AI Patient Summary</div>
-                {loadingSummary ? (
-                  <div style={{ padding: '6px 0' }}>
-                    <Spinner size="sm" label="Generating clinical summary..." />
-                  </div>
-                ) : (
-                  <p>{aiSummary}</p>
-                )}
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
       {activeTab === 'schedule' && (
-        <section className="rmd-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <h2 className="rmd-page-heading">Doctor Timetables &amp; Roster</h2>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {doctors.map((doc, idx) => (
-              <div key={doc.id || idx} className="rmd-card-elevated" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 15 }}>{doc.name}</div>
-                  <div className="rmd-muted">{doc.specialty} · {doc.room_number}</div>
-                  <div className="rmd-mono" style={{ fontSize: 12, color: 'var(--md-on-primary-container)', marginTop: 2 }}>
-                    Fee: {formatPrice(doc.consultation_fee || 500)}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <input
-                    type="text"
-                    className="rmd-input"
-                    style={{ width: 210 }}
-                    defaultValue={doc.shift_schedule || ''}
-                    placeholder="09:00 AM - 05:00 PM"
-                    onChange={(e) => handleScheduleChangeDebounced(doc.id, e.target.value)}
-                    onBlur={(e) => {
-                      if (autosaveEnabled) handleUpdateSchedule(doc.id, e.target.value, true);
-                    }}
-                  />
-                  <span className={`rmd-badge ${doc.is_available ? 'rmd-badge-green' : 'rmd-badge-muted'}`}>
-                    {doc.is_available ? 'PRESENT' : 'ABSENT'}
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
+        <TimetableCalendarPanel
+          doctors={doctors}
+          departments={departments}
+          onUpdateDefaultSchedule={handleUpdateSchedule}
+        />
       )}
 
       {activeTab === 'departments' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <section className="rmd-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-              <div>
-                <h2 className="rmd-page-heading">Hospital Departments Directory</h2>
-                <p className="rmd-muted" style={{ marginTop: 4 }}>
-                  Synced with departments.csv &amp; doctors.csv.
-                </p>
-              </div>
-              <button type="button" onClick={() => setActiveTab('rdb')} className="rmd-btn rmd-btn-sm rmd-btn-primary">
-                Manage in RDB Manager
-              </button>
-            </div>
-
-            <div className="rmd-table-wrap">
-              <table className="rmd-table">
-                <thead>
-                  <tr>
-                    <th>Department</th>
-                    <th>Code</th>
-                    <th>Wait Time</th>
-                    <th>Assigned Doctors</th>
-                    <th>Rooms &amp; Fees</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {departments.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} style={{ textAlign: 'center', padding: 20 }}>
-                        <span className="rmd-muted">No departments loaded yet.</span>
-                      </td>
-                    </tr>
-                  ) : (
-                    departments.map((dept: any) => {
-                      const deptDocs = doctors.filter((d: any) => d.department_id === dept.id);
-                      const leadSummary =
-                        deptDocs.length > 0
-                          ? deptDocs.slice(0, 2).map((d: any) => d.name).join(', ') +
-                            (deptDocs.length > 2 ? ` (+${deptDocs.length - 2})` : '')
-                          : 'No doctors assigned';
-                      const roomsFees =
-                        deptDocs.length > 0
-                          ? deptDocs.slice(0, 2).map((d: any) => `${d.room_number} (${formatPrice(d.consultation_fee || 0)})`).join(' · ')
-                          : dept.description || '—';
-                      return (
-                        <tr key={dept.id}>
-                          <td>
-                            <div style={{ fontWeight: 600 }}>{dept.name}</div>
-                            <div className="rmd-mono rmd-muted" style={{ fontSize: 11 }}>{dept.id}</div>
-                          </td>
-                          <td><span className="rmd-badge rmd-badge-green rmd-mono">{dept.code}</span></td>
-                          <td className="rmd-num">~{dept.wait_time_minutes} min</td>
-                          <td>
-                            <strong className="rmd-num" style={{ color: 'var(--md-on-primary-container)' }}>{deptDocs.length}</strong>{' '}
-                            <span className="rmd-muted">{leadSummary}</span>
-                          </td>
-                          <td className="rmd-muted">{roomsFees}</td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section className="rmd-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div>
-              <h3 className="rmd-section-heading">rekovMD Staff Login Accounts (Read-Only)</h3>
-              <p className="rmd-muted" style={{ marginTop: 2 }}>
-                Non-sensitive directory fetched from <span className="rmd-mono">GET /api/v1/auth/rmd-staff</span> (<span className="rmd-mono">rmd_doctor</span> &amp; <span className="rmd-mono">rmd_receptionist</span>).
-              </p>
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 14 }}>
-              <div className="rmd-table-wrap">
-                <table className="rmd-table">
-                  <thead>
-                    <tr>
-                      <th>Doctor ID</th>
-                      <th>Name</th>
-                      <th>Username</th>
-                      <th>Room</th>
-                      <th>Active</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rmdDoctors.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} style={{ textAlign: 'center', padding: 20 }}>
-                          <span className="rmd-muted">No doctor accounts returned from rmd_doctor.</span>
-                        </td>
-                      </tr>
-                    ) : (
-                      rmdDoctors.map((d) => (
-                        <tr key={d.doctor_id}>
-                          <td className="rmd-mono">{d.doctor_id}</td>
-                          <td>{d.name}</td>
-                          <td className="rmd-mono" style={{ color: 'var(--md-on-primary-container)' }}>
-                            <button
-                              type="button"
-                              className="rmd-copy-pill"
-                              onClick={() => copyToClipboardWithToast(d.username, 'Doctor username')}
-                              title="Copy username"
-                            >
-                              <span>{d.username}</span>
-                              <Copy size={11} style={{ opacity: 0.7 }} />
-                            </button>
-                          </td>
-                          <td>{d.room_number || '—'}</td>
-                          <td>
-                            <span className={`rmd-badge ${d.is_active ? 'rmd-badge-green' : 'rmd-badge-muted'}`}>
-                              {d.is_active ? 'Active' : 'Inactive'}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="rmd-table-wrap">
-                <table className="rmd-table">
-                  <thead>
-                    <tr>
-                      <th>Staff ID</th>
-                      <th>Name</th>
-                      <th>Username</th>
-                      <th>Desk</th>
-                      <th>Active</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rmdReceptionists.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} style={{ textAlign: 'center', padding: 20 }}>
-                          <span className="rmd-muted">No receptionist accounts returned from rmd_receptionist.</span>
-                        </td>
-                      </tr>
-                    ) : (
-                      rmdReceptionists.map((r) => (
-                        <tr key={r.receptionist_id}>
-                          <td className="rmd-mono">{r.receptionist_id}</td>
-                          <td>{r.name}</td>
-                          <td className="rmd-mono" style={{ color: 'var(--md-on-primary-container)' }}>
-                            <button
-                              type="button"
-                              className="rmd-copy-pill"
-                              onClick={() => copyToClipboardWithToast(r.username, 'Receptionist username')}
-                              title="Copy username"
-                            >
-                              <span>{r.username}</span>
-                              <Copy size={11} style={{ opacity: 0.7 }} />
-                            </button>
-                          </td>
-                          <td>{r.desk_label || '—'}</td>
-                          <td>
-                            <span className={`rmd-badge ${r.is_active ? 'rmd-badge-green' : 'rmd-badge-muted'}`}>
-                              {r.is_active ? 'Active' : 'Inactive'}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </section>
-        </div>
+        <DeptStaffTabsPanel
+          departments={departments}
+          doctors={doctors}
+          rmdDoctors={rmdDoctors}
+          rmdReceptionists={rmdReceptionists}
+          onManageRdb={() => setActiveTab('rdb')}
+        />
       )}
 
       {activeTab === 'backup' && (

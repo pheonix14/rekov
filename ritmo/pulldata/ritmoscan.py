@@ -24,7 +24,12 @@ def fetch_and_backup_data():
     config = _load_config()
     
     url = config.get("SUPABASE_URL") or config.get("supabase", {}).get("url")
-    key = config.get("SUPABASE_KEY") or config.get("supabase", {}).get("key")
+    key = (
+        config.get("SUPABASE_SERVICE_KEY")
+        or config.get("supabase", {}).get("service_key")
+        or config.get("SUPABASE_KEY")
+        or config.get("supabase", {}).get("key")
+    )
     
     if not url or not key:
         return _load_offline_backup()
@@ -33,11 +38,11 @@ def fetch_and_backup_data():
         supabase: Client = create_client(url, key)
         
         # Fetch departments
-        depts_res = supabase.table("departments").select("*").execute()
+        depts_res = supabase.table("rekov_departments").select("*").execute()
         departments = depts_res.data if depts_res.data else []
         
         # Fetch doctors
-        docs_res = supabase.table("doctors").select("*").execute()
+        docs_res = supabase.table("rekov_doctors").select("*").execute()
         doctors = docs_res.data if docs_res.data else []
         
         data = {

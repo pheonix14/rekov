@@ -40,11 +40,11 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
 
   // Load currency from localStorage on mount, then try backend
   useEffect(() => {
-    const savedCurrency = localStorage.getItem('rekov_currency');
+    const savedCurrency = localStorage.getItem('REKOV_currency');
     if (savedCurrency) setCurrency(savedCurrency);
 
     const apiUrl = getApiUrl();
-    const savedMode = localStorage.getItem('MediVERSE_ai_mode') as 'local' | 'huggingface' | 'simple' | null;
+    const savedMode = localStorage.getItem('REKOV_ai_mode') as 'local' | 'huggingface' | 'simple' | null;
     if (savedMode && ['local', 'huggingface', 'simple'].includes(savedMode)) {
       setAiMode(savedMode);
     }
@@ -54,12 +54,12 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
       .then(d => {
         if (d?.mode && ['local', 'huggingface', 'simple'].includes(d.mode)) {
           setAiMode(d.mode);
-          localStorage.setItem('MediVERSE_ai_mode', d.mode);
+          localStorage.setItem('REKOV_ai_mode', d.mode);
         }
       })
       .catch(() => {});
 
-    const savedListen = localStorage.getItem('MediVERSE_listen_24_7');
+    const savedListen = localStorage.getItem('REKOV_listen_24_7');
     if (savedListen !== null) {
       setListen247(savedListen === 'true');
     }
@@ -68,8 +68,8 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
       .then(d => {
         if (typeof d?.enabled === 'boolean') {
           setListen247(d.enabled);
-          localStorage.setItem('MediVERSE_listen_24_7', String(d.enabled));
-          window.dispatchEvent(new CustomEvent('mediverse-listen-247-change', { detail: { enabled: d.enabled } }));
+          localStorage.setItem('REKOV_listen_24_7', String(d.enabled));
+          window.dispatchEvent(new CustomEvent('rekov-listen-247-change', { detail: { enabled: d.enabled } }));
         }
       })
       .catch(() => {});
@@ -79,7 +79,7 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
       .then(d => {
         if (d.currency) {
           setCurrency(d.currency);
-          localStorage.setItem('rekov_currency', d.currency);
+          localStorage.setItem('REKOV_currency', d.currency);
         }
       })
       .catch(() => {});
@@ -87,7 +87,7 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
 
   // Load theme from localStorage
   useEffect(() => {
-    const savedTheme = localStorage.getItem('rekov_theme');
+    const savedTheme = localStorage.getItem('REKOV_theme');
     if (savedTheme) {
       setTheme(savedTheme);
       document.body.classList.toggle('light-mode', savedTheme === 'LIGHT');
@@ -97,13 +97,13 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
   const handleThemeToggle = () => {
     const newTheme = theme === 'DARK' ? 'LIGHT' : 'DARK';
     setTheme(newTheme);
-    localStorage.setItem('rekov_theme', newTheme);
+    localStorage.setItem('REKOV_theme', newTheme);
     document.body.classList.toggle('light-mode', newTheme === 'LIGHT');
   };
 
   const handleCurrencyChange = (newCurrency: string) => {
     setCurrency(newCurrency);
-    localStorage.setItem('rekov_currency', newCurrency);
+    localStorage.setItem('REKOV_currency', newCurrency);
     // Also persist to backend
     const apiUrl = getApiUrl();
     fetch(`${apiUrl}/settings/currency`, {
@@ -115,8 +115,8 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
 
   const handleAiModeChange = (mode: 'local' | 'huggingface' | 'simple') => {
     setAiMode(mode);
-    localStorage.setItem('MediVERSE_ai_mode', mode);
-    window.dispatchEvent(new CustomEvent('mediverse-ai-mode-change', { detail: { mode } }));
+    localStorage.setItem('REKOV_ai_mode', mode);
+    window.dispatchEvent(new CustomEvent('rekov-ai-mode-change', { detail: { mode } }));
     const apiUrl = getApiUrl();
     fetch(`${apiUrl}/settings/ai_mode`, {
       method: 'PUT',
@@ -128,8 +128,8 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
   const handleListen247Toggle = () => {
     const next = !listen247;
     setListen247(next);
-    localStorage.setItem('MediVERSE_listen_24_7', String(next));
-    window.dispatchEvent(new CustomEvent('mediverse-listen-247-change', { detail: { enabled: next } }));
+    localStorage.setItem('REKOV_listen_24_7', String(next));
+    window.dispatchEvent(new CustomEvent('rekov-listen-247-change', { detail: { enabled: next } }));
     const apiUrl = getApiUrl();
     fetch(`${apiUrl}/settings/listen_247`, {
       method: 'PUT',
@@ -146,8 +146,8 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
 
   return (
     <>
-      <nav className={`rekov-nav ${scrolled ? 'scrolled' : ''}`} style={{ zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Link href="/" className="rekov-logo" onClick={() => setMobileOpen(false)}>REKOV</Link>
+      <nav className={`REKOV-nav ${scrolled ? 'scrolled' : ''}`} style={{ zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Link href="/" className="REKOV-logo" onClick={() => setMobileOpen(false)}>REKOV</Link>
 
         {/* Navbar-Centered Burger Menu Button */}
         <button 
@@ -212,6 +212,32 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
                   </Link>
                 ))}
               </div>
+              <a
+                href="/rekovmd/"
+                onClick={() => setMobileOpen(false)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  width: '100%',
+                  marginTop: 14,
+                  padding: '12px 16px',
+                  borderRadius: 10,
+                  border: `1px solid ${borderColor}`,
+                  background: 'rgba(255,255,255,0.04)',
+                  color: textColor,
+                  fontFamily: "'Space Grotesk', sans-serif",
+                  fontSize: 12,
+                  fontWeight: 700,
+                  letterSpacing: '0.06em',
+                  textTransform: 'uppercase',
+                  textDecoration: 'none',
+                }}
+              >
+                <span>▣</span>
+                <span>Staff Portal (rekovMD)</span>
+              </a>
             </div>
 
             {/* RIGHT COLUMN: Settings & Configuration */}
@@ -307,6 +333,9 @@ export function RekovNav({ currentModule }: { currentModule: string }) {
                       </button>
                     );
                   })}
+                </div>
+                <div style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: mutedColor }}>
+                  Manage AI &amp; provider keys in <a href="/rekovmd/" style={{ color: '#ff2d55', textDecoration: 'underline' }}>rekovMD</a>.
                 </div>
               </div>
 

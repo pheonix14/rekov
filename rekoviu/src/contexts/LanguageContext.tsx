@@ -37,6 +37,15 @@ export const LanguageProvider = ({ children }: { children: React.ReactNode }) =>
   const isApplyingRef = useRef(false);
   const rafRef = useRef<number | null>(null);
 
+  const hasNoTranslateAttr = (el: Element | null): boolean => {
+    let cur: Element | null = el;
+    while (cur) {
+      if (cur.getAttribute('data-no-translate') === 'true') return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+
   const shouldSkipElement = (el: Element | null): boolean => {
     let cur: Element | null = el;
     while (cur) {
@@ -94,10 +103,10 @@ export const LanguageProvider = ({ children }: { children: React.ReactNode }) =>
         }
       }
 
-      const attrEls = document.querySelectorAll('input[placeholder], [title]');
+      const attrEls = document.querySelectorAll('input[placeholder], textarea[placeholder], [title]');
       for (let i = 0; i < attrEls.length; i++) {
         const el = attrEls[i];
-        if (shouldSkipElement(el)) continue;
+        if (hasNoTranslateAttr(el)) continue;
         let saved = origAttrs.get(el);
         if (!saved) {
           saved = {
@@ -133,13 +142,13 @@ export const LanguageProvider = ({ children }: { children: React.ReactNode }) =>
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem('mediverse_lang') as Language | null;
+      const saved = localStorage.getItem('rekov_lang') as Language | null;
       if (saved && SUPPORTED_SET.has(saved)) {
         langRef.current = saved;
         setLangState(saved);
         document.documentElement.lang = saved.toLowerCase();
       } else if (saved && !SUPPORTED_SET.has(saved)) {
-        localStorage.setItem('mediverse_lang', 'EN');
+        localStorage.setItem('rekov_lang', 'EN');
       }
     } catch {
       // ignore storage errors
@@ -184,17 +193,46 @@ export const LanguageProvider = ({ children }: { children: React.ReactNode }) =>
     };
   }, [lang, applyDomTranslations]);
 
-  const setLang = (newLang: Language) => {
+  const applySetLang = useCallback((newLang: Language, syncVoice: boolean = true) => {
     const valid = SUPPORTED_SET.has(newLang) ? newLang : 'EN';
     langRef.current = valid;
     setLangState(valid);
     try {
-      localStorage.setItem('mediverse_lang', valid);
-      window.dispatchEvent(new CustomEvent('mediverse-lang-change', { detail: valid }));
+      localStorage.setItem('rekov_lang', valid);
+      window.dispatchEvent(new CustomEvent('rekov-lang-change', { detail: valid }));
+      if (syncVoice && (valid === 'HI' || valid === 'EN')) {
+        window.dispatchEvent(
+          new CustomEvent('rekov-sync-speech-lang', {
+            detail: valid === 'HI' ? 'hi-IN' : 'en-IN',
+          }),
+        );
+      }
     } catch {
       // ignore
     }
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = valid.toLowerCase();
+    }
     requestAnimationFrame(() => applyDomTranslations(valid));
+  }, [applyDomTranslations]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onRequestLang = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (typeof detail === 'string') {
+        const up = detail.toUpperCase() as Language;
+        if (SUPPORTED_SET.has(up) && langRef.current !== up) {
+          applySetLang(up, false);
+        }
+      }
+    };
+    window.addEventListener('rekov-request-lang', onRequestLang as EventListener);
+    return () => window.removeEventListener('rekov-request-lang', onRequestLang as EventListener);
+  }, [applySetLang]);
+
+  const setLang = (newLang: Language) => {
+    applySetLang(newLang, true);
   };
 
   const t = (key: string, forceLang?: Language) => {

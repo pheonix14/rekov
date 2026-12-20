@@ -2,7 +2,7 @@
 rekov/app/services/ai_voice/medical_classifier.py
 =================================================
 Multi-tier Bilingual Clinical Symptom & Intent Classifier (English, Hindi Devanagari,
-Roman Hindi / Hinglish, & phonetic spelling rescue) mapped across all 16 MediVERSE departments.
+Roman Hindi / Hinglish, & phonetic spelling rescue) mapped across all 16 REKOV departments.
 """
 
 from __future__ import annotations

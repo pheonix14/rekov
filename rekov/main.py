@@ -49,6 +49,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[FAILED] Database initialization: {e}")
 
+    # Load all non-Supabase API keys & bot tokens from Supabase `rekov_keys`
+    try:
+        from app.services.keys_vault import load_keys_from_supabase
+
+        loaded_keys = load_keys_from_supabase(force=True)
+        print(f"[SUCCESS] Loaded {len(loaded_keys)} runtime key(s) from Supabase rekov_keys.")
+    except Exception as e:
+        print(f"[WARN] Supabase rekov_keys vault load skipped: {e}")
+
     # Startup Sync Service
     try:
         start_sync_service()

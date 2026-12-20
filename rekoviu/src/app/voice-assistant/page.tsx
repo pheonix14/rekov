@@ -157,7 +157,7 @@ function VoiceAssistantContent() {
               }}>
                 <img
                   src="/ai-avatar.jpg"
-                  alt="MediVERSE AI"
+                  alt="REKOV AI"
                   data-testid="voice-page-ai-avatar"
                   style={{
                     width: 78, height: 78, borderRadius: '50%', objectFit: 'cover',
@@ -165,10 +165,10 @@ function VoiceAssistantContent() {
                   }}
                 />
                 <h3 style={{ fontSize: 22, color: 'var(--text-primary)', margin: 0 }}>
-                  MediVERSE AI
+                  REKOV AI
                 </h3>
                 <p style={{ fontSize: 14, margin: 0 }}>
-                  Hello! Welcome to MediVERSE Hospital. Tap Notes to record a voice note or type below.
+                  Hello! Welcome to REKOV Hospital. Tap Notes to record a voice note or type below.
                 </p>
               </div>
             )}
@@ -189,7 +189,7 @@ function VoiceAssistantContent() {
                   {msg.role === 'assistant' && (
                     <img
                       src="/ai-avatar.jpg"
-                      alt="MediVERSE AI"
+                      alt="REKOV AI"
                       style={{
                         width: 30, height: 30, borderRadius: '50%', objectFit: 'cover',
                         border: '1px solid rgba(100, 210, 255, 0.45)', flexShrink: 0, marginTop: 4
@@ -338,7 +338,7 @@ function VoiceAssistantContent() {
             }}>
               <img
                 src="/ai-avatar.jpg"
-                alt="MediVERSE AI"
+                alt="REKOV AI"
                 style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', opacity: isMuted ? 0.45 : 0.96 }}
               />
               <div style={{

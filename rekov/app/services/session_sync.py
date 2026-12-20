@@ -30,6 +30,7 @@ from app.services.storage_service import (
     get_supabase_client,
     is_supabase_reachable,
     resolve_supabase_credentials,
+    sb_table,
 )
 
 
@@ -133,10 +134,10 @@ def sync_bot_session_record(**kwargs: Any) -> bool:
         return False
     try:
         payload = build_bot_session_payload(**kwargs)
-        client.table("bot_sessions").upsert(payload, on_conflict="session_id").execute()
+        sb_table(client, "bot_sessions").upsert(payload, on_conflict="session_id").execute()
         return True
     except Exception as exc:
-        print(f"[SUPABASE SESSION] bot_sessions upsert failed: {exc}")
+        print(f"[SUPABASE SESSION] rekov_bot_sessions upsert failed: {exc}")
         return False
 
 
@@ -173,10 +174,10 @@ def sync_mobile_session_record(rec_or_dict: Any) -> bool:
         payload = build_mobile_session_payload(rec_or_dict)
         if not payload["session_id"]:
             return False
-        client.table("mobile_sessions").upsert(payload, on_conflict="session_id").execute()
+        sb_table(client, "mobile_sessions").upsert(payload, on_conflict="session_id").execute()
         return True
     except Exception as exc:
-        print(f"[SUPABASE SESSION] mobile_sessions upsert failed: {exc}")
+        print(f"[SUPABASE SESSION] rekov_mobile_sessions upsert failed: {exc}")
         return False
 
 
@@ -204,14 +205,14 @@ def sync_whatsapp_session_record(phone_number: str, status: str = "pending", cre
     if client is None or not phone_number:
         return False
     try:
-        client.table("whatsapp_sessions").insert({
+        sb_table(client, "whatsapp_sessions").insert({
             "phone_number": str(phone_number),
             "status": str(status or "pending"),
             "created_at": _iso_utc(created_at, default_now=True),
         }).execute()
         return True
     except Exception as exc:
-        print(f"[SUPABASE SESSION] whatsapp_sessions insert failed: {exc}")
+        print(f"[SUPABASE SESSION] rekov_whatsapp_sessions insert failed: {exc}")
         return False
 
 
@@ -266,10 +267,10 @@ def sync_ai_session_snapshot(session_id: str, snapshot: Dict[str, Any], updated_
         return False
     try:
         payload = build_ai_session_payload(session_id, snapshot, updated_at=updated_at)
-        client.table("ai_sessions").upsert(payload, on_conflict="session_id").execute()
+        sb_table(client, "ai_sessions").upsert(payload, on_conflict="session_id").execute()
         return True
     except Exception as exc:
-        print(f"[SUPABASE SESSION] ai_sessions upsert failed ({session_id}): {exc}")
+        print(f"[SUPABASE SESSION] rekov_ai_sessions upsert failed ({session_id}): {exc}")
         return False
 
 
@@ -338,7 +339,7 @@ def _upsert_batches(client: Any, table: str, rows: List[Dict[str, Any]], *, on_c
     total = 0
     for i in range(0, len(rows), batch_size):
         batch = rows[i : i + batch_size]
-        client.table(table).upsert(batch, on_conflict=on_conflict).execute()
+        sb_table(client, table).upsert(batch, on_conflict=on_conflict).execute()
         total += len(batch)
     return total
 
@@ -411,7 +412,7 @@ def sync_all_sessions_to_supabase(*, include_csv_events: bool = True, force: boo
                 if wa_local:
                     existing_wa = set()
                     try:
-                        rem_wa = client.table("whatsapp_sessions").select("phone_number,created_at").execute().data or []
+                        rem_wa = sb_table(client, "whatsapp_sessions").select("phone_number,created_at").execute().data or []
                         for rw in rem_wa:
                             existing_wa.add((str(rw.get("phone_number") or ""), _iso_utc(rw.get("created_at"))))
                     except Exception:
@@ -426,7 +427,7 @@ def sync_all_sessions_to_supabase(*, include_csv_events: bool = True, force: boo
                                 "created_at": ts_iso,
                             })
                     if to_insert_wa:
-                        client.table("whatsapp_sessions").insert(to_insert_wa).execute()
+                        sb_table(client, "whatsapp_sessions").insert(to_insert_wa).execute()
                         summary["whatsapp_sessions"] = len(to_insert_wa)
                 watermarks["whatsapp_sessions"] = wa_digest
                 wm_dirty = True
@@ -437,14 +438,14 @@ def sync_all_sessions_to_supabase(*, include_csv_events: bool = True, force: boo
 
                 rem_bot_ids = [
                     str(rb.get("session_id") or "").strip()
-                    for rb in (client.table("bot_sessions").select("session_id").limit(500).execute().data or [])
+                    for rb in (sb_table(client, "bot_sessions").select("session_id").limit(500).execute().data or [])
                     if str(rb.get("session_id") or "").strip()
                 ]
                 local_bot_sids = {r.session_id for r in db.query(BotSession).all() if r.session_id}
                 missing_bot_sids = [sid for sid in rem_bot_ids if sid not in local_bot_sids]
                 pulled_bots = 0
                 if missing_bot_sids:
-                    rem_bots = client.table("bot_sessions").select("*").in_("session_id", missing_bot_sids[:100]).execute().data or []
+                    rem_bots = sb_table(client, "bot_sessions").select("*").in_("session_id", missing_bot_sids[:100]).execute().data or []
                     for rb in rem_bots:
                         bsid = str(rb.get("session_id") or "").strip()
                         if bsid and bsid not in local_bot_sids:
@@ -465,14 +466,14 @@ def sync_all_sessions_to_supabase(*, include_csv_events: bool = True, force: boo
 
                 rem_mob_ids = [
                     str(rm.get("session_id") or "").strip()
-                    for rm in (client.table("mobile_sessions").select("session_id").limit(500).execute().data or [])
+                    for rm in (sb_table(client, "mobile_sessions").select("session_id").limit(500).execute().data or [])
                     if str(rm.get("session_id") or "").strip()
                 ]
                 local_mob_sids = {r.session_id for r in db.query(MobileSession).all() if r.session_id}
                 missing_mob_sids = [sid for sid in rem_mob_ids if sid not in local_mob_sids]
                 pulled_mob = 0
                 if missing_mob_sids:
-                    rem_mob = client.table("mobile_sessions").select("*").in_("session_id", missing_mob_sids[:100]).execute().data or []
+                    rem_mob = sb_table(client, "mobile_sessions").select("*").in_("session_id", missing_mob_sids[:100]).execute().data or []
                     for rm in rem_mob:
                         msid = str(rm.get("session_id") or "").strip()
                         if msid and msid not in local_mob_sids:
@@ -568,7 +569,7 @@ def sync_all_sessions_to_supabase(*, include_csv_events: bool = True, force: boo
                     existing_keys = set()
                     offset = 0
                     while True:
-                        rem = client.table("session_events").select("ts,session_id,event_type,page,element").range(offset, offset + 999).execute().data or []
+                        rem = sb_table(client, "session_events").select("ts,session_id,event_type,page,element").range(offset, offset + 999).execute().data or []
                         for ev in rem:
                             existing_keys.add((
                                 _iso_utc(ev.get("ts")) or str(ev.get("ts") or ""),
@@ -605,7 +606,7 @@ def sync_all_sessions_to_supabase(*, include_csv_events: bool = True, force: boo
                                 "extra": str(row.get("extra") or ""),
                             })
                     for i in range(0, len(new_events), 100):
-                        client.table("session_events").insert(new_events[i : i + 100]).execute()
+                        sb_table(client, "session_events").insert(new_events[i : i + 100]).execute()
                         summary["session_events"] += len(new_events[i : i + 100])
                     watermarks["session_events"] = ev_digest
                     wm_dirty = True

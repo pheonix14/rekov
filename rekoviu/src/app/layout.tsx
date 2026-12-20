@@ -11,7 +11,7 @@ import { VoiceCallProvider } from '@/contexts/VoiceCallContext';
 import { VoiceAIOverlay } from '@/components/voice-overlay';
 
 export const metadata: Metadata = {
-  title: 'MediVERSE | Hospital Self-Service Kiosk',
+  title: 'REKOV | Hospital Self-Service Kiosk',
   description: 'KFC-style hospital self-service kiosk. Express check-in, triage, and live queue management.',
   icons: { icon: '/icon.jpg' },
 };
@@ -86,7 +86,7 @@ export default function RootLayout({
                 <div className="bg-grain"></div>
                 <div className="vignette"></div>
                 <div id="wm" style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: '20vw', position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', opacity: 0.05, pointerEvents: 'none', zIndex: 0 }}>RITMO</div>
-                <div style={{ position: 'relative', zIndex: 10 }}>
+                <div className="rekov-page-shell" style={{ position: 'relative', zIndex: 10 }}>
                   {children}
                 </div>
                 <VoiceAIOverlay />

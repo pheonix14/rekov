@@ -97,6 +97,8 @@ export interface QueueTicket {
   diagnosis?: string | null;
   prescription?: string | null;
   doctor_notes?: string | null;
+  digital_signature?: string | null;
+  follow_up_advice?: string | null;
   extra_items?: Array<{ label: string; amount: number }>;
   base_fee?: number | null;
   upgraded_at?: string | null;

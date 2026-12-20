@@ -51,7 +51,7 @@ export function toWahaChatId(userPhoneNumber: string, defaultCountryCode = '91')
 }
 
 /**
- * Send a WhatsApp DM for Rekov MediVERSE via the FastAPI WAHA proxy
+ * Send a WhatsApp DM for REKOV via the FastAPI WAHA proxy
  * (`POST /api/v1/bot/whatsapp/send`), keeping the WAHA `X-Api-Key` on the server.
  */
 export async function sendWhatsAppDM(

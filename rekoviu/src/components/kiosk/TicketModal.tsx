@@ -209,7 +209,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({ ticket, onClose }) => 
             padding: '24px 28px',
             display: 'flex',
             flexDirection: 'column',
-            justifyContent: 'space-between',
+            justifyContent: 'flex-start',
             gap: 18,
           }}>
             {/* Summary Strip */}

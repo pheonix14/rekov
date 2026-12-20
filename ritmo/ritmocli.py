@@ -134,13 +134,18 @@ def _check_supabase_alive() -> tuple:
     """Quick ping to Supabase REST API. Returns (ok: bool, detail: str)."""
     cfg = _load_config()
     url = cfg.get("SUPABASE_URL") or cfg.get("supabase", {}).get("url")
-    key = cfg.get("SUPABASE_KEY") or cfg.get("supabase", {}).get("key")
+    key = (
+        cfg.get("SUPABASE_SERVICE_KEY")
+        or cfg.get("supabase", {}).get("service_key")
+        or cfg.get("SUPABASE_KEY")
+        or cfg.get("supabase", {}).get("key")
+    )
     if not url or not key:
         return False, "No Supabase credentials in config.json"
     try:
         import urllib.request, urllib.error
         req = urllib.request.Request(
-            f"{url.rstrip('/')}/rest/v1/ritmohis?select=session_id&limit=1",
+            f"{url.rstrip('/')}/rest/v1/rekov_ritmohis?select=session_id&limit=1",
             headers={
                 "apikey": key,
                 "Authorization": f"Bearer {key}",
@@ -152,7 +157,7 @@ def _check_supabase_alive() -> tuple:
             return False, f"HTTP {resp.status}"
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return False, "ritmohis table not found — run the SQL migration"
+            return False, "rekov_ritmohis table not found — run 003_rekov_prefix_tables.sql"
         return False, f"HTTP {e.code}"
     except Exception as e:
         return False, str(e)

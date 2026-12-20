@@ -82,7 +82,14 @@ def _get_creds(cfg: dict = None) -> dict:
     cfg  = cfg or _load_config()
     sb   = cfg.get("supabase", {}) if isinstance(cfg.get("supabase"), dict) else {}
     url  = sb.get("url") or cfg.get("SUPABASE_URL") or os.environ.get("SUPABASE_URL", "")
-    key  = sb.get("key") or cfg.get("SUPABASE_KEY") or os.environ.get("SUPABASE_KEY", "")
+    key  = (
+        sb.get("service_key")
+        or cfg.get("SUPABASE_SERVICE_KEY")
+        or os.environ.get("SUPABASE_SERVICE_KEY", "")
+        or sb.get("key")
+        or cfg.get("SUPABASE_KEY")
+        or os.environ.get("SUPABASE_KEY", "")
+    )
     return {"url": url.rstrip("/"), "key": key}
 
 
@@ -92,7 +99,7 @@ def _get_creds(cfg: dict = None) -> dict:
 
 def _sb_get(creds: dict, table: str, params: str = "", timeout: int = 10) -> dict:
     """
-    GET from a Supabase REST table.
+    GET from a Supabase REST table (preferring `rekov_<table_name>`).
     params: URL-encoded filter string e.g. "patient_name=ilike.*John*&limit=20"
     Returns {"ok": bool, "data": list, "error": str|None, "ms": int}
     """
@@ -101,7 +108,8 @@ def _sb_get(creds: dict, table: str, params: str = "", timeout: int = 10) -> dic
         result["error"] = "Supabase credentials missing"
         return result
 
-    url = f"{creds['url']}/rest/v1/{table}?select=*"
+    target_table = table if table.startswith("rekov_") else f"rekov_{table}"
+    url = f"{creds['url']}/rest/v1/{target_table}?select=*"
     if params:
         url += "&" + params.lstrip("&")
     headers = {
@@ -285,7 +293,7 @@ def scan_receipt(creds: dict, ticket_id: str) -> dict:
 def scan_all(creds: dict, verbose: bool = True) -> dict:
     """Full audit scan of all REKOV tables — counts rows and reports health."""
     report = {}
-    tables = ["tickets", "departments", "doctors", "bot_sessions", "mobile_sessions"]
+    tables = ["rekov_tickets", "rekov_departments", "rekov_doctors", "rekov_bot_sessions", "rekov_mobile_sessions"]
     print(hdr("RitmoScan — Full Table Audit"))
     for table in tables:
         r = _sb_get(creds, table, "limit=1")

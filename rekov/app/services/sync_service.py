@@ -33,7 +33,10 @@ from app.services.session_sync import sync_all_sessions_to_supabase
 from app.services.storage_service import (
     get_supabase_client,
     is_supabase_reachable,
+    rekov_table_name,
     resolve_supabase_credentials,
+    resolve_supabase_table,
+    sb_table,
 )
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -131,7 +134,7 @@ def _build_ticket_sync_payload(record: TicketModel, url: str) -> dict:
 
 def _upsert_ticket_record(client, db, record: TicketModel, payload: dict) -> bool:
     try:
-        client.table("tickets").upsert(payload, on_conflict="ticket_id").execute()
+        sb_table(client, "tickets").upsert(payload, on_conflict="ticket_id").execute()
         record.synced = True
         db.add(record)
         print(f"[SUPABASE] PUSH OK     {record.token_number} | {record.patient_name}")
@@ -145,7 +148,7 @@ def _upsert_ticket_record(client, db, record: TicketModel, payload: dict) -> boo
             if "foreign key constraint" in err_str or "23503" in err_str:
                 safe_payload["department_id"] = None
                 safe_payload["doctor_id"] = None
-            client.table("tickets").upsert(safe_payload, on_conflict="ticket_id").execute()
+            sb_table(client, "tickets").upsert(safe_payload, on_conflict="ticket_id").execute()
             record.synced = True
             db.add(record)
             print(f"[SUPABASE] PUSH OK(FB) {record.token_number} | {record.patient_name}")
@@ -175,8 +178,6 @@ def sync_all_offline_tables_to_supabase(client) -> dict:
         ("document_scans", "document_scans.csv", "cache_key"),
         ("patients", "patients_backup.csv", "id"),
         ("schedules", "schedules_backup.csv", "id"),
-        ("rmd_doctor", "rmd_doctor.csv", "doctor_id"),
-        ("rmd_receptionist", "rmd_receptionist.csv", "receptionist_id"),
     ]
 
     for tbl, fname, pk in table_specs:
@@ -188,9 +189,10 @@ def sync_all_offline_tables_to_supabase(client) -> dict:
         if not os.path.isfile(cand):
             continue
         try:
+            resolved_tbl = resolve_supabase_table(tbl)
             _, rows = read_csv_rows(cand)
             if not rows:
-                results[tbl] = "synced (0 rows)"
+                results[resolved_tbl] = "synced (0 rows)"
                 continue
             cleaned_rows = []
             for r in rows:
@@ -214,7 +216,7 @@ def sync_all_offline_tables_to_supabase(client) -> dict:
                         row[k] = v
                 if not row.get(pk):
                     continue
-                if tbl == "schedules" and not row.get("created_at"):
+                if tbl in ("schedules", "rekov_schedules") and not row.get("created_at"):
                     row.pop("created_at", None)
                 cleaned_rows.append(row)
             if cleaned_rows:
@@ -222,13 +224,13 @@ def sync_all_offline_tables_to_supabase(client) -> dict:
                 deduped = {str(r[pk]): r for r in cleaned_rows}
                 batch_rows = list(deduped.values())
                 for i in range(0, len(batch_rows), 50):
-                    client.table(tbl).upsert(batch_rows[i:i + 50], on_conflict=pk).execute()
-                results[tbl] = f"synced ({len(batch_rows)} rows)"
+                    client.table(resolved_tbl).upsert(batch_rows[i:i + 50], on_conflict=pk).execute()
+                results[resolved_tbl] = f"synced ({len(batch_rows)} rows)"
             else:
-                results[tbl] = "synced (0 rows)"
+                results[resolved_tbl] = "synced (0 rows)"
         except Exception as exc:
-            print(f"[SUPABASE] Table '{tbl}' sync note: {exc}")
-            results[tbl] = f"error: {exc}"
+            print(f"[SUPABASE] Table '{rekov_table_name(tbl)}' sync note: {exc}")
+            results[rekov_table_name(tbl)] = f"error: {exc}"
     return results
 
 
@@ -262,7 +264,12 @@ def sync_worker():
             pulled = pull_remote_tickets_into_csv(client) if client else 0
             sync_map = {}
             if client:
-                sync_map["tickets"] = f"synced (pushed={pushed}, pulled={pulled})"
+                try:
+                    from app.services.keys_vault import load_keys_from_supabase
+                    load_keys_from_supabase(force=first_cycle, client=client)
+                except Exception:
+                    pass
+                sync_map[resolve_supabase_table("tickets")] = f"synced (pushed={pushed}, pulled={pulled})"
                 table_res = sync_all_offline_tables_to_supabase(client) if first_cycle else {}
                 sync_map.update(table_res)
                 sess_res = sync_all_sessions_to_supabase(force=first_cycle, include_csv_events=first_cycle)
@@ -301,13 +308,13 @@ def run_sync_cycle() -> dict:
 
     sync_map = {}
     if client:
-        sync_map["tickets"] = f"synced (pushed={synced_in_this_run}, pulled={pulled_tickets})"
+        sync_map[resolve_supabase_table("tickets")] = f"synced (pushed={synced_in_this_run}, pulled={pulled_tickets})"
         sync_map.update(table_summary)
-        sync_map["mobile_sessions"] = f"synced ({session_summary.get('mobile_sessions', 0)})"
-        sync_map["bot_sessions"] = f"synced ({session_summary.get('bot_sessions', 0)})"
-        sync_map["ai_sessions"] = f"synced ({session_summary.get('ai_sessions', 0)})"
-        sync_map["whatsapp_sessions"] = f"synced ({session_summary.get('whatsapp_sessions', 0)})"
-        sync_map["session_events"] = f"synced ({session_summary.get('session_events', 0)})"
+        sync_map[resolve_supabase_table("mobile_sessions")] = f"synced ({session_summary.get('mobile_sessions', 0)})"
+        sync_map[resolve_supabase_table("bot_sessions")] = f"synced ({session_summary.get('bot_sessions', 0)})"
+        sync_map[resolve_supabase_table("ai_sessions")] = f"synced ({session_summary.get('ai_sessions', 0)})"
+        sync_map[resolve_supabase_table("whatsapp_sessions")] = f"synced ({session_summary.get('whatsapp_sessions', 0)})"
+        sync_map[resolve_supabase_table("session_events")] = f"synced ({session_summary.get('session_events', 0)})"
 
     backup_info = refresh_all_csv_backups(sync_results=sync_map)
 
@@ -372,6 +379,7 @@ def get_sync_status() -> dict:
 
     return {
         "storage_mode": "csv_only",
+        "supabase_table_prefix": "rekov_",
         "supabase_configured": supabase_configured,
         "supabase_connected": supabase_connected,
         "total_tickets": total_local,

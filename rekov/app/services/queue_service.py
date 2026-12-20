@@ -347,14 +347,14 @@ class QueueService:
         )
         try:
             try:
-                from rekovMD.doctor.receipt_upgrade_service import overlay_upgraded_on_ticket
+                from DD.receipt_upgrade_service import overlay_upgraded_on_ticket
             except ImportError:
                 import sys
                 from pathlib import Path
                 _root = str(Path(__file__).resolve().parents[3])
                 if _root not in sys.path:
-                    sys.path.append(_root)
-                from rekovMD.doctor.receipt_upgrade_service import overlay_upgraded_on_ticket
+                    sys.path.insert(0, _root)
+                from DD.receipt_upgrade_service import overlay_upgraded_on_ticket
             ticket = overlay_upgraded_on_ticket(ticket)
         except Exception:
             pass
@@ -560,10 +560,7 @@ class QueueService:
                     except Exception as qr_err:
                         print(f"[RECEIPT]  QR WARN    {qr_err}")
 
-                    # Send WhatsApp "Registered OK!" + User PDF immediately before cloud uploads
-                    _dispatch_whatsapp_now()
-
-                    # Upload PDF receipt & assets to Supabase bucket
+                    # Upload PDF receipt & assets to Supabase bucket before sending WhatsApp so receipt_pdf_url exists
                     pub_url = upload_receipt(user_path, "receipts", f"user/{tck.ticket_id}_user.pdf")
                     upload_receipt(our_path, "receipts", f"our/{tck.ticket_id}_our.pdf")
                     if qr_path and os.path.isfile(qr_path):
@@ -642,6 +639,17 @@ class QueueService:
             return False
         norm = lambda s: (s or "").lower().replace("dr.", "").split("(")[0].strip()
         return norm(m.doctor_name) == norm(doc.name)
+
+    def get_all_tickets(self, doctor_id: Optional[str] = None) -> List[QueueTicket]:
+        """Return live QueueTicket records from DB (optionally filtered to one doctor)."""
+        db = SessionLocal()
+        try:
+            tickets = db.query(TicketModel).order_by(TicketModel.id.desc()).all()
+            if doctor_id:
+                tickets = [t for t in tickets if self._ticket_matches_doctor(t, doctor_id)]
+            return [self._model_to_schema(t) for t in tickets]
+        finally:
+            db.close()
 
     def get_queue_board(self, doctor_id: Optional[str] = None) -> QueueBoardResponse:
         # Ensure RSS model evaluates any pending auto-call or promotion before snapshotting
@@ -934,13 +942,13 @@ class QueueService:
         # Erase from Supabase so cloud pull never resurrects the cancelled ticket
         supabase_deleted = False
         try:
-            from app.services.storage_service import get_supabase_client
+            from app.services.storage_service import get_supabase_client, sb_table
             client = get_supabase_client()
             if client:
-                client.table("tickets").delete().eq("ticket_id", meta["ticket_id"]).execute()
+                sb_table(client, "tickets").delete().eq("ticket_id", meta["ticket_id"]).execute()
                 supabase_deleted = True
                 try:
-                    client.table("receipts").delete().eq("ticket_id", meta["ticket_id"]).execute()
+                    sb_table(client, "receipts").delete().eq("ticket_id", meta["ticket_id"]).execute()
                 except Exception:
                     pass
                 print(f"[PURGE] Deleted {meta['token_number']} ({meta['ticket_id']}) from Supabase + local CSVs")

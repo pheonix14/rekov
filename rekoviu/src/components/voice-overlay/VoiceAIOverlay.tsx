@@ -24,6 +24,14 @@ export const VoiceAIOverlay: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.body.classList.toggle('ai-chat-open', isExpanded);
+    return () => {
+      document.body.classList.remove('ai-chat-open');
+    };
+  }, [isExpanded]);
+
   return (
     <aside
       aria-label="24/7 Voice AI Assistant Overlay"
