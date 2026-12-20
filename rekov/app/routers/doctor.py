@@ -3,9 +3,9 @@ from pathlib import Path
 
 _ROOT_DIR = str(Path(__file__).resolve().parents[3])
 if _ROOT_DIR not in sys.path:
-    sys.path.insert(0, _ROOT_DIR)
+    sys.path.append(_ROOT_DIR)
 
-from DD.doctor_router import (  # noqa: E402, F401
+from rekovMD.doctor.doctor_router import (  # noqa: E402, F401
     PresenceUpdateRequest,
     ScheduleUpdateRequest,
     list_all_doctors,

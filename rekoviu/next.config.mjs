@@ -8,9 +8,6 @@ const nextConfig = {
   reactStrictMode: true,
   output: 'export',
   trailingSlash: true,
-  experimental: {
-    externalDir: true,
-  },
   images: {
     unoptimized: true,
   },
@@ -18,7 +15,6 @@ const nextConfig = {
     config.resolve.alias = {
       ...(config.resolve.alias || {}),
       '@': path.resolve(__dirname, 'src'),
-      '@dd': path.resolve(__dirname, '..', 'DD'),
     };
     config.resolve.modules = [
       ...(config.resolve.modules || ['node_modules']),

@@ -113,6 +113,36 @@ class DoctorCredentials(CsvModelBase):
     created_at = CsvColumn(datetime, nullable=False, default=datetime.utcnow)
 
 
+class RmdDoctor(CsvModelBase):
+    __tablename__ = "rmd_doctor"
+
+    id = CsvColumn(int, primary_key=True)
+    doctor_id = CsvColumn(str, unique=True, nullable=False, default="")
+    name = CsvColumn(str, nullable=False, default="")
+    department_id = CsvColumn(str, nullable=False, default="")
+    specialty = CsvColumn(str, nullable=False, default="")
+    room_number = CsvColumn(str, nullable=False, default="")
+    username = CsvColumn(str, unique=True, nullable=False, default="")
+    password_hash = CsvColumn(str, nullable=False, default="")
+    role = CsvColumn(str, nullable=False, default="DOCTOR")
+    is_active = CsvColumn(bool, nullable=False, default=True)
+    created_at = CsvColumn(datetime, nullable=False, default=datetime.utcnow)
+
+
+class RmdReceptionist(CsvModelBase):
+    __tablename__ = "rmd_receptionist"
+
+    id = CsvColumn(int, primary_key=True)
+    receptionist_id = CsvColumn(str, unique=True, nullable=False, default="")
+    name = CsvColumn(str, nullable=False, default="")
+    desk_label = CsvColumn(str, nullable=False, default="Front Desk")
+    username = CsvColumn(str, unique=True, nullable=False, default="")
+    password_hash = CsvColumn(str, nullable=False, default="")
+    role = CsvColumn(str, nullable=False, default="RECEPTIONIST")
+    is_active = CsvColumn(bool, nullable=False, default=True)
+    created_at = CsvColumn(datetime, nullable=False, default=datetime.utcnow)
+
+
 class MobileSession(CsvModelBase):
     """Pairs a kiosk session to a phone-submitted form via rotating QR code."""
     __tablename__ = "mobile_sessions"
@@ -134,6 +164,166 @@ class MobileSession(CsvModelBase):
 def _hash_password(password: str) -> str:
     import hashlib
     return hashlib.sha256(password.encode()).hexdigest()
+
+
+def hash_rmd_password(password: str, salt_hex: str | None = None, iterations: int = 600_000) -> str:
+    """Hash a rekovMD staff password using PBKDF2-HMAC-SHA256 with a random 16-byte salt."""
+    import hashlib
+    import secrets
+
+    if not password:
+        raise ValueError("Password must not be empty")
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    return f"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}"
+
+
+def verify_rmd_password(password: str, stored_hash: str) -> bool:
+    """Verify a password against a stored PBKDF2-SHA256 (or legacy SHA-256) hash in constant time."""
+    import hashlib
+    import hmac
+
+    if not password or not stored_hash:
+        return False
+    parts = str(stored_hash).strip().split("$")
+    if len(parts) == 4 and parts[0] == "pbkdf2_sha256":
+        try:
+            iterations = int(parts[1])
+            salt = bytes.fromhex(parts[2])
+            expected = bytes.fromhex(parts[3])
+        except (ValueError, TypeError):
+            return False
+        if iterations < 100_000 or not salt or not expected:
+            return False
+        derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+        return hmac.compare_digest(derived, expected)
+    if len(parts) == 1 and len(parts[0]) == 64:
+        legacy = hashlib.sha256(password.encode("utf-8")).hexdigest()
+        return hmac.compare_digest(legacy, parts[0].lower())
+    return False
+
+
+_SEEDED_RMD_DOCTORS = (
+    {
+        "doctor_id": "doc_1",
+        "name": "Dr. Amit Sharma",
+        "department_id": "dep_gen",
+        "specialty": "Family Medicine & Internal Care",
+        "room_number": "Room 101",
+        "username": "dr.amit",
+        "password_hash": "pbkdf2_sha256$600000$65530e78847417fa4069cf23d8ce3abd$7b599cccf17640602f4cf22be60edd5e98c4f4d02212102546aff5beb5a79b1e",
+    },
+    {
+        "doctor_id": "doc_2",
+        "name": "Dr. Priya Patel",
+        "department_id": "dep_card",
+        "specialty": "Cardiologist & ECG Specialist",
+        "room_number": "Room 204",
+        "username": "dr.priya",
+        "password_hash": "pbkdf2_sha256$600000$73af5ebe1ec5829a7abb29abf3350349$e056f45f14ea52a7a46fe89631b98a6f9183bbf116924b519069120ef42e9e25",
+    },
+    {
+        "doctor_id": "doc_3",
+        "name": "Dr. Rahul Verma",
+        "department_id": "dep_ortho",
+        "specialty": "Orthopedic Surgeon & Joint Specialist",
+        "room_number": "Room 105",
+        "username": "dr.rahul",
+        "password_hash": "pbkdf2_sha256$600000$c98ae8d5288f87205abf94ef82763056$f22cf75898323dde1aca198cac61a718957e8ba88df7de2ac1ea8b93bb55fe12",
+    },
+    {
+        "doctor_id": "doc_4",
+        "name": "Dr. Neha Singh",
+        "department_id": "dep_ped",
+        "specialty": "Pediatrician & Child Health Specialist",
+        "room_number": "Room 106",
+        "username": "dr.neha",
+        "password_hash": "pbkdf2_sha256$600000$e3a0705e0cebb7d498093ca7c5c30ff1$9613fd48b41cdfb0cdefe66d21467f955675cfbad1f76df8dbca97dabe337b51",
+    },
+    {
+        "doctor_id": "doc_8",
+        "name": "Dr. Ananya Roy",
+        "department_id": "dep_card",
+        "specialty": "Interventional Cardiologist",
+        "room_number": "Room 201",
+        "username": "dr.ananya",
+        "password_hash": "pbkdf2_sha256$600000$596de8a6a376197de60c51409aa3e478$272badca44672ab7760e7da9c23329ec63ccc005598e6959d26838f10158c19e",
+    },
+    {
+        "doctor_id": "doc_5",
+        "name": "Dr. Rekov Tester",
+        "department_id": "dep_gen",
+        "specialty": "General Medicine (QA Tester)",
+        "room_number": "Room 102",
+        "username": "rekovd",
+        "password_hash": "pbkdf2_sha256$600000$2632b0df6dc9a439049cfa7a30903338$23c999ed764271448fec53bb09bc38e7d86038a087565204fa7b924c140a2880",
+    },
+)
+
+_SEEDED_RMD_RECEPTIONISTS = (
+    {
+        "receptionist_id": "rec_1",
+        "name": "Anjali Mehta",
+        "desk_label": "Main Front Desk",
+        "username": "rec.anjali",
+        "password_hash": "pbkdf2_sha256$600000$f3bed873e001a1adcdaa7403df63cc50$e7bebe02e9936bcb490949c80c5ee34013c291532781ee1376203becb8daa2b0",
+    },
+    {
+        "receptionist_id": "rec_2",
+        "name": "Rohan Kulkarni",
+        "desk_label": "Billing & Registration Desk",
+        "username": "rec.rohan",
+        "password_hash": "pbkdf2_sha256$600000$5bf9a7c7c98fe0f27a85888c6960c660$289a9d25f0523ec85290feb52b54965d61f504d8e40ca31fe1ca29ce8e2fe3fa",
+    },
+    {
+        "receptionist_id": "rec_3",
+        "name": "Sneha Nair",
+        "desk_label": "Emergency Intake Desk",
+        "username": "rec.sneha",
+        "password_hash": "pbkdf2_sha256$600000$6762e5aa2b5ac6788445fdac252e86c8$32954865f8edb7cdc0497db22f6470bdb9032b8f4ffb1464235d8560063858f0",
+    },
+    {
+        "receptionist_id": "rec_4",
+        "name": "Vikram Deshmukh",
+        "desk_label": "Night Shift Control Desk",
+        "username": "rec.vikram",
+        "password_hash": "pbkdf2_sha256$600000$0ff3578cc147c18c16ce9cf0bb50cd6e$c9732a7b3f3a0f66b847e6bb814955afab264cfecb543480a2ebc69d4c297307",
+    },
+    {
+        "receptionist_id": "rec_5",
+        "name": "Rekov Manager Tester",
+        "desk_label": "Supervisor & QA Desk",
+        "username": "rekovm",
+        "password_hash": "pbkdf2_sha256$600000$f1f5405ed045de5760e7f1404391ace4$245ecaf602083b534a879f3adf429372ce6edeb708ce1dd58ef042fc311a5aa4",
+    },
+)
+
+
+def seed_rmd_staff(db: CsvSession) -> None:
+    """Seed rmd_doctor and rmd_receptionist Pure-CSV tables and backfill missing seeded users."""
+    changed = False
+    existing_docs = db.query(RmdDoctor).all()
+    existing_doc_usernames = {(r.username or "").strip().lower() for r in existing_docs}
+    existing_doc_ids = {r.doctor_id for r in existing_docs}
+    for item in _SEEDED_RMD_DOCTORS:
+        if item["username"].lower() not in existing_doc_usernames and item["doctor_id"] not in existing_doc_ids:
+            db.add(RmdDoctor(role="DOCTOR", is_active=True, **item))
+            existing_doc_usernames.add(item["username"].lower())
+            existing_doc_ids.add(item["doctor_id"])
+            changed = True
+
+    existing_recs = db.query(RmdReceptionist).all()
+    existing_rec_usernames = {(r.username or "").strip().lower() for r in existing_recs}
+    existing_rec_ids = {r.receptionist_id for r in existing_recs}
+    for item in _SEEDED_RMD_RECEPTIONISTS:
+        if item["username"].lower() not in existing_rec_usernames and item["receptionist_id"] not in existing_rec_ids:
+            db.add(RmdReceptionist(role="RECEPTIONIST", is_active=True, **item))
+            existing_rec_usernames.add(item["username"].lower())
+            existing_rec_ids.add(item["receptionist_id"])
+            changed = True
+
+    if changed:
+        db.commit()
 
 
 def seed_doctors(db: CsvSession) -> None:
@@ -360,7 +550,7 @@ def _rehydrate_tickets_from_archives(db: CsvSession) -> int:
 def _ensure_empty_table_headers() -> None:
     from app.core.csv_store import _ensure_csv_header, _csv_path_for
 
-    for cls in (TicketModel, WhatsappSession, BotSession, DoctorCredentials, MobileSession):
+    for cls in (TicketModel, WhatsappSession, BotSession, DoctorCredentials, MobileSession, RmdDoctor, RmdReceptionist):
         _ensure_csv_header(_csv_path_for(engine, cls), cls._csv_fieldnames)
 
 
@@ -378,6 +568,7 @@ def init_db() -> None:
             db.query(TicketModel).filter(TicketModel.ticket_id.in_(expired_ids)).delete(synchronize_session=False)
 
         seed_doctors(db)
+        seed_rmd_staff(db)
         _rehydrate_tickets_from_archives(db)
     finally:
         db.close()

@@ -218,7 +218,7 @@ if ($NonInteractive) {
 Read-Host "Press Enter after scanning the WhatsApp QR code (or Ctrl+C to skip test)"
 $testPayload = @{
     phone_number = $TestPhone
-    message = "Hello from REKOV! WAHA WhatsApp integration is live."
+    message = "Hello from Rekov MediVERSE! WAHA WhatsApp integration is live."
 } | ConvertTo-Json
 $resp = Invoke-RestMethod -Uri "http://127.0.0.1:3000/api/v1/bot/whatsapp/send" -Method Post -ContentType "application/json" -Body $testPayload -TimeoutSec 15
 Write-Host "[OK] Test send result: $($resp | ConvertTo-Json -Compress)" -ForegroundColor Green

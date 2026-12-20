@@ -259,14 +259,8 @@ function matchesThreeWordPhrase(txt: string): boolean {
   return yesLikes >= 2;
 }
 
-function isReceptionistSession(pathname?: string | null): boolean {
-  if (pathname && pathname.startsWith('/receptionist')) return true;
-  if (typeof window !== 'undefined') {
-    if (window.location.pathname.startsWith('/receptionist')) return true;
-    try {
-      if (window.localStorage.getItem('user_role') === 'RECEPTIONIST') return true;
-    } catch {}
-  }
+function isReceptionistSession(_pathname?: string | null): boolean {
+  // Staff portals live separately at /rekovmd/; patient kiosk must never be muted by /rekovmd/ localStorage.
   return false;
 }
 

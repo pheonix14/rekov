@@ -1,8 +1,13 @@
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+_ROOT_DIR = str(Path(__file__).resolve().parents[3])
+if _ROOT_DIR not in sys.path:
+    sys.path.append(_ROOT_DIR)
 
 import requests
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -39,6 +44,18 @@ class DoctorCopilotChatRequest(BaseModel):
     message: Optional[str] = None
     mode: str = "brief"  # "brief" | "chat"
     history: List[DoctorCopilotMessage] = []
+    model: Optional[str] = None
+
+
+class FluidModelSelectRequest(BaseModel):
+    model_id: str
+
+
+class FluidStateSyncRequest(BaseModel):
+    activeSessionId: str
+    selectedModelId: str = "auto"
+    sessions: List[Dict[str, Any]] = []
+    updatedAt: Optional[float] = None
 
 
 class DoctorCopilotChatResponse(BaseModel):
@@ -188,7 +205,7 @@ def _resolve_ticket_row(db, ticket_lookup: Optional[str], doctor_id: Optional[st
         raw_ref = str(ticket_lookup).strip()
         resolved_id = raw_ref
         try:
-            from DD.receipt_upgrade_service import parse_receipt_qr_payload
+            from rekovMD.doctor.receipt_upgrade_service import parse_receipt_qr_payload
             from app.services.queue_service import queue_service
 
             parsed = parse_receipt_qr_payload(raw_ref)
@@ -466,7 +483,7 @@ def _collect_ticket_dossier(ticket_lookup: Optional[str] = None, doctor_id: Opti
 
         up_diag = up_rx = up_notes = ""
         try:
-            from DD.receipt_upgrade_service import load_upgraded_receipt
+            from rekovMD.doctor.receipt_upgrade_service import load_upgraded_receipt
 
             up = load_upgraded_receipt(ticket.ticket_id) or {}
             up_diag = str(up.get("diagnosis") or "").strip()
@@ -568,13 +585,18 @@ def _run_doctor_llm(
     raw_patient_phone: str = "",
     max_tokens: int = 180,
     allow_local_if_warm: bool = True,
+    model_override: Optional[str] = None,
 ) -> Tuple[Optional[str], str]:
     """Run PII-safe Doctor AI Copilot inference via the shared Receptionist Qwen engine."""
     try:
         from app.services.ai_voice import llm_brain
-        from app.services.receptionist_ai import run_qwen_chat
+        from rekovMD.receptionist.receptionist_ai import run_qwen_chat
 
-        if not allow_local_if_warm and getattr(llm_brain, "_local_model", None) is None:
+        if (
+            not model_override
+            and not allow_local_if_warm
+            and getattr(llm_brain, "_local_model", None) is None
+        ):
             hf_cooling = bool(hasattr(llm_brain, "_in_cooldown") and llm_brain._in_cooldown("hf"))
             llm_brain.warm_llm_async(delay_s=0.0)
             if llm_brain.get_active_ai_mode() == "local" or hf_cooling:
@@ -590,6 +612,7 @@ def _run_doctor_llm(
             mask_patient_name=raw_patient_name,
             mask_patient_phone=raw_patient_phone,
             extra_pii_names=[n for n in (raw_patient_name, raw_doctor_name) if n],
+            model_override=model_override,
         )
         if ans:
             return ans, source_lbl
@@ -820,7 +843,7 @@ def _is_db_or_queue_question(msg_clean: str, dossier_found: bool) -> bool:
 
 
 def _run_doctor_copilot_sync(req: DoctorCopilotChatRequest) -> DoctorCopilotChatResponse:
-    from app.services.receptionist_ai import handle_doctor_db_copilot_query
+    from rekovMD.receptionist.receptionist_ai import handle_doctor_db_copilot_query
 
     dossier = _collect_ticket_dossier(ticket_lookup=req.ticket_id, doctor_id=req.doctor_id)
     msg_clean = (req.message or "").strip()
@@ -907,6 +930,7 @@ def _run_doctor_copilot_sync(req: DoctorCopilotChatRequest) -> DoctorCopilotChat
             waiting_summary=waiting_summary,
             active_ticket_summary=dossier.get("context_summary_short") or "",
             history=history_list,
+            model_override=req.model,
         )
         return DoctorCopilotChatResponse(
             ok=True,
@@ -939,6 +963,7 @@ def _run_doctor_copilot_sync(req: DoctorCopilotChatRequest) -> DoctorCopilotChat
         raw_patient_phone=dossier["raw_patient_phone"],
         max_tokens=160,
         allow_local_if_warm=False,
+        model_override=req.model,
     )
     if ai_reply and len(ai_reply.strip()) >= 30:
         final_reply = ai_reply.strip()
@@ -965,7 +990,7 @@ def _attach_doc_to_ticket_and_analyze_sync(
     doctor_id: Optional[str],
 ) -> DoctorCopilotChatResponse:
     from app.routers.mobile_session import persist_session_document
-    from app.routers.receptionist import _merge_ticket_and_session_docs
+    from rekovMD.receptionist.receptionist_router import _merge_ticket_and_session_docs
     from app.services.queue_service import queue_service
 
     db = SessionLocal()
@@ -1144,3 +1169,104 @@ def parse_identity(request: ParseIdentityRequest):
         digits = re.sub(r"\D", "", request.text)
         return ParseIdentityResponse(extracted=digits if len(digits) == 10 else "")
     return ParseIdentityResponse(extracted=request.text)
+
+
+import threading
+import time as _time
+from app.core.database import DATA_DIR as _REKOV_DATA_DIR
+
+_FLUID_STATE_LOCK = threading.Lock()
+_FLUID_STATE_PATH = Path(_REKOV_DATA_DIR) / "fluid_ai_state.json"
+
+
+@router.get("/models")
+def get_fluid_models():
+    """Return real-time AI model catalog and currently selected Fluid AI model."""
+    from app.services.ai_voice import llm_brain
+
+    return {
+        "active_model": llm_brain.get_runtime_model_selection(),
+        "ai_mode": llm_brain.get_active_ai_mode(),
+        "models": llm_brain.list_available_models(),
+    }
+
+
+@router.put("/models/select")
+def select_fluid_model(body: FluidModelSelectRequest):
+    """Switch Fluid AI runtime model immediately across Receptionist and Doctor consultations."""
+    from app.services.ai_voice import llm_brain
+
+    chosen = llm_brain.set_runtime_model_selection(body.model_id)
+    return {
+        "ok": True,
+        "active_model": chosen,
+        "ai_mode": llm_brain.get_active_ai_mode(),
+        "models": llm_brain.list_available_models(),
+    }
+
+
+@router.get("/fluid-state")
+def get_fluid_ai_state():
+    """Read cross-domain persisted Fluid AI chat history and active model state."""
+    with _FLUID_STATE_LOCK:
+        if _FLUID_STATE_PATH.is_file():
+            try:
+                data = json.loads(_FLUID_STATE_PATH.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    from app.services.ai_voice import llm_brain
+
+    return {
+        "activeSessionId": "",
+        "selectedModelId": llm_brain.get_runtime_model_selection(),
+        "sessions": [],
+        "updatedAt": 0,
+    }
+
+
+@router.put("/fluid-state")
+def put_fluid_ai_state(body: FluidStateSyncRequest):
+    """Persist cross-domain Fluid AI chat history so Ask Agent stays synced across origins and tabs."""
+    from app.services.ai_voice import llm_brain
+
+    if body.selectedModelId:
+        llm_brain.set_runtime_model_selection(body.selectedModelId)
+
+    trimmed_sessions = []
+    for sess in (body.sessions or [])[:30]:
+        if not isinstance(sess, dict):
+            continue
+        msgs = [
+            {
+                "id": str(m.get("id") or ""),
+                "role": "assistant" if m.get("role") == "assistant" else "user",
+                "content": str(m.get("content") or "")[:4000],
+                "source": str(m.get("source") or ""),
+                "timestamp": str(m.get("timestamp") or ""),
+            }
+            for m in (sess.get("messages") or [])[-60:]
+            if isinstance(m, dict)
+        ]
+        trimmed_sessions.append({
+            "id": str(sess.get("id") or ""),
+            "title": str(sess.get("title") or "Session")[:120],
+            "domain": str(sess.get("domain") or "receptionist")[:40],
+            "modelId": str(sess.get("modelId") or body.selectedModelId or "auto")[:120],
+            "updatedAt": int(sess.get("updatedAt") or int(_time.time() * 1000)),
+            "messages": msgs,
+        })
+
+    payload = {
+        "activeSessionId": str(body.activeSessionId or ""),
+        "selectedModelId": str(body.selectedModelId or "auto"),
+        "sessions": trimmed_sessions,
+        "updatedAt": float(body.updatedAt or (_time.time() * 1000)),
+    }
+    with _FLUID_STATE_LOCK:
+        _FLUID_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _FLUID_STATE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(_FLUID_STATE_PATH)
+    return {"ok": True, **payload}

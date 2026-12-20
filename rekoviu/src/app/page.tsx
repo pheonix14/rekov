@@ -143,9 +143,8 @@ export default function Home() {
             LOCAL KIOSK ACTIVE — Render is in User Management Mode
           </div>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              onClick={() => router.push('/receptionist')}
+            <a
+              href="/rekovmd/"
               style={{
                 padding: '7px 14px',
                 borderRadius: 8,
@@ -154,11 +153,13 @@ export default function Home() {
                 color: '#042f2e',
                 fontSize: 12,
                 fontWeight: 800,
-                cursor: 'pointer',
+                textDecoration: 'none',
+                display: 'inline-flex',
+                alignItems: 'center',
               }}
             >
               OPEN USER MANAGEMENT
-            </button>
+            </a>
             <a
               href={localNodeUrl}
               target="_blank"

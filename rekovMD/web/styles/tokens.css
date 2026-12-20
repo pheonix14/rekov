@@ -1,0 +1,53 @@
+/* MediVERSE (http://localhost:3000/) & XTREME Command Center Design System for rekovMD */
+:root {
+  /* Pure obsidian pitch-black surfaces with crisp hairlines */
+  --md-bg-canvas: #000000;
+  --md-surface-rail: #000000;
+  --md-surface-card: rgba(14, 15, 20, 0.94);
+  --md-surface-elevated: rgba(18, 19, 26, 0.92);
+  --md-surface-hover: rgba(28, 29, 38, 0.96);
+
+  /* Crisp structural white/slate hairlines + subtle top bevel */
+  --md-outline: rgba(255, 255, 255, 0.14);
+  --md-outline-strong: rgba(255, 255, 255, 0.24);
+  --md-border-subtle: rgba(255, 255, 255, 0.08);
+  --md-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --md-focus-ring: #D91636;
+
+  /* MediVERSE Crimson + XTREME Telemetry palette */
+  --c1: #D91636;
+  --c2: #0AFFEA;
+  --md-primary: #D91636;
+  --md-primary-hover: #E81D3F;
+  --md-primary-border: rgba(217, 22, 54, 0.52);
+  --md-on-primary: #FFFFFF;
+  --md-primary-container: rgba(217, 22, 54, 0.14);
+  --md-on-primary-container: #FF4D6D;
+  --md-dot-live: #4ADE80;
+  --md-accent-cyan: #0AFFEA;
+  --md-ambient-wash: radial-gradient(ellipse 80% 42% at 50% -10%, rgba(217, 22, 54, 0.14), transparent 72%);
+
+  /* High-contrast monochrome ink hierarchy */
+  --md-text-primary: #FFFFFF;
+  --md-text-secondary: rgba(255, 255, 255, 0.78);
+  --md-text-muted: rgba(255, 255, 255, 0.56);
+
+  /* Muted & monochrome secondary badges */
+  --md-muted-badge-bg: rgba(18, 19, 26, 0.90);
+  --md-muted-badge-border: rgba(255, 255, 255, 0.20);
+  --md-muted-badge-text: rgba(255, 255, 255, 0.84);
+
+  /* MediVERSE / XTREME typography */
+  --md-font-display: 'Bebas Neue', sans-serif;
+  --md-font-serif: 'Playfair Display', serif;
+  --md-font-sans: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+  --md-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --md-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --md-transition: 180ms var(--md-ease);
+
+  /* Shell dimensions */
+  --md-topbar-height: 56px;
+  --md-statusbar-height: 30px;
+  --md-rail-collapsed: 76px;
+  --md-rail-expanded: 236px;
+}

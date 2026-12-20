@@ -18,7 +18,7 @@ services:
       - ./data:/app/data
     restart: unless-stopped
 
-  # Frontend UI Service (REKOV Next.js App)
+  # Frontend UI Service (MediVERSE Next.js App)
   frontend:
     build:
       context: ./rekoviu
@@ -32,7 +32,7 @@ services:
     restart: unless-stopped
 
   # Optional WAHA (WhatsApp HTTP API) Service — run with: docker compose --profile whatsapp up
-  # Mapped to host port 3001 so it does not collide with REKOV Frontend on port 3000
+  # Mapped to host port 3001 so it does not collide with MediVERSE Frontend on port 3000
   waha:
     image: devlikeapro/waha
     container_name: rekov-waha

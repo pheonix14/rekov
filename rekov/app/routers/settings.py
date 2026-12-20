@@ -439,7 +439,7 @@ def get_api_vault(request: Request):
     """Return Cloud/AI configuration for Receptionist Settings UI (non-Supabase keys backed by `rekov_keys`)."""
     _require_receptionist(request)
     from app.services.keys_vault import is_supabase_secret_name, load_keys_from_supabase
-    from app.services.sync_service import _is_supabase_reachable
+    from app.services.sync_service import is_supabase_reachable as _is_supabase_reachable
 
     # Pull latest keys from Supabase `rekov_keys` if connected
     vault_loaded = load_keys_from_supabase(force=False)

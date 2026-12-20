@@ -465,11 +465,11 @@ def build_rag_system_prompt(
     return "\n".join(lines)
 
 
-def _call_ollama(messages: List[dict]) -> Optional[str]:
+def _call_ollama(messages: List[dict], model_name: Optional[str] = None) -> Optional[str]:
     if _in_cooldown("ollama"):
         return None
     base_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-    model = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
+    model = (model_name or os.getenv("OLLAMA_MODEL", "qwen2.5:3b")).strip()
     try:
         r = requests.post(
             f"{base_url}/api/chat",
@@ -503,7 +503,169 @@ def _resolve_cfg_or_env(*names: str) -> str:
     return ""
 
 
-def _call_cloud_openai_compatible(messages: List[dict], hf_token: str = "") -> Optional[Tuple[str, str]]:
+_FLUID_CLOUD_CATALOG_DEFS = (
+    ("groq", ("groq_api_key", "GROQ_API_KEY"), "GROQ_MODEL", "llama-3.1-8b-instant"),
+    ("gemini", ("gemini_api_key", "GEMINI_API_KEY"), "GEMINI_MODEL", "gemini-2.5-flash"),
+    ("nvidia", ("nvidia_api_key", "NVIDIA_API_KEY"), "NVIDIA_MODEL", "qwen/qwen2.5-7b-instruct"),
+    ("sambanova", ("sambanova_api_key", "SAMBANOVA_API_KEY"), "SAMBANOVA_MODEL", "Meta-Llama-3.3-70B-Instruct"),
+    ("openrouter", ("openrouter_api_key", "OPENROUTER_API_KEY"), "OPENROUTER_MODEL", "openrouter/free"),
+    ("openai", ("openai_api_key", "OPENAI_API_KEY"), "OPENAI_MODEL", "gpt-4o-mini"),
+    ("cohere", ("cohere_api_key", "COHERE_API_KEY"), "COHERE_MODEL", "command-r-08-2024"),
+)
+_HF_CLOUD_MODELS = (
+    "Qwen/Qwen2.5-72B-Instruct",
+    "meta-llama/Llama-3.1-8B-Instruct",
+)
+_RUNTIME_MODEL_LOCK = threading.Lock()
+_RUNTIME_MODEL_ID = ""
+
+
+def get_runtime_model_selection() -> str:
+    """Return the active Fluid AI model selection identifier (defaults to 'auto')."""
+    with _RUNTIME_MODEL_LOCK:
+        if _RUNTIME_MODEL_ID:
+            return _RUNTIME_MODEL_ID
+    try:
+        from app.core.config import settings
+
+        cfg_val = str(settings.CONFIG.get("fluid_model_id") or "").strip()
+        if cfg_val:
+            return cfg_val
+    except Exception:
+        pass
+    return "auto"
+
+
+def set_runtime_model_selection(model_id: str) -> str:
+    """Persist and activate the chosen Fluid AI model selection in real time."""
+    global _RUNTIME_MODEL_ID
+    clean = (model_id or "auto").strip() or "auto"
+    with _RUNTIME_MODEL_LOCK:
+        _RUNTIME_MODEL_ID = clean
+    try:
+        from app.core.config import save_config_key
+
+        save_config_key("fluid_model_id", clean)
+    except Exception:
+        pass
+    return clean
+
+
+def list_available_models() -> List[Dict[str, Any]]:
+    """Inspect configured cloud keys, local HF weights, and Ollama daemon to return live model choices."""
+    active_mode = get_active_ai_mode()
+    selected = get_runtime_model_selection()
+    hf_tok = _resolve_cfg_or_env("hf_token", "HF_TOKEN", "HF_API_TOKEN", "HUGGINGFACE_API_KEY")
+    models: List[Dict[str, Any]] = [
+        {
+            "id": "auto",
+            "label": "Qwen 2.5 Core (Fluid AI Orchestrator)",
+            "provider": "qwen-core",
+            "tier": active_mode,
+            "configured": True,
+            "available": True,
+            "warm": _local_model is not None,
+            "selected": selected == "auto",
+        }
+    ]
+
+    for cand in _LOCAL_QWEN_CANDIDATES:
+        installed = _snapshot_has_complete_weights(cand)
+        models.append(
+            {
+                "id": f"local:{cand}",
+                "label": f"{cand.split('/')[-1]} (On-Device)",
+                "provider": "local",
+                "tier": "offline",
+                "configured": installed,
+                "available": installed,
+                "warm": (_local_model is not None and _LOCAL_MODEL_ID == cand),
+                "selected": selected == f"local:{cand}",
+            }
+        )
+
+    ollama_models: List[str] = []
+    try:
+        base_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+        resp = requests.get(f"{base_url}/api/tags", timeout=0.35)
+        if resp.status_code == 200:
+            for item in (resp.json().get("models") or []):
+                mname = str(item.get("name") or "").strip()
+                if mname:
+                    ollama_models.append(mname)
+    except Exception:
+        pass
+    default_ollama = os.getenv("OLLAMA_MODEL", "qwen2.5:3b").strip()
+    if default_ollama and default_ollama not in ollama_models:
+        ollama_models.insert(0, default_ollama)
+    for mname in ollama_models[:6]:
+        live_tag = bool(not _in_cooldown("ollama"))
+        models.append(
+            {
+                "id": f"ollama:{mname}",
+                "label": f"Ollama · {mname}",
+                "provider": "ollama",
+                "tier": "local",
+                "configured": True,
+                "available": live_tag,
+                "warm": False,
+                "selected": selected == f"ollama:{mname}",
+            }
+        )
+
+    for prov, key_names, env_model_var, default_model in _FLUID_CLOUD_CATALOG_DEFS:
+        key_val = _resolve_cfg_or_env(*key_names)
+        mname = _resolve_cfg_or_env(env_model_var.lower(), env_model_var) or default_model
+        is_cfg = bool(key_val)
+        models.append(
+            {
+                "id": f"{prov}:{mname}",
+                "label": f"{prov.capitalize()} · {mname}",
+                "provider": prov,
+                "tier": "cloud",
+                "configured": is_cfg,
+                "available": is_cfg and not _in_cooldown(prov),
+                "warm": is_cfg,
+                "selected": selected == f"{prov}:{mname}",
+            }
+        )
+
+    hf_ok = bool(hf_tok and len(hf_tok) > 10 and not hf_tok.startswith("YOUR_"))
+    for hf_m in _HF_CLOUD_MODELS:
+        models.append(
+            {
+                "id": f"hf:{hf_m}",
+                "label": f"HF Router · {hf_m.split('/')[-1]}",
+                "provider": "huggingface",
+                "tier": "cloud",
+                "configured": hf_ok,
+                "available": hf_ok and not _in_cooldown("hf"),
+                "warm": hf_ok,
+                "selected": selected == f"hf:{hf_m}",
+            }
+        )
+
+    models.append(
+        {
+            "id": "simple:deterministic",
+            "label": "Verified CSV Engine (Instant)",
+            "provider": "deterministic",
+            "tier": "instant",
+            "configured": True,
+            "available": True,
+            "warm": True,
+            "selected": selected == "simple:deterministic",
+        }
+    )
+    return models
+
+
+def _call_cloud_openai_compatible(
+    messages: List[dict],
+    hf_token: str = "",
+    preferred_provider: Optional[str] = None,
+    preferred_model: Optional[str] = None,
+) -> Optional[Tuple[str, str]]:
     candidates: List[Tuple[str, str, str, str]] = []
 
     remote_url = _resolve_cfg_or_env("remote_llm_url", "REMOTE_LLM_URL", "REKOV_REMOTE_LLM_URL").rstrip("/")
@@ -563,12 +725,20 @@ def _call_cloud_openai_compatible(messages: List[dict], hf_token: str = "") -> O
         candidates.append(("openai", "https://api.openai.com/v1/chat/completions", openai_key, oa_mod))
 
     eff_hf = (hf_token or _resolve_cfg_or_env("hf_token", "HF_TOKEN", "HF_API_TOKEN", "HUGGINGFACE_API_KEY")).strip()
-    if eff_hf and len(eff_hf) > 10 and not eff_hf.startswith("YOUR_") and not _in_cooldown("hf"):
+    if eff_hf and len(eff_hf) > 10 and not eff_hf.startswith("YOUR_") and (not _in_cooldown("hf") or preferred_provider == "hf"):
         candidates.append(("hf", "https://router.huggingface.co/v1/chat/completions", eff_hf, "Qwen/Qwen2.5-72B-Instruct"))
         candidates.append(("hf", "https://router.huggingface.co/v1/chat/completions", eff_hf, "meta-llama/Llama-3.1-8B-Instruct"))
 
+    if preferred_provider:
+        if preferred_model:
+            for idx, (prov, ep, k, m) in enumerate(list(candidates)):
+                if prov == preferred_provider:
+                    candidates.insert(0, (prov, ep, k, preferred_model))
+                    break
+        candidates.sort(key=lambda item: 0 if item[0] == preferred_provider else 1)
+
     for name, url, key, model in candidates:
-        if _in_cooldown(name):
+        if _in_cooldown(name) and name != preferred_provider:
             continue
         try:
             headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "REKOV-LLM/1.0"}
@@ -640,20 +810,21 @@ def generate_llm_reply(
     max_history: int = 2,
     force_qwen: bool = False,
     extra_pii_names: Optional[List[str]] = None,
+    model_override: Optional[str] = None,
 ) -> Tuple[Optional[str], str]:
     """
     Run Qwen's best available online or offline model and return `(cleaned_reply, backend_name)`.
     - Always scrubs personal identifiers (`redact_pii`) before sending context to any LLM.
-    - Respects `ai_mode`:
-      * `'simple'`: stays silent (`None, 'simple:scripted'`) unless `force_qwen=True` (user clicked Ask to Qwen),
-        then picks whichever ready backend responds first, mostly local-focused (Ollama / local Qwen first, HF fallback).
-      * `'local'`: Ollama -> Local Qwen only.
-      * `'huggingface'`: Cloud (HF / OpenAI / Groq / OpenRouter) -> Ollama -> Local Qwen fallback.
+    - Respects `ai_mode` and optional `model_override` from Fluid AI Model Select.
     """
     global _active_backend_name
 
+    selected_model = (model_override if model_override is not None else (get_runtime_model_selection() or "auto")).strip()
+    if selected_model == "simple:deterministic":
+        return None, "simple:deterministic"
+
     active_mode = get_active_ai_mode()
-    if active_mode == "simple" and not force_qwen:
+    if active_mode == "simple" and not force_qwen and selected_model == "auto":
         return None, "simple:scripted"
 
     raw_messages: List[dict] = [{"role": "system", "content": system_prompt}]
@@ -666,22 +837,36 @@ def generate_llm_reply(
     raw_messages.append({"role": "user", "content": user_message})
     messages = _sanitize_messages_no_pii(raw_messages, extra_names=extra_pii_names)
 
+    pref_provider: Optional[str] = None
+    pref_model: Optional[str] = None
+    if ":" in selected_model and selected_model != "auto":
+        pref_provider, pref_model = selected_model.split(":", 1)
+
     def _try_cloud() -> Optional[Tuple[str, str]]:
-        cloud_res = _call_cloud_openai_compatible(messages, hf_token=hf_token)
+        cloud_res = _call_cloud_openai_compatible(
+            messages,
+            hf_token=hf_token,
+            preferred_provider=pref_provider if pref_provider in ("remote_llm", "groq", "gemini", "nvidia", "sambanova", "cloudflare", "cohere", "openrouter", "openai", "hf") else None,
+            preferred_model=pref_model,
+        )
         if cloud_res:
             raw_txt, cloud_label = cloud_res if isinstance(cloud_res, tuple) else (cloud_res, "online:Qwen")
             return clean_reply_text(raw_txt, finish_sentence=True), cloud_label
         return None
 
     def _try_ollama() -> Optional[Tuple[str, str]]:
-        raw = _call_ollama(messages)
+        raw = _call_ollama(messages, model_name=pref_model if pref_provider == "ollama" else None)
         if raw:
             return clean_reply_text(raw, finish_sentence=True), "offline:ollama-qwen"
         return None
 
     def _try_local() -> Optional[Tuple[str, str]]:
-        # Never block active HTTP/chat turns for 50-70s on cold PyTorch/transformers import;
-        # warm asynchronously in background and respond immediately with cloud/deterministic fallback.
+        global _LOCAL_MODEL_ID, _local_model, _local_tokenizer
+        if pref_provider == "local" and pref_model and pref_model != _LOCAL_MODEL_ID:
+            if _snapshot_has_complete_weights(pref_model):
+                _LOCAL_MODEL_ID = pref_model
+                _local_model = None
+                _local_tokenizer = None
         if _local_model is None and (_warm_in_progress or os.getenv("REKOV_NONBLOCKING_COLD_LLM", "0") == "1"):
             warm_llm_async(delay_s=0.0)
             return None
@@ -696,7 +881,13 @@ def generate_llm_reply(
         else os.getenv("REKOV_OFFLINE_FIRST", "0").strip().lower() in ("1", "true", "yes")
     )
 
-    if active_mode == "local" or prefer_offline:
+    if pref_provider in ("remote_llm", "groq", "gemini", "nvidia", "sambanova", "cloudflare", "cohere", "openrouter", "openai", "hf"):
+        cascade = (_try_cloud, _try_ollama, _try_local)
+    elif pref_provider == "ollama":
+        cascade = (_try_ollama, _try_local, _try_cloud)
+    elif pref_provider == "local":
+        cascade = (_try_local, _try_ollama, _try_cloud)
+    elif active_mode == "local" or prefer_offline:
         cascade = (_try_ollama, _try_local) if offline_only else (_try_ollama, _try_local, _try_cloud)
     elif active_mode == "simple":
         # Mostly local-focused cascade, falling back seamlessly to pre-configured HF if local isn't cached/ready

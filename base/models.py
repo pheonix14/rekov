@@ -71,6 +71,36 @@ class DoctorCredentials(Base):
     created_at    = Column(DateTime, default=datetime.utcnow)
 
 
+class RmdDoctor(Base):
+    __tablename__ = "rmd_doctor"
+
+    id            = Column(Integer, primary_key=True, index=True)
+    doctor_id     = Column(String, unique=True, index=True)
+    name          = Column(String)
+    department_id = Column(String)
+    specialty     = Column(String)
+    room_number   = Column(String)
+    username      = Column(String, unique=True, index=True)
+    password_hash = Column(String)
+    role          = Column(String, default="DOCTOR")
+    is_active     = Column(Boolean, default=True)
+    created_at    = Column(DateTime, default=datetime.utcnow)
+
+
+class RmdReceptionist(Base):
+    __tablename__ = "rmd_receptionist"
+
+    id              = Column(Integer, primary_key=True, index=True)
+    receptionist_id = Column(String, unique=True, index=True)
+    name            = Column(String)
+    desk_label      = Column(String, default="Front Desk")
+    username        = Column(String, unique=True, index=True)
+    password_hash   = Column(String)
+    role            = Column(String, default="RECEPTIONIST")
+    is_active       = Column(Boolean, default=True)
+    created_at      = Column(DateTime, default=datetime.utcnow)
+
+
 # ── Mobile Form Session (QR-linked kiosk ↔ phone pairing) ────────────────────
 class MobileSession(Base):
     """Pairs a kiosk session to a phone-submitted form via rotating QR code."""

@@ -1,21 +1,17 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState, useRef } from 'react';
-import { usePathname, useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
 import { useLanguage, SUPPORTED_LANGUAGES, Language } from '@/contexts/LanguageContext';
 import { useGesture } from '@/contexts/GestureContext';
 import { AdvanceGestureSettingsRow } from './AdvanceGestureSettingsRow';
 import { useCurrency, Currency } from '@/contexts/CurrencyContext';
-import { readStaffRole, clearStaffSession, StaffRole } from '@/services/staffAuth';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Home', symbol: '⌂' },
   { href: '/kiosk', label: 'Kiosk', symbol: '◈' },
   { href: '/kiosk/map', label: 'Floor Map', symbol: '❖' },
   { href: '/queue-board', label: 'Queue', symbol: '◉' },
-  { href: '/doctor-desk', label: 'Desk', symbol: '◍' },
-  { href: '/receptionist', label: 'Receptionist', symbol: '▣' },
   { href: '/history', label: 'History', symbol: '▶' },
 ];
 
@@ -23,21 +19,14 @@ export function MediVERSENav({
   currentModule,
   leftSlot,
   rightSlot,
-  hideDefaultSignOut = false,
 }: {
   currentModule: string;
   leftSlot?: React.ReactNode;
   rightSlot?: React.ReactNode;
-  hideDefaultSignOut?: boolean;
 }) {
-  const pathname = usePathname();
-  const router = useRouter();
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [staffRole, setStaffRole] = useState<StaffRole>(null);
-  const isReceptionist = staffRole === 'RECEPTIONIST';
-  const isDoctor = staffRole === 'DOCTOR';
   
   // Global contexts
   const { lang, setLang, t } = useLanguage();
@@ -47,11 +36,6 @@ export function MediVERSENav({
   const [theme, setTheme] = useState('DARK');
   const [aiMode, setAiMode] = useState<'local' | 'huggingface' | 'simple'>('local');
   const [listen247, setListen247] = useState<boolean>(false);
-  const [hfToken, setHfToken] = useState('');
-  const [hfReveal, setHfReveal] = useState(false);
-  const [hfStatus, setHfStatus] = useState<'idle' | 'checking' | 'valid' | 'invalid' | 'empty'>('idle');
-  const [hfUsername, setHfUsername] = useState<string>('');
-  const verifyTimerRef = useRef<any>(null);
 
   const getApiUrl = () => {
     if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
@@ -60,62 +44,12 @@ export function MediVERSENav({
   };
 
   useEffect(() => {
-    const syncRole = () => setStaffRole(readStaffRole(pathname));
-    syncRole();
-    window.addEventListener('storage', syncRole);
-    window.addEventListener('rekov-role-change', syncRole);
-    return () => {
-      window.removeEventListener('storage', syncRole);
-      window.removeEventListener('rekov-role-change', syncRole);
-    };
-  }, [pathname]);
-
-  const handleSignOutStaff = () => {
-    const nextRoute = clearStaffSession(pathname, staffRole);
-    setStaffRole(null);
-    setMobileOpen(false);
-    if (nextRoute) router.push(nextRoute);
-  };
-
-  useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 60);
     window.addEventListener('scroll', onScroll);
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  const checkHfToken = (tokenToTest: string) => {
-    const trimmed = (tokenToTest || '').trim();
-    if (!trimmed) {
-      setHfStatus('empty');
-      setHfUsername('');
-      return;
-    }
-    setHfStatus('checking');
-    const apiUrl = getApiUrl();
-    fetch(`${apiUrl}/settings/hf_token/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: trimmed })
-    })
-      .then(r => r.json())
-      .then(d => {
-        if (d.status === 'valid') {
-          setHfStatus('valid');
-          setHfUsername(d.username || '');
-        } else if (d.status === 'invalid') {
-          setHfStatus('invalid');
-          setHfUsername('');
-        } else {
-          setHfStatus('invalid');
-          setHfUsername('');
-        }
-      })
-      .catch(() => {
-        setHfStatus('invalid');
-      });
-  };
-
-  // Load AI Mode & HF token and run initial verification
+  // Load AI Mode and listen settings
   useEffect(() => {
     const apiUrl = getApiUrl();
     const savedMode = localStorage.getItem('REKOV_ai_mode') as 'local' | 'huggingface' | 'simple' | null;
@@ -148,36 +82,6 @@ export function MediVERSENav({
       })
       .catch(() => {});
   }, []);
-
-  // Only load / display HuggingFace token when authenticated as Receptionist
-  useEffect(() => {
-    if (!isReceptionist) {
-      setHfToken('');
-      setHfReveal(false);
-      setHfStatus('idle');
-      return;
-    }
-    const apiUrl = getApiUrl();
-    const authToken = typeof window !== 'undefined' ? window.localStorage.getItem('auth_token') || '' : '';
-    fetch(`${apiUrl}/settings/hf_token`, {
-      headers: {
-        'X-Staff-Role': 'RECEPTIONIST',
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-      },
-    })
-      .then(r => (r.ok ? r.json() : { token: '' }))
-      .then(d => {
-        if (d?.token) {
-          setHfToken(d.token);
-          checkHfToken(d.token);
-        } else {
-          setHfStatus('empty');
-        }
-      })
-      .catch(() => {
-        setHfStatus('empty');
-      });
-  }, [isReceptionist]);
 
   // Load theme from localStorage
   useEffect(() => {
@@ -224,30 +128,6 @@ export function MediVERSENav({
     }).catch(() => {});
   };
 
-  const handleHfTokenChange = (newToken: string) => {
-    if (!isReceptionist) return;
-    setHfToken(newToken);
-    setHfStatus('checking');
-
-    // Debounce save & verify
-    if (verifyTimerRef.current) clearTimeout(verifyTimerRef.current);
-    verifyTimerRef.current = setTimeout(() => {
-      const apiUrl = getApiUrl();
-      const authToken = typeof window !== 'undefined' ? window.localStorage.getItem('auth_token') || '' : '';
-      fetch(`${apiUrl}/settings/hf_token`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Staff-Role': 'RECEPTIONIST',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({ token: newToken })
-      }).catch(() => {});
-
-      checkHfToken(newToken);
-    }, 400);
-  };
-
   const isLight = theme === 'LIGHT';
   const overlayBg = isLight ? 'rgba(255,255,255,0.95)' : 'rgba(0,0,0,0.95)';
   const textColor = 'var(--text-primary)';
@@ -289,29 +169,6 @@ export function MediVERSENav({
         {/* Right Side Status Container */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto', minWidth: rightSlot ? 'auto' : 100, justifyContent: 'flex-end' }}>
           {rightSlot}
-          {!hideDefaultSignOut && (isReceptionist || isDoctor) && (
-            <button
-              type="button"
-              onClick={handleSignOutStaff}
-              title={isDoctor ? 'Sign out Doctor Desk session' : 'Sign out Receptionist and restore normal user Voice AI chat'}
-              style={{
-                padding: '6px 13px',
-                borderRadius: 999,
-                border: '1px solid rgba(217, 22, 54, 0.7)',
-                background: 'rgba(217, 22, 54, 0.16)',
-                color: '#ff5c77',
-                fontFamily: "'Space Grotesk', sans-serif",
-                fontSize: 11,
-                fontWeight: 800,
-                letterSpacing: '0.05em',
-                textTransform: 'uppercase',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {isDoctor ? 'Sign Out Doctor' : 'Sign Out Receptionist'}
-            </button>
-          )}
         </div>
       </nav>
 
@@ -345,8 +202,6 @@ export function MediVERSENav({
                     '/kiosk': 'nav_kiosk',
                     '/kiosk/map': 'nav_map',
                     '/queue-board': 'nav_queue',
-                    '/doctor-desk': 'nav_desk',
-                    '/receptionist': 'nav_receptionist',
                     '/history': 'nav_history',
                   };
                   const labelText = t(labelKeyMap[item.href] || item.label);
@@ -371,29 +226,32 @@ export function MediVERSENav({
                   );
                 })}
               </div>
-              {(isReceptionist || isDoctor) && (
-                <button
-                  type="button"
-                  onClick={handleSignOutStaff}
-                  style={{
-                    width: '100%',
-                    marginTop: 14,
-                    padding: '12px 16px',
-                    borderRadius: 10,
-                    border: '1px solid #D91636',
-                    background: 'rgba(217, 22, 54, 0.16)',
-                    color: '#ff6b81',
-                    fontFamily: "'Space Grotesk', sans-serif",
-                    fontSize: 13,
-                    fontWeight: 800,
-                    letterSpacing: '0.06em',
-                    textTransform: 'uppercase',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {isDoctor ? 'Sign Out Doctor Desk' : 'Sign Out Receptionist (Restore Normal AI Chat)'}
-                </button>
-              )}
+              <a
+                href="/rekovmd/"
+                onClick={() => setMobileOpen(false)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  width: '100%',
+                  marginTop: 14,
+                  padding: '12px 16px',
+                  borderRadius: 10,
+                  border: `1px solid ${borderColor}`,
+                  background: 'rgba(255,255,255,0.04)',
+                  color: textColor,
+                  fontFamily: "'Space Grotesk', sans-serif",
+                  fontSize: 12,
+                  fontWeight: 700,
+                  letterSpacing: '0.06em',
+                  textTransform: 'uppercase',
+                  textDecoration: 'none',
+                }}
+              >
+                <span>▣</span>
+                <span>Staff Portal (rekovMD)</span>
+              </a>
             </div>
 
             {/* RIGHT COLUMN: Settings & Configuration */}
@@ -555,94 +413,9 @@ export function MediVERSENav({
                   </div>
                 )}
 
-                {isReceptionist ? (
-                  <>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                      <span style={{ fontFamily: "'Space Grotesk'", fontSize: 13, color: textColor, fontWeight: 600 }}>
-                        HF API Token {aiMode !== 'huggingface' ? <span style={{ fontSize: 10, color: mutedColor }}>(optional)</span> : null}
-                      </span>
-                      
-                      {/* Status Indicator Pill */}
-                      {hfStatus === 'valid' && (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'rgba(0,230,118,0.15)', border: '1px solid #00e676', color: '#00e676', padding: '2px 8px', borderRadius: 12, fontSize: 11, fontWeight: 700, fontFamily: "'Space Grotesk'" }}>
-                          <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#00e676', boxShadow: '0 0 6px #00e676' }} />
-                          CONNECTED {hfUsername ? `(${hfUsername})` : ''}
-                        </span>
-                      )}
-                      {hfStatus === 'checking' && (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'rgba(255,193,7,0.15)', border: '1px solid #ffc107', color: '#ffc107', padding: '2px 8px', borderRadius: 12, fontSize: 11, fontWeight: 700, fontFamily: "'Space Grotesk'" }}>
-                          <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#ffc107' }} />
-                          CHECKING...
-                        </span>
-                      )}
-                      {hfStatus === 'invalid' && (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'rgba(217,22,54,0.15)', border: '1px solid #D91636', color: '#ff4757', padding: '2px 8px', borderRadius: 12, fontSize: 11, fontWeight: 700, fontFamily: "'Space Grotesk'" }}>
-                          <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#D91636', boxShadow: '0 0 6px #D91636' }} />
-                          INVALID / ERROR
-                        </span>
-                      )}
-                      {hfStatus === 'empty' && (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'rgba(255,255,255,0.06)', border: `1px solid ${borderColor}`, color: mutedColor, padding: '2px 8px', borderRadius: 12, fontSize: 11, fontWeight: 600, fontFamily: "'Space Grotesk'" }}>
-                          NO TOKEN
-                        </span>
-                      )}
-                    </div>
-
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <input 
-                        type={hfReveal ? 'text' : 'password'}
-                        value={hfToken}
-                        onChange={(e) => handleHfTokenChange(e.target.value)}
-                        placeholder="hf_..."
-                        style={{ 
-                          flex: 1,
-                          minWidth: 0,
-                          background: 'var(--bg-main)', 
-                          border: `1px solid ${hfStatus === 'valid' ? 'rgba(0,230,118,0.6)' : hfStatus === 'invalid' ? 'rgba(217,22,54,0.6)' : borderColor}`, 
-                          color: '#D91636', padding: '6px 10px', fontSize: 13, fontFamily: "'Space Grotesk'", borderRadius: 4, outline: 'none' 
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setHfReveal(r => !r)}
-                        title={hfReveal ? 'Hide Token' : 'Show Token'}
-                        style={{
-                          background: 'rgba(255,255,255,0.06)',
-                          border: `1px solid ${borderColor}`,
-                          color: mutedColor,
-                          borderRadius: 4,
-                          padding: '0 8px',
-                          fontSize: 11,
-                          fontFamily: "'Space Grotesk'",
-                          cursor: 'pointer'
-                        }}
-                      >
-                        {hfReveal ? 'Hide' : 'Show'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => checkHfToken(hfToken)}
-                        title="Test Token with Hugging Face API"
-                        style={{
-                          background: 'rgba(255,255,255,0.06)',
-                          border: `1px solid ${borderColor}`,
-                          color: textColor,
-                          borderRadius: 4,
-                          padding: '0 10px',
-                          fontSize: 12,
-                          fontFamily: "'Space Grotesk'",
-                          cursor: 'pointer'
-                        }}
-                      >
-                        Test
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <div style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: mutedColor }}>
-                    API tokens are hidden — restricted to Receptionist desk only.
-                  </div>
-                )}
+                <div style={{ fontFamily: "'Space Grotesk'", fontSize: 11, color: mutedColor }}>
+                  Manage AI &amp; provider keys in <a href="/rekovmd/" style={{ color: '#D91636', textDecoration: 'underline' }}>rekovMD</a>.
+                </div>
               </div>
 
               {/* Gestures */}

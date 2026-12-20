@@ -81,9 +81,27 @@ def get_single_ticket(ticket_id: str):
     return t
 
 
+@router.get("/ticket/{ticket_id}/page2")
+def get_single_ticket_page2(ticket_id: str):
+    import sys
+    from pathlib import Path
+
+    _root_dir = str(Path(__file__).resolve().parents[3])
+    if _root_dir not in sys.path:
+        sys.path.append(_root_dir)
+    from rekovMD.doctor.doctor_router import get_doctor_page2
+    return get_doctor_page2(ticket_id)
+
+
 @router.get("/ticket/{ticket_id}/pdf")
 def get_ticket_pdf(ticket_id: str, refresh: bool = False):
-    from DD.doctor_router import download_upgraded_receipt_pdf
+    import sys
+    from pathlib import Path
+
+    _root_dir = str(Path(__file__).resolve().parents[3])
+    if _root_dir not in sys.path:
+        sys.path.append(_root_dir)
+    from rekovMD.doctor.doctor_router import download_upgraded_receipt_pdf
     return download_upgraded_receipt_pdf(ticket_id, refresh=refresh)
 
 
@@ -99,6 +117,32 @@ def get_ticket_receipt_image(ticket_id: str, refresh: bool = False):
     if not card_path or not os.path.isfile(card_path):
         raise HTTPException(status_code=404, detail="Receipt image could not be generated")
     return FileResponse(card_path, media_type="image/png", filename=filename)
+
+@router.get("/search")
+def search_public_tickets(query: str):
+    """Patient-safe lookup by token number or ticket ID without calling /receptionist/* endpoints."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    direct = queue_service.get_ticket(q)
+    if direct:
+        return [direct]
+    from app.core.database import SessionLocal, TicketModel
+
+    q_low = q.lower()
+    db = SessionLocal()
+    try:
+        matches = [
+            t for t in db.query(TicketModel).all()
+            if q_low in (t.token_number or "").lower()
+            or q_low in (t.ticket_id or "").lower()
+            or q_low in (t.patient_name or "").lower()
+        ]
+        matches.sort(key=lambda t: getattr(t, "id", 0), reverse=True)
+        return [queue_service._model_to_schema(t) for t in matches[:10]]
+    finally:
+        db.close()
+
 
 @router.get("/status/{token}")
 def get_token_status(token: str):

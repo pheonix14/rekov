@@ -11,6 +11,11 @@ _TMP_DIR = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 os.environ["DATA_DIR"] = _TMP_DIR.name
 
 BACKEND_DIR = Path(__file__).resolve().parent
+ROOT_DIR = BACKEND_DIR.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.append(str(ROOT_DIR))
+if str(BACKEND_DIR) in sys.path:
+    sys.path.remove(str(BACKEND_DIR))
 sys.path.insert(0, str(BACKEND_DIR))
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -217,7 +222,7 @@ class TestLogBugFixes(unittest.TestCase):
         from pathlib import Path
         from app.core.database import SessionLocal, TicketModel, init_db
         from app.services.csv_backup_service import get_backup_dir, get_data_dir, refresh_all_csv_backups, read_csv_rows
-        from DD.receipt_upgrade_service import load_upgraded_receipt, save_upgraded_receipt, upgraded_receipts_csv_path
+        from rekovMD.doctor.receipt_upgrade_service import load_upgraded_receipt, save_upgraded_receipt, upgraded_receipts_csv_path
 
         data_dir = get_data_dir()
         backup_dir = get_backup_dir()
